@@ -37,3 +37,11 @@
 - `LATE_BARS_NO_ENTRY` 카운터는 새 genesis 따라잡기 구간에서 이미 10,815 — 따라잡기(과거 재생)도 셈에 들어간다. 실시간 구간에서 진입이 막히는지는 이 합계만으로 판단할 수 없음(정정).
 - 매크로 갱신: `expectation` = Kalshi 옛 티커 응답 없음으로 실패, `actual` = FRED가 HTML 응답으로 실패, `surprise`만 성공 → 지표 실제값 자동 갱신은 아직 동작하지 않음.
 - 커맨더는 job을 순차 실행 → 긴 매크로 갱신이 봇 keepalive를 막지 않게 분리 실행으로 바꿈(b82b2a1d), 매시 27분.
+
+## 안 되던 3가지를 되게 함 (21:00~21:50)
+- **매크로 자동 갱신**: `sources/fred.py`가 429·5xx HTML 응답을 재시도, `collect_actual`·`collect_expectation`은 이전 산출물의 MEASURED 행을 재사용하고 새 발표만 조회, Kalshi 개별 실패는 그 발표만 `KALSHI_FETCH_FAILED` 제외 행(전체 실패 아님), 60일 지난 제외 행은 유지. 21:24 갱신 daily·expectation·actual·surprise 모두 rc=0, 실제값 10/02 NFP(29천 명, 예상 78천 명, z −0.60) 반영, 데스크 달력 팝업에서 확인.
+- **실시간 오더북**: `scripts/ops/crypto_book_relay.py` — 바이낸스 공개 depth20@500ms WS 1개(5종) → `deskfeed/book/<SYM>.json`(row z, 원자 교체, 심볼당 ≥0.45초 간격). `crypto_surface.py --ensure/--teardown`이 같이 켜고 끔. 데스크는 1초 폴링, 10초 넘으면 "연결 안 됨". 파일 나이 0.1~0.4초, 화면 호가가 3초 사이에 바뀌는 것 확인.
+- **백테스트 실행**: surface `POST /api/v1/requests/backtest`(기간 1~31일·심볼·레지스트리 검증, 대기열 3, 요청 파일 원자 생성) → 커맨더 job `crypto-backtest-runner`(1분) → `scripts/ops/crypto_backtest.py` 분리 작업자가 `perf replay --single`(BELOW_NORMAL, 4시간 제한) → `runs/<id>.json` + `deskfeed/backtests.json`. 저장 = ARCHITECTURE row ab ↔ policy store ab, `maintain --plan` arch_mismatch=0.
+  - 엔진은 바인딩 심볼이 재생 심볼 안에 있어야 받는다(`admission.rs` "activation symbol/TF scope is invalid") → 요청 심볼로 `symbols`만 좁힌 레지스트리 사본(`registries/<id>.toml`)을 쓰고 sha256을 결과에 남김. 첫 요청은 이 문제로 실패, 사본 적용 뒤 BTC·ETH 10/03→10/05 초안 = 65초, 카드 4·캠페인 0·주문 0(적격 관측 184, 탈락 1위 레벨 비활성 116).
+- 데스크 시작 결함: 창 폭 0(최소화·백그라운드 탭)에서 스플래시 캔버스 `getImageData`가 던져 데스크 전체가 시작 실패 → 크기 0이면 정적 스플래시로.
+- 남은 것: 백테스트 평가금 곡선·차트 위 캠페인 없음(replay 산출물에 시계열 없음) · 레이크 매크로 예상치 단위 결함은 데스크에서만 정규화 · 커맨더 job 3개(`crypto-desk-feed`·`crypto-macro-refresh`·`crypto-backtest-runner`)는 orca/control 미커밋.

@@ -101,6 +101,14 @@ def run_daily(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_artifact_optional(lake_root: str, name: str) -> dict[str, Any] | None:
+    """The previous build of an artifact, or None when there is none yet (first build fetches everything)."""
+    path = Path(lake_root) / "macro" / name
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _read_artifact(lake_root: str, name: str) -> Any:
     return json.loads((Path(lake_root) / "macro" / name).read_text(encoding="utf-8"))
 
@@ -118,7 +126,9 @@ def run_expectation(args: argparse.Namespace) -> int:
     today = _today(args.today)
     released = [row for row in calendar_doc["events"] if row["date_et"] <= today]
     try:
-        collected = macro_expectation_fetch.collect_expectation(released)
+        previous = _read_artifact_optional(args.lake_root, macro_expectation.ARTIFACT_NAME)
+        settled = (dt.date.fromisoformat(today) - dt.timedelta(days=60)).isoformat()
+        collected = macro_expectation_fetch.collect_expectation(released, previous, settled_before=settled)
     except fred.FredError as error:  # pragma: no cover (kalshi errors are its own type, not fred's)
         sys.stderr.write(f"macro expectation: {error}\n")
         return 2
@@ -134,7 +144,11 @@ def run_expectation(args: argparse.Namespace) -> int:
 def run_actual(args: argparse.Namespace) -> int:
     calendar_doc = _read_artifact(args.lake_root, macro_calendar.ARTIFACT_PATH.name)
     today = _today(args.today)
-    rows = macro_actual_fetch.collect_actual(calendar_doc["events"], calendar_doc["coverage"]["start"], today=today)
+    previous = _read_artifact_optional(args.lake_root, macro_actual.ARTIFACT_NAME)
+    rows = macro_actual_fetch.collect_actual(calendar_doc["events"], calendar_doc["coverage"]["start"], today=today,
+                                             previous=[r for r in previous["rows"] if r.get("status") == "MEASURED"
+                                                       or r["date_et"] < (dt.date.fromisoformat(today) - dt.timedelta(days=60)).isoformat()]
+                                             if previous else None)
     document = macro_actual.build_actual_document(rows)
     path, sha = macro_calendar.write_canonical_json(Path(args.lake_root) / "macro" / macro_actual.ARTIFACT_NAME, document)
     _print({"artifact": str(path), "sha256": sha, "status": _status_counts(document["rows"])})

@@ -31,6 +31,7 @@ READMODEL = ROOT / "data/runtime_v3/readmodel"
 DIST = ROOT / "ui/desk/dist"
 LIFECYCLE = ROOT / "data/runtime_v3/lifecycle"  # ctl desire file, read-only for /api/v1/control
 FEED = ROOT / "data" / "runtime_v3" / "deskfeed"  # crypto_desk_feed.py snapshots (ARCHITECTURE §3-2 row z)
+REQUESTS = ROOT / "data" / "runtime_v3" / "desk_backtests" / "requests"  # desk backtest queue (row ab)
 LOG = ROOT / "logs/crypto_surface.log"
 HEALTH_URL = f"http://{HOST}:{PORT}/api/v1/health"
 READY_TIMEOUT_S = 20.0
@@ -86,7 +87,7 @@ def spawn_surface() -> subprocess.Popen:
     READMODEL.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     cmd = [str(exe), "--readmodel-root", str(READMODEL), "--dist", str(DIST), "--bind", f"{HOST}:{PORT}",
-           "--lifecycle-root", str(LIFECYCLE), "--feed-root", str(FEED)]
+           "--lifecycle-root", str(LIFECYCLE), "--feed-root", str(FEED), "--requests-root", str(REQUESTS)]
     stamp = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     handle = LOG.open("a", encoding="utf-8")
     handle.write(f"\n===== crypto_surface start {stamp} :: {' '.join(cmd)} =====\n")
@@ -151,6 +152,13 @@ def status() -> int:
     return 0 if owned and health is not None else 1
 
 
+def book_relay(verb: str) -> None:
+    """The desk orderbook relay lives and dies with the desk server (crypto_book_relay.py, row z)."""
+    relay = ROOT / "scripts/ops/crypto_book_relay.py"
+    done = subprocess.run([sys.executable, str(relay), verb], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    print((done.stdout or done.stderr).strip().splitlines()[-1] if (done.stdout or done.stderr) else f"book relay {verb}: rc={done.returncode}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     group = parser.add_mutually_exclusive_group(required=True)
@@ -159,8 +167,12 @@ def main() -> int:
     group.add_argument("--status", action="store_true")
     args = parser.parse_args()
     if args.ensure:
-        return ensure()
+        rc = ensure()
+        if rc == 0:
+            book_relay("--ensure")
+        return rc
     if args.teardown:
+        book_relay("--teardown")
         return teardown()
     return status()
 

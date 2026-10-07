@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -21,6 +21,9 @@ pub struct SurfaceState {
     pub lifecycle: Option<Arc<PathBuf>>,
     /// Desk feed snapshots (`scripts/ops/crypto_desk_feed.py`, ARCHITECTURE §3-2 row z), served read-only.
     pub feed: Option<Arc<PathBuf>>,
+    /// Desk backtest request queue (`data/runtime_v3/desk_backtests/requests`, row ab). The only write this
+    /// surface does: one validated request file; `crypto_backtest.py` runs it. No trading or authority effect.
+    pub requests: Option<Arc<PathBuf>>,
 }
 
 pub fn build_router(reader: ReadmodelReader, dist: impl Into<PathBuf>) -> Router {
@@ -34,7 +37,7 @@ pub fn build_router_with_control(
     dist: impl Into<PathBuf>,
     lifecycle: Option<PathBuf>,
 ) -> Router {
-    build_router_with_feed(reader, dist, lifecycle, None)
+    build_router_with_feed(reader, dist, lifecycle, None, None)
 }
 
 /// Control surface plus `/api/v1/feed/{name}` — the desk feed JSON snapshots (history and derived views
@@ -44,6 +47,7 @@ pub fn build_router_with_feed(
     dist: impl Into<PathBuf>,
     lifecycle: Option<PathBuf>,
     feed: Option<PathBuf>,
+    requests: Option<PathBuf>,
 ) -> Router {
     Router::new()
         .route("/api/v1/health", get(read_health))
@@ -52,13 +56,90 @@ pub fn build_router_with_feed(
         .route("/api/v1/rm/{axis}", get(read_axis))
         .route("/api/v1/ws", get(crate::ws::subscribe))
         .route("/api/v1/feed/{*name}", get(read_feed))
+        .route("/api/v1/requests/backtest", post(request_backtest))
         .fallback(get(read_static))
         .with_state(SurfaceState {
             reader,
             dist: Arc::new(dist.into()),
             lifecycle: lifecycle.map(Arc::new),
             feed: feed.map(Arc::new),
+            requests: requests.map(Arc::new),
         })
+}
+
+const BACKTEST_SYMBOLS: [&str; 5] = ["BTC", "ETH", "SOL", "XRP", "BNB"];
+const BACKTEST_QUEUE_MAX: usize = 3;
+const BACKTEST_MAX_DAYS: i64 = 31;
+
+/// Days since 1970-01-01 of an ISO `YYYY-MM-DD` (civil calendar), or None when it is not one.
+fn iso_day(value: &str) -> Option<i64> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: i64 = value[0..4].parse().ok()?;
+    let m: i64 = value[5..7].parse().ok()?;
+    let d: i64 = value[8..10].parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || !(2017..=2100).contains(&y) {
+        return None;
+    }
+    let (yy, mm) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * mm + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// `POST /api/v1/requests/backtest` — queue one desk backtest (period ≤ 31 days, the five core symbols, the draft
+/// or operating registry). 202 with the request id; 400 invalid; 429 when three requests already wait.
+async fn request_backtest(State(state): State<SurfaceState>, Json(body): Json<serde_json::Value>) -> Response {
+    let Some(dir) = state.requests.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let bad = |message: &str| (StatusCode::BAD_REQUEST, Json(json!({"error": message}))).into_response();
+    let from = body.get("from").and_then(|v| v.as_str()).unwrap_or_default();
+    let to = body.get("to").and_then(|v| v.as_str()).unwrap_or_default();
+    let (Some(from_day), Some(to_day)) = (iso_day(from), iso_day(to)) else {
+        return bad("from/to = YYYY-MM-DD");
+    };
+    if !(1..=BACKTEST_MAX_DAYS).contains(&(to_day - from_day)) {
+        return bad("기간은 1~31일");
+    }
+    let Some(symbols) = body.get("symbols").and_then(|v| v.as_array()) else {
+        return bad("symbols 배열 필요");
+    };
+    let symbols: Vec<&str> = symbols.iter().filter_map(|v| v.as_str()).collect();
+    if symbols.is_empty() || symbols.len() > BACKTEST_SYMBOLS.len() || !symbols.iter().all(|s| BACKTEST_SYMBOLS.contains(s)) {
+        return bad("심볼은 BTC·ETH·SOL·XRP·BNB 중에서");
+    }
+    let registry = body.get("registry").and_then(|v| v.as_str()).unwrap_or("draft");
+    if registry != "draft" && registry != "operating" {
+        return bad("registry = draft | operating");
+    }
+    if tokio::fs::create_dir_all(dir.as_ref()).await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let mut queued = 0usize;
+    if let Ok(mut entries) = tokio::fs::read_dir(dir.as_ref()).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if entry.path().extension().is_some_and(|ext| ext == "json") {
+                queued += 1;
+            }
+        }
+    }
+    if queued >= BACKTEST_QUEUE_MAX {
+        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "대기 중인 백테스트가 3개 — 끝난 뒤 다시"}))).into_response();
+    }
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let id = format!("bt-{now_ms}");
+    let request = json!({"from": from, "to": to, "symbols": symbols, "registry": registry, "requested_at": now_ms as u64 / 1000});
+    let path = dir.join(format!("{id}.json"));
+    let tmp = dir.join(format!("{id}.tmp"));
+    if tokio::fs::write(&tmp, request.to_string()).await.is_err() || tokio::fs::rename(&tmp, &path).await.is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    (StatusCode::ACCEPTED, Json(json!({"id": id, "queued": queued + 1}))).into_response()
 }
 
 /// One feed snapshot: `market.json` or `sym/<SYMBOL>.json`. Plain path components and `.json` only.

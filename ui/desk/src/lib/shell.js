@@ -120,21 +120,20 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
 </section>
 
 <section class="page" id="pg-bt" hidden>
-  <div class="row2" style="grid-template-columns:minmax(0,1fr) minmax(0,2fr)">
-    <div class="pn"><div class="pn-h"><h2>백테스트 실행</h2><span class="meta">사전 등록 실행 → 레이크 재생(crypto-runtime replay)</span></div>
+  <div class="row2" style="grid-template-columns:minmax(0,380px) minmax(0,1fr)">
+    <div class="pn"><div class="pn-h"><h2>백테스트 실행</h2><span class="meta">레이크 재생 · 섀도우 평가만(주문·권한 영향 0)</span></div>
       <div id="btForm" style="display:grid;gap:12px"></div></div>
-    <div class="pn"><div class="pn-h"><h2>실행 기록</h2><span class="meta">행을 누르면 아래 결과</span></div><div class="tbl-wrap"><table class="t" id="btRuns"><thead><tr><th>실행</th><th class="l">패키지</th><th>기간</th><th>엔진</th><th>카드</th><th>주문</th><th>체결</th><th>캠페인</th><th>순손익</th><th>판정</th></tr></thead><tbody></tbody></table></div>
-      <div class="lwbox" id="btCompare" style="height:150px"></div></div>
+    <div class="pn"><div class="pn-h"><h2>실행 기록</h2><span class="meta" id="btQueue"></span></div><div class="tbl-wrap"><table class="t" id="btRuns"><thead><tr><th>실행</th><th class="l">기간 · 심볼</th><th>상태</th><th>카드</th><th>캠페인</th><th>주문</th><th>체결</th><th>순손익</th><th>수수료</th><th>걸린 시간</th></tr></thead><tbody></tbody></table></div></div>
   </div>
   <div class="pn" style="margin-top:18px"><div class="pn-h"><h2 id="btTitle">결과</h2><span class="meta" id="btMeta"></span></div>
     <div class="regime" id="btChips"></div>
     <div class="row2" style="margin-top:10px">
-      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">평가금 곡선</span></div><div class="lwbox" id="btEq" style="height:260px"></div></div>
-      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">BTC 1시간봉 · 캠페인 표시</span></div><div class="lwbox" id="btChart" style="height:260px"></div></div>
+      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">시나리오 탈락 단계</span></div><div class="funnel" id="btDrop"></div></div>
+      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">트리거 단계 사유</span></div><div class="funnel" id="btFunnel"></div></div>
     </div>
     <div class="row2" style="margin-top:14px">
-      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">신호 퍼널</span><span class="real">실제</span></div><div class="funnel" id="btFunnel"></div></div>
-      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">캠페인</span></div><div class="tbl-wrap"><table class="t" id="btCamps"><thead><tr><th>심볼</th><th class="l">시나리오</th><th>진입 → 청산</th><th>단계</th><th>RR</th><th>손익</th></tr></thead><tbody></tbody></table></div></div>
+      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">엔진 사건 수</span></div><div class="tbl-wrap" style="max-width:520px"><table class="t" id="btTrans"><tbody></tbody></table></div></div>
+      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">주문·체결 기록</span></div><div class="tbl-wrap" id="btOrders"></div></div>
     </div>
   </div>
 </section>

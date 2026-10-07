@@ -71,15 +71,21 @@ def _fomc_row(date_et: str, release_at_us: int, events_cache: dict[str, list[dic
     return actual.build_actual_row("FOMC", date_et, release_at_us, reference, bp * actual.E8, "KALSHI_SETTLEMENT")
 
 
-def collect_actual(calendar_events: list[dict[str, Any]], coverage_start: str, *, today: str) -> list[dict[str, Any]]:
+def collect_actual(calendar_events: list[dict[str, Any]], coverage_start: str, *, today: str,
+                   previous: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Every calendar release's actual record whose release has already happened by ``today`` (module docs);
-    future releases are skipped (no actual exists yet)."""
+    future releases are skipped (no actual exists yet). ``previous`` rows (the caller passes MEASURED rows and settled
+    old exclusions) are reused as they are (a first-release vintage never changes), so a refresh only asks FRED/Kalshi for releases still unmeasured."""
+    reuse = {(r["kind"], r["release_at_us"]): r for r in (previous or [])}
     first_release_cache: dict[str, dict[str, str]] = {}
     fomc_events_cache: dict[str, list[dict[str, Any]]] = {}
     rows: list[dict[str, Any]] = []
     for release in calendar_events:
         kind, date_et, release_at_us = release["kind"], release["date_et"], release["release_at_us"]
         if date_et > today:
+            continue
+        if (kind, release_at_us) in reuse:
+            rows.append(reuse[(kind, release_at_us)])
             continue
         if kind == "FOMC":
             rows.append(_fomc_row(date_et, release_at_us, fomc_events_cache))

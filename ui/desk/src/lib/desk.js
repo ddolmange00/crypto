@@ -513,18 +513,22 @@ export async function startDesk() {
     mk('text', { x: 2, y: Hh - 2, fill: css('--ink3'), 'font-size': 10, 'font-family': 'IBM Plex Mono' }, svg).textContent = fp(s, pLo); mk('text', { x: W - 2, y: Hh - 2, fill: css('--ink3'), 'font-size': 10, 'text-anchor': 'end', 'font-family': 'IBM Plex Mono' }, svg).textContent = fp(s, pHi);
     mk('text', { x: W / 2, y: Hh - 2, fill: css('--ink3'), 'font-size': 10, 'text-anchor': 'middle', 'font-family': 'IBM Plex Sans KR' }, svg).textContent = '누적 깊이(20단)';
   }
-  let bookWs = null, bookSym = null;
+  // 호가: 데스크 서버 옆 중계(crypto_book_relay.py — 바이낸스 공개 depth 20단 500ms)가 쓰는 스냅샷을 1초마다 읽는다.
+  let bookTimer2 = null, bookSym = null;
   function buildBook(s) {
-    if (bookSym === s && bookWs && bookWs.readyState <= 1) return;
-    if (bookWs) { bookWs.onclose = null; bookWs.close(); }
-    bookSym = s; book = null; bookLive = false; $('#obMeta').innerHTML = '바이낸스 공개 호가 연결 중…'; $('#ob').innerHTML = '';
-    // 공개 시세 WebSocket(읽기 전용, 서명·계좌 없음 — AGENTS §2). 100ms 20단 깊이.
-    bookWs = new WebSocket(`wss://fstream.binance.com/ws/${s.toLowerCase()}usdt@depth20@100ms`);
-    let lastDraw = 0;
-    bookWs.onmessage = ev => { const m = JSON.parse(ev.data); book = { bids: m.b.map(r => [+r[0], +r[1]]), asks: m.a.map(r => [+r[0], +r[1]]) }; bookLive = true;
-      const now = performance.now(); if (now - lastDraw < 250 || $('#pg-obs').hidden) return; lastDraw = now; $('#obMeta').innerHTML = '실시간 · 바이낸스 공개 깊이 20단'; renderBook(s); const g = $('#gBook'); if (g) g.textContent = '실시간'; };
-    bookWs.onerror = () => { const S0 = D.symbols[s] || {}; $('#obMeta').innerHTML = '<span class="warnc">공개 호가 직접 연결 실패</span>'; $('#ob').innerHTML = `<p class="faint" style="font-size:12.5px">이 브라우저 네트워크에서 바이낸스 공개 호가에 닿지 않습니다. 엔진 호가 투영: ${S0.bookState ? '없음(' + S0.bookState + ')' : '확인 중'} — 엔진 쪽 호가 투영이 복구되면 여기로 들어옵니다.</p>`; };
-    bookWs.onclose = () => { bookLive = false; setTimeout(() => { if (bookSym === s) { bookWs = null; buildBook(s); } }, 3000); };
+    if (bookSym === s && bookTimer2) return;
+    clearInterval(bookTimer2); bookSym = s; book = null; bookLive = false; $('#obMeta').innerHTML = '호가 중계 연결 중…';
+    const pull = async () => {
+      if ($('#pg-obs').hidden) return;
+      try {
+        const r = await fetch(`/api/v1/feed/book/${s}.json`, { cache: 'no-store' }); if (!r.ok) throw new Error(r.status);
+        const m = await r.json(), age = Date.now() / 1000 - m.at;
+        book = { bids: m.b, asks: m.a }; bookLive = age < 10; renderBook(s);
+        $('#obMeta').innerHTML = bookLive ? `실시간 · 바이낸스 공개 깊이 20단 · ${age.toFixed(1)}초 전` : `<span class="warnc">호가 중계 ${Math.round(age)}초 지연</span>`;
+        const g = $('#gBook'); if (g) g.textContent = bookLive ? '실시간' : '지연';
+      } catch (e) { bookLive = false; $('#obMeta').innerHTML = '<span class="warnc">호가 중계 응답 없음</span>'; $('#ob').innerHTML = '<p class="faint" style="font-size:12.5px">데스크 서버의 호가 중계(crypto_book_relay)가 응답하지 않습니다 — 데스크 서버를 다시 켜면 함께 올라옵니다.</p>'; }
+    };
+    pull(); bookTimer2 = setInterval(pull, 1000);
   }
   function buildScen(s, sc) {
     if (!sc.list.length) { $('#scenGrid').innerHTML = `<p class="faint">${s} — 위아래 강한 구간이 없습니다.</p>`; return; }
@@ -816,15 +820,55 @@ export async function startDesk() {
   buildStrat();
 
   // ── 백테스트: 사전 등록 실행 → 레이크 재생(crypto-runtime replay). 데스크는 읽기 전용이라 실행은 커맨더 작업으로 ──
-  function buildBt() {
-    $('#btForm').innerHTML = `<div><span class="faint" style="font-size:12.5px">패키지</span><div class="chips" style="margin-top:4px">${PK.bundles.map(b => `<span class="chip">${PKN[b.id] || b.id} ${b.version}</span>`).join('')}</div></div>
-      <div><span class="faint" style="font-size:12.5px">심볼</span><div class="chips" style="margin-top:4px">${SYMS.map(s => `<span class="chip">${s}</span>`).join('')}</div></div>
-      <dl class="kv" style="grid-template-columns:90px 1fr"><dt>엔진</dt><dd style="text-align:left">현재 상주와 같은 판</dd><dt>원금</dt><dd style="text-align:left" class="num">$10,000</dd><dt>비용</dt><dd style="text-align:left">공통 비용식(수수료·슬리피지·펀딩)</dd><dt>홀드아웃</dt><dd style="text-align:left" class="faint">원장에 잠긴 구간은 고를 수 없음</dd></dl>
-      <button class="btn pri" style="justify-self:start" disabled>커맨더에 실행 요청</button><p class="faint" style="font-size:12.5px">실행 요청 경로(커맨더 작업)와 결과 저장 위치(data/replay_v3/runs)가 아직 데스크에 연결되지 않았습니다.</p>`;
-    $('#btRuns tbody').innerHTML = '<tr><td colspan="10" class="faint">실행 기록 없음 — data/replay_v3/runs에 결과가 생기면 여기에 올라옵니다</td></tr>';
-    $('#btCompare').innerHTML = ''; $('#btTitle').textContent = '결과'; $('#btMeta').textContent = ''; $('#btChips').innerHTML = ''; $('#btFunnel').innerHTML = ''; $('#btCamps tbody').innerHTML = '';
-    ['#btEq', '#btChart'].forEach(id => { const el = $(id); if (el.__chart) { el.__chart.remove(); el.__chart = null; } el.innerHTML = '<p class="faint" style="padding:12px">선택한 실행 없음</p>'; });
+  // 백테스트: 요청 = POST /api/v1/requests/backtest(검증·대기열 3) → 커맨더 job이 replay 실행 → deskfeed/backtests.json
+  let btData = null, btSel = null, btPoll = null;
+  const BT_REASON = { 'scenario:NOT_ACTIVE': '레벨 비활성', 'scenario:PACKAGE_INELIGIBLE': '패키지 조건 불충족', 'scenario:ROOM_FAIL': '여유 R 부족', 'scenario:COST_FAIL': '비용 대비 목표 부족', 'scenario:PACKAGE_ROOM_FAIL': '패키지 여유 R 부족', 'scenario:DUPLICATE': '같은 자리 중복',
+    'trigger:NOT_QUALIFIED:NotTriggered': '발화 조건 미충족', 'trigger:NOT_QUALIFIED:NoQualifyingEvent': '자격 사건 없음', 'trigger:NOT_QUALIFIED:Expired': '시간 만료', 'trigger:NO_TRACK_FACTS': '추적 사실 없음', 'trigger:PACKAGE_ENTRY_UNKNOWN': '패키지 진입 미상', 'trigger:NO_GEOMETRY': '손절·목표 기하 없음', 'trigger:PACKAGE_REVIEW_BLOCKED': '패키지 검토 차단' };
+  const btLabel = r => r.request && r.request.from ? `${r.request.from.slice(5)} → ${r.request.to.slice(5)}` : (r.request && r.request.label) || r.id;
+  async function loadBt() { try { const res = await fetch('/api/v1/feed/backtests.json', { cache: 'no-store' }); btData = res.ok ? await res.json() : null; } catch (e) { btData = null; } }
+  function bars(el, obj) { const e = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...e.map(x => x[1])); el.innerHTML = e.length ? e.map(([k, v]) => `<div class="fn" style="grid-template-columns:150px minmax(0,1fr) 64px"><span class="muted">${BT_REASON[k] || k}</span><div class="bar"><i style="width:${Math.max(1.5, v / mx * 100)}%"></i></div><span class="num" style="text-align:right">${v.toLocaleString('en-US')}</span></div>`).join('') : '<p class="faint">없음</p>'; }
+  function btDetail(r) {
+    if (!r) { $('#btTitle').textContent = '결과'; $('#btMeta').textContent = ''; $('#btChips').innerHTML = '<span class="faint">실행 기록을 누르면 결과가 나옵니다</span>'; ['#btDrop', '#btFunnel', '#btOrders'].forEach(id => { $(id).innerHTML = ''; }); $('#btTrans tbody').innerHTML = ''; return; }
+    $('#btTitle').textContent = `결과 · ${btLabel(r)} · ${(r.request && r.request.symbols || []).join(' ')}`;
+    $('#btMeta').textContent = r.source === 'desk' ? `${r.request && r.request.registry === 'operating' ? '운영' : '초안'} 레지스트리 · 엔진 바이너리 ${r.binary_sha256 ? r.binary_sha256.slice(0, 8) : '—'}` : '이전 세션 기록(pipeline/results)';
+    if (r.state !== 'DONE') { $('#btChips').innerHTML = `<span class="rg">상태 <b>${r.state === 'RUNNING' ? '실행 중' : '실패'}</b></span>${r.error ? `<span class="faint" style="font-size:12.5px;white-space:pre-wrap">${r.error.slice(-400)}</span>` : ''}`; ['#btDrop', '#btFunnel', '#btOrders'].forEach(id => { $(id).innerHTML = ''; }); $('#btTrans tbody').innerHTML = ''; return; }
+    $('#btChips').innerHTML = [['카드', r.cards], ['캠페인', r.campaigns], ['주문(끝 시점)', r.orders], ['체결 기록', r.fills], ['실현', usd(r.realized)], ['수수료', usd(r.fees)], ['펀딩', usd(r.funding)], ['순손익', usd(r.net)], ['적격 관측', r.funnel && r.funnel.observed_eligible]].map(([k, v]) => `<span class="rg">${k} <b class="num">${v ?? '—'}</b></span>`).join('')
+      + `<span class="rg">판정 <b>${(r.campaigns || 0) < 20 ? '표본 부족 — 경제성 판단 불가' : '표본 충분'}</b></span>`;
+    bars($('#btDrop'), r.funnel && r.funnel.dropped); bars($('#btFunnel'), r.funnel && r.funnel.stage_reasons);
+    $('#btTrans tbody').innerHTML = Object.entries(r.transitions || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${k}</td><td class="num">${v.toLocaleString('en-US')}</td></tr>`).join('');
+    const rows = r.order_rows || [];
+    $('#btOrders').innerHTML = rows.length ? `<table class="t"><thead><tr>${Object.keys(rows[0]).slice(0, 8).map(k => `<th class="l">${k}</th>`).join('')}</tr></thead><tbody>${rows.slice(0, 60).map(o => `<tr>${Object.keys(rows[0]).slice(0, 8).map(k => `<td class="l num">${typeof o[k] === 'object' ? JSON.stringify(o[k]).slice(0, 40) : String(o[k] ?? '').slice(0, 40)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '<p class="faint">주문·체결 없음</p>';
   }
+  async function buildBt() {
+    if (!$('#btFrom')) {
+      const end = new Date(S.BTC.lakeEnd * 1000), d2 = end.toISOString().slice(0, 10), d1 = new Date(end.getTime() - 11 * 86400e3).toISOString().slice(0, 10);
+      $('#btForm').innerHTML = `<label class="faint" style="font-size:12.5px">기간(UTC, 최대 31일 · 레이크 봉인 ${d2}까지)</label><div style="display:flex;gap:8px;align-items:center"><input type="date" id="btFrom" value="${d1}" class="btn"> → <input type="date" id="btTo" value="${d2}" class="btn"></div>
+        <label class="faint" style="font-size:12.5px">심볼</label><div class="chips" id="btSyms">${SYMS.map(s => `<button class="st" data-bts="${s}" aria-pressed="true"><b>${s}</b></button>`).join('')}</div>
+        <label class="faint" style="font-size:12.5px">레지스트리</label><div class="seg" id="btReg"><button data-reg="draft" aria-pressed="true">초안(메이저 1.0.11)</button><button data-reg="operating">운영</button></div>
+        <button class="btn pri" id="btGo" style="justify-self:start">백테스트 실행</button><p class="faint" id="btMsg" style="font-size:12.5px">재생은 낮은 우선순위로 돌고, 3일 ≈ 3분 · 11일 ≈ 12분 걸립니다(디버그 빌드). 홀드아웃 잠금 구간은 엔진이 거부합니다.</p>`;
+      $('#btSyms').addEventListener('click', e => { const b = e.target.closest('[data-bts]'); if (b) b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); });
+      $('#btReg').addEventListener('click', e => { const b = e.target.closest('[data-reg]'); if (b) $$('#btReg button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); });
+      $('#btGo').addEventListener('click', async () => {
+        const body = { from: $('#btFrom').value, to: $('#btTo').value, symbols: $$('#btSyms [aria-pressed="true"]').map(b => b.dataset.bts), registry: $('#btReg [aria-pressed="true"]').dataset.reg };
+        $('#btGo').disabled = true;
+        try { const r = await fetch('/api/v1/requests/backtest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const j = await r.json().catch(() => ({}));
+          $('#btMsg').innerHTML = r.ok ? `<span class="okc">요청 접수 ${j.id} — 1분 안에 시작합니다</span>` : `<span class="badc">거부: ${j.error || r.status}</span>`; }
+        catch (e) { $('#btMsg').innerHTML = `<span class="badc">요청 실패: ${e}</span>`; }
+        $('#btGo').disabled = false; await loadBt(); renderBt();
+      });
+      $('#btRuns').addEventListener('click', e => { const tr = e.target.closest('tr[data-btid]'); if (!tr) return; btSel = tr.dataset.btid; renderBt(); });
+    }
+    await loadBt(); renderBt();
+    clearInterval(btPoll); btPoll = setInterval(async () => { if ($('#pg-bt').hidden) return; await loadBt(); renderBt(); }, 5000);
+  }
+  function renderBt() {
+    const runs = (btData && btData.runs) || [], q = (btData && btData.queued) || [];
+    $('#btQueue').innerHTML = `${btData && btData.running ? '<span class="warnc">실행 중</span> · ' : ''}대기 ${q.length}건 · 행을 누르면 아래 결과`;
+    $('#btRuns tbody').innerHTML = q.map(x => `<tr><td class="faint">${x.id}</td><td class="l muted">${x.request.from} → ${x.request.to} · ${x.request.symbols.join(' ')}</td><td class="warnc">대기</td><td colspan="7"></td></tr>`).join('')
+      + (runs.length ? runs.map(r => `<tr class="click" data-btid="${r.id}" style="${r.id === btSel ? 'background:var(--s1)' : ''}"><td><b>${r.source === 'desk' ? '데스크' : '기록'}</b> <span class="faint num">${r.id.slice(-6)}</span></td><td class="l muted">${btLabel(r)} · ${(r.request && r.request.symbols || []).length}종</td><td class="${r.state === 'DONE' ? 'okc' : r.state === 'RUNNING' ? 'warnc' : 'badc'}">${r.state === 'DONE' ? '완료' : r.state === 'RUNNING' ? '실행 중' : '실패'}</td><td class="num">${r.cards ?? '—'}</td><td class="num">${r.campaigns ?? '—'}</td><td class="num">${r.orders ?? '—'}</td><td class="num">${r.fills ?? '—'}</td><td class="num ${r.net ? cls(r.net) : ''}">${usd(r.net)}</td><td class="num">${usd(r.fees)}</td><td class="num muted">${r.seconds ? Math.round(r.seconds / 60) + '분' : '—'}</td></tr>`).join('') : '<tr><td colspan="10" class="faint">실행 기록 없음</td></tr>');
+    btDetail(runs.find(r => r.id === btSel) || null);
+  }
+
   // ── 시스템: health · capability · 축 시각 · 피드 시각 ──
   const ago = us => { if (!us) return '—'; const s = Math.max(0, Date.now() / 1000 - us / 1e6); return s < 90 ? Math.round(s) + '초 전' : s < 5400 ? Math.round(s / 60) + '분 전' : s < 172800 ? Math.round(s / 3600) + '시간 전' : Math.round(s / 86400) + '일 전'; };
   function buildSys() {
@@ -944,7 +988,8 @@ export async function startDesk() {
       ['피드', `${Math.round(feedAge / 60)}분 전 · 옵션 ${D.opt ? D.opt.n + '종목' : '없음'} · 다음 ${M && M.up[0] ? KN[M.up[0].kind] : '—'}`, feedAge < 900 ? 'ok' : 'warn']];
     $('#bootLines').innerHTML = lines.map(([k, v, tone]) => `<li class="bl tone-${tone}"><span class="mk">${tone === 'ok' ? '✓' : '⚠'}</span><span class="lb">${k}</span><span class="vl">${v}</span></li>`).join('');
     const done = () => { root.classList.add('gone'); setTimeout(() => root.remove(), 700); };
-    if (reduce) { $('#splSub').textContent = SUB; root.querySelectorAll('.bl').forEach(l => l.classList.add('on')); setTimeout(done, 700); return; }
+    if (reduce || innerWidth < 2 || innerHeight < 2) {  // a hidden or background tab has no size: show the static splash instead of failing startup
+      $('#splSub').textContent = SUB; root.querySelectorAll('.bl').forEach(l => l.classList.add('on')); setTimeout(done, 700); return; }
     const cv = $('#splCanvas'), ctx = cv.getContext('2d'), dpr = Math.min(2, devicePixelRatio || 1), W = innerWidth, Hh = innerHeight; cv.width = W * dpr; cv.height = Hh * dpr; cv.style.width = W + 'px'; cv.style.height = Hh + 'px'; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const off = document.createElement('canvas'), fs = Math.min(W * 0.16, Hh * 0.2); off.width = W; off.height = fs * 1.4; const oc = off.getContext('2d'); oc.font = `700 ${fs}px "IBM Plex Mono", monospace`; oc.textAlign = 'center'; oc.textBaseline = 'middle'; oc.fillStyle = '#fff'; oc.fillText('CRYPTO', W / 2, fs * 0.7);
     const data = oc.getImageData(0, 0, W, off.height).data, pts = [], pitch = Math.max(3, fs / 26), oy = Hh * 0.38 - fs * 0.7;

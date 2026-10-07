@@ -595,9 +595,9 @@ tests = []
 [[store]]
 id = "z"
 name = "데스크 피드"
-path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json}"
+path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json, book/<SYM>.json, backtests.json}"
 format = "JSON 스냅샷(덮어쓰기, tmp→replace 원자 교체, 추가 0)"
-writer = "scripts/ops/crypto_desk_feed.py(커맨더 job crypto-desk-feed 5분)"
+writer = "scripts/ops/crypto_desk_feed.py(커맨더 job crypto-desk-feed 5분) · crypto_book_relay.py(호가) · crypto_backtest.py(백테스트 목록)"
 readers = ["crypto-surface /api/v1/feed/{name}(읽기 전용)"]
 class = "DERIVED_REBUILDABLE"
 active_ttl = { generations = 1 }
@@ -605,4 +605,19 @@ cap = { bytes = "40MB", zone = "Z6" }
 zone = "Z6"
 on_expiry = "없음(덮어쓰기)"
 on_cap = "상한 초과 스냅샷은 쓰지 않고 이전 것 유지 + 경보 출력"
+tests = []
+
+[[store]]
+id = "ab"
+name = "데스크 백테스트"
+path = "data/runtime_v3/desk_backtests/{requests/<id>.json, runs/<id>.json, registries/<id>.toml}"
+format = "JSON — 요청은 원자 생성, 결과는 실행당 1개"
+writer = "crypto-surface POST /api/v1/requests/backtest(요청) · scripts/ops/crypto_backtest.py(결과)"
+readers = ["scripts/ops/crypto_backtest.py", "데스크(deskfeed/backtests.json 경유)"]
+class = "DERIVED_REBUILDABLE"
+active_ttl = { generations = 50 }
+cap = { bytes = "100MB", zone = "Z6" }
+zone = "Z6"
+on_expiry = "요청은 실행 뒤 삭제, 결과는 51번째부터 오래된 것 삭제(다시 돌릴 수 있음)"
+on_cap = "대기열 3개 초과 요청 거부"
 tests = []

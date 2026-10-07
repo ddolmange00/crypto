@@ -125,31 +125,49 @@ def _fomc_outcome_snapshot(series_ticker: str, markets: list[dict[str, Any]], re
     return mids, latest
 
 
-def collect_expectation(calendar_events: list[dict[str, Any]]) -> dict[str, Any]:
-    """Every calendar release's expectation record, or an exclusion row (module docs)."""
+def collect_expectation(calendar_events: list[dict[str, Any]], previous: dict[str, Any] | None = None,
+                        *, settled_before: str | None = None) -> dict[str, Any]:
+    """Every calendar release's expectation record, or an exclusion row (module docs). With ``previous``, a
+    MEASURED event is reused, and an exclusion for a release before ``settled_before`` is kept as it was (the
+    pre-release snapshot of a settled market does not change); only the rest is fetched again. A release whose
+    Kalshi history no longer answers becomes an exclusion row instead of failing the whole artifact."""
+    reuse = {(e["kind"], e["release_at_us"]): e for e in (previous or {}).get("events", []) if e.get("status") == "MEASURED"}
+    kept = {(x["kind"], x["date"]): x for x in (previous or {}).get("excluded", []) if settled_before and x["date"] < settled_before}
     events_cache: dict[str, list[dict[str, Any]]] = {}
     rows: list[dict[str, Any]] = []
     excluded: list[dict[str, Any]] = []
     for release in calendar_events:
         kind, date_et, release_at_us = release["kind"], release["date_et"], release["release_at_us"]
-        series_ticker = expectation.SERIES_TICKER[kind]
-        events_cache.setdefault(series_ticker, kalshi.fetch_events(series_ticker))
-        ticker, reference = find_event_ticker(kind, date_et, events_cache[series_ticker])
-        if ticker is None:
-            excluded.append({"kind": kind, "date": date_et, "reason": "NO_KALSHI_EVENT"})
+        if (kind, release_at_us) in reuse:
+            rows.append(reuse[(kind, release_at_us)])
             continue
-        markets = kalshi.fetch_event_markets(ticker)
-        if not markets:
-            excluded.append({"kind": kind, "date": date_et, "reason": "NO_MARKETS"})
+        if (kind, date_et) in kept:
+            excluded.append(kept[(kind, date_et)])
             continue
-        if not markets_match_release(markets, date_et):
-            excluded.append({"kind": kind, "date": date_et, "reason": "KALSHI_EVENT_MISMATCH"})
+        try:
+            one = _collect_one(kind, date_et, release_at_us, events_cache)
+        except kalshi.KalshiError as error:
+            excluded.append({"kind": kind, "date": date_et, "reason": f"KALSHI_FETCH_FAILED: {str(error)[:120]}"})
             continue
-        if kind == "FOMC":
-            mids, available_at = _fomc_outcome_snapshot(series_ticker, markets, release_at_us)
-            rows.append(expectation.build_fomc_document(ticker, reference, release_at_us, mids, available_at))
-            continue
-        thresholds = _ladder_thresholds(markets)
-        rungs, available_at = expectation.build_ladder_rungs(kind, series_ticker, thresholds, release_at_us, _candle_fetcher)
-        rows.append(expectation.build_ladder_document(kind, ticker, reference, release_at_us, rungs, available_at))
+        (excluded if "reason" in one else rows).append(one)
     return {"events": rows, "excluded": excluded}
+
+
+def _collect_one(kind: str, date_et: str, release_at_us: int, events_cache: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    """One release: its expectation document, or ``{kind, date, reason}`` when it is excluded."""
+    series_ticker = expectation.SERIES_TICKER[kind]
+    events_cache.setdefault(series_ticker, kalshi.fetch_events(series_ticker))
+    ticker, reference = find_event_ticker(kind, date_et, events_cache[series_ticker])
+    if ticker is None:
+        return {"kind": kind, "date": date_et, "reason": "NO_KALSHI_EVENT"}
+    markets = kalshi.fetch_event_markets(ticker)
+    if not markets:
+        return {"kind": kind, "date": date_et, "reason": "NO_MARKETS"}
+    if not markets_match_release(markets, date_et):
+        return {"kind": kind, "date": date_et, "reason": "KALSHI_EVENT_MISMATCH"}
+    if kind == "FOMC":
+        mids, available_at = _fomc_outcome_snapshot(series_ticker, markets, release_at_us)
+        return expectation.build_fomc_document(ticker, reference, release_at_us, mids, available_at)
+    thresholds = _ladder_thresholds(markets)
+    rungs, available_at = expectation.build_ladder_rungs(kind, series_ticker, thresholds, release_at_us, _candle_fetcher)
+    return expectation.build_ladder_document(kind, ticker, reference, release_at_us, rungs, available_at)

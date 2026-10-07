@@ -62,6 +62,12 @@ def fetch_json(path: str, params: dict[str, Any], *, timeout_s: float = 90.0, at
         try:
             body = _get_once(path, url, timeout_s)
             break
+        except FredError as error:
+            # 429 / 5xx answer with an HTML page; retry them like transport errors (other 4xx are final)
+            transient = any(f"HTTP {code}" in str(error) for code in (429, 500, 502, 503, 504))
+            if not transient or attempt == attempts:
+                raise
+            time.sleep(10.0 * attempt)
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             if attempt == attempts:
                 raise FredError(f"FRED {path}: {type(error).__name__} after {attempts} attempts") from None
