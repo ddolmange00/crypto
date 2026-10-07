@@ -268,6 +268,7 @@ pub async fn execute_resident_run(
         HoldoutLedger::load(&config.holdout_ledger).map_err(fail)?,
         policy.live.rest_poll.one_minute_catchup_limit,
     )?;
+    services.bind_storage_policy_path(config.storage_policy.clone());
     let conditions = StopConditions {
         duration: command.duration,
         stop_file: command.stop_file.clone(),

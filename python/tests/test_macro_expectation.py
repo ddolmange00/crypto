@@ -41,7 +41,8 @@ def test_a_three_rung_ladder_matches_hand_computed_moments():
 def test_fomc_implied_moments_renormalises_and_weights_by_bp():
     mids = {"H0": 60_000_000, "H25": 30_000_000, "C25": 10_000_000}
     mean, stdev = e.fomc_implied_moments(mids)
-    assert mean == (60_000_000 * 0 + 30_000_000 * 25 + 10_000_000 * -25) // 100_000_000
+    # bp × E8 like every other *_e8 field: 0.3 × 25bp + 0.1 × −25bp = 5bp
+    assert mean == 5 * 100_000_000
     assert stdev > 0
     assert e.fomc_implied_moments({}) is None
     assert e.fomc_implied_moments({"UNKNOWN_CODE": 100}) is None
@@ -74,3 +75,15 @@ def test_ladder_document_is_unmeasured_below_the_minimum_rung_count():
     doc = e.build_ladder_document("CPI", "CPI-22JUN", "2022-06", 1_000_000, rungs, 900_000)
     assert doc["status"] == "UNMEASURED"
     assert doc["exclusion_reason"] == "THIN_LADDER"
+
+
+def test_upgrade_units_converts_pre_rev2_fomc_and_nfp():
+    # the lake values of 2026-09-16 FOMC (21 = plain bp) and 2026-10-02 NFP (78,100 jobs × E8)
+    fomc = {"kind": "FOMC", "status": "MEASURED", "implied_mean_e8": 21, "implied_stdev_e8": 10}
+    nfp = {"kind": "NFP", "status": "MEASURED", "implied_mean_e8": 7_810_000_000_000, "implied_stdev_e8": 5_412_037_509_108}
+    assert e.upgrade_units(fomc)["implied_mean_e8"] == 21 * 100_000_000
+    assert e.upgrade_units(nfp)["implied_mean_e8"] == 7_810_000_000  # 78.1 thousand jobs
+    current = e.upgrade_units(nfp)
+    assert e.upgrade_units(current) == current
+    cpi = {"kind": "CPI", "status": "MEASURED", "implied_mean_e8": 31_550_000}
+    assert e.upgrade_units(cpi)["implied_mean_e8"] == 31_550_000

@@ -52,6 +52,14 @@ FOMC_BP_TABLE = {
 }
 
 
+#: Kalshi KXPAYROLLS rung thresholds are in jobs (``-T50000`` = 50,000 jobs) while the NFP unit, like the FRED
+#: first-release actual, is thousands of jobs: the ladder moments are divided by this.
+NFP_THRESHOLD_PER_UNIT = 1000
+#: Marks a document whose ``implied_*_e8`` follow the units above (FOMC = bp × E8, NFP = thousands × E8). An older
+#: document without it held FOMC in plain bp and NFP in jobs × E8; :func:`upgrade_units` converts one.
+UNITS_REV = 2
+
+
 class ExpectationBuildError(ValueError):
     """A ladder or candlestick shape the contract does not accept."""
 
@@ -128,8 +136,8 @@ def fomc_implied_moments(mids_e8: dict[str, int]) -> tuple[int, int] | None:
     total = sum(mid for _, mid in rows)
     if not rows or total <= 0:
         return None
-    mean = sum(bp * mid for bp, mid in rows) // total
-    variance = sum(mid * (bp - mean) ** 2 for bp, mid in rows) // total
+    mean = sum(bp * E8 * mid for bp, mid in rows) // total
+    variance = sum(mid * (bp * E8 - mean) ** 2 for bp, mid in rows) // total
     return mean, math.isqrt(max(variance, 0))
 
 
@@ -187,8 +195,10 @@ def build_ladder_document(
         return {**base, "status": "UNMEASURED", "exclusion_reason": "THIN_LADDER", "rungs_used": len(rungs)}
     survival = isotonic_nonincreasing([r.mid_e8 for r in rungs])
     mean, stdev = implied_moments([r.threshold_e8 for r in rungs], survival)
+    if kind == "NFP":
+        mean, stdev = mean // NFP_THRESHOLD_PER_UNIT, stdev // NFP_THRESHOLD_PER_UNIT
     return {
-        **base, "status": "MEASURED", "exclusion_reason": None, "rungs_used": len(rungs),
+        **base, "status": "MEASURED", "exclusion_reason": None, "rungs_used": len(rungs), "units_rev": UNITS_REV,
         "available_at_us": available_at_us, "implied_mean_e8": mean, "implied_stdev_e8": stdev,
     }
 
@@ -206,9 +216,19 @@ def build_fomc_document(
         return {**base, "status": "UNMEASURED", "exclusion_reason": "THIN_LADDER", "rungs_used": len(mids_e8)}
     mean, stdev = moments
     return {
-        **base, "status": "MEASURED", "exclusion_reason": None, "rungs_used": len(mids_e8),
+        **base, "status": "MEASURED", "exclusion_reason": None, "rungs_used": len(mids_e8), "units_rev": UNITS_REV,
         "available_at_us": available_at_us, "implied_mean_e8": mean, "implied_stdev_e8": stdev,
     }
+
+
+def upgrade_units(event: dict[str, Any]) -> dict[str, Any]:
+    """A MEASURED event from before :data:`UNITS_REV` in the current units (FOMC bp → bp × E8, NFP jobs × E8 →
+    thousands × E8); other kinds and current events are returned unchanged."""
+    if event.get("units_rev") == UNITS_REV or event.get("status") != "MEASURED":
+        return event
+    scale = {"FOMC": (E8, 1), "NFP": (1, NFP_THRESHOLD_PER_UNIT)}.get(event["kind"], (1, 1))
+    return {**event, "units_rev": UNITS_REV,
+            **{k: event[k] * scale[0] // scale[1] for k in ("implied_mean_e8", "implied_stdev_e8") if event.get(k) is not None}}
 
 
 def build_expectation_document(events: list[dict[str, Any]], excluded: list[dict[str, Any]]) -> dict[str, Any]:

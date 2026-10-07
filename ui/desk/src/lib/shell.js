@@ -127,13 +127,18 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
   </div>
   <div class="pn" style="margin-top:18px"><div class="pn-h"><h2 id="btTitle">결과</h2><span class="meta" id="btMeta"></span></div>
     <div class="regime" id="btChips"></div>
+    <div class="bt-charts" id="btCharts" hidden>
+      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">평가금 곡선 · 엔진 계좌(1시간마다 + 체결·캠페인 시점)</span><span class="meta num" id="btEqMeta"></span></div><div class="bt-eq" id="btEq"></div></div>
+      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">가격 · 캠페인</span><div class="seg" id="btSym"></div></div><div class="bt-px" id="btPx"></div>
+        <p class="faint" style="font-size:12px;margin-top:6px">▲▼ 진입 체결 · ● 청산 체결 · 점선 = 엔진 손절선 · 가격 = 그 재생이 읽은 레이크 1분봉 집계</p></div>
+    </div>
     <div class="row2" style="margin-top:10px">
       <div><div class="pn-h"><span class="faint" style="font-size:12.5px">시나리오 탈락 단계</span></div><div class="funnel" id="btDrop"></div></div>
       <div><div class="pn-h"><span class="faint" style="font-size:12.5px">트리거 단계 사유</span></div><div class="funnel" id="btFunnel"></div></div>
     </div>
     <div class="row2" style="margin-top:14px">
       <div><div class="pn-h"><span class="faint" style="font-size:12.5px">엔진 사건 수</span></div><div class="tbl-wrap" style="max-width:520px"><table class="t" id="btTrans"><tbody></tbody></table></div></div>
-      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">주문·체결 기록</span></div><div class="tbl-wrap" id="btOrders"></div></div>
+      <div><div class="pn-h"><span class="faint" style="font-size:12.5px">캠페인 · 행을 누르면 차트가 그 구간으로</span></div><div class="tbl-wrap" id="btOrders"></div></div>
     </div>
   </div>
 </section>

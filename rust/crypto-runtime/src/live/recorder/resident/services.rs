@@ -48,6 +48,8 @@ pub struct ResidentServices {
     last_checkpoint: Option<Ts>,
     fresh_report: Option<FreshConfirmedReport>,
     storage: crypto_store::retention::StoragePolicy,
+    /// The policy file, re-read with ARCHITECTURE.md at each checkpoint check (see below).
+    storage_policy_path: Option<PathBuf>,
     architecture: PathBuf,
     repo_root: PathBuf,
     closed_minute_guard: HoldoutLedger,
@@ -136,6 +138,7 @@ impl ResidentServices {
             last_checkpoint: None,
             fresh_report: None,
             storage,
+            storage_policy_path: None,
             architecture,
             repo_root,
             closed_minute_guard,
@@ -263,9 +266,22 @@ impl ResidentServices {
         Ok(())
     }
 
+    pub(super) fn bind_storage_policy_path(&mut self, path: PathBuf) {
+        self.storage_policy_path = Some(path);
+    }
+
     pub(super) fn validate_checkpoint_publication(&self) -> Result<(), LiveError> {
+        // ARCHITECTURE.md is read at each check, so the policy is too: a storage row added to both
+        // while the resident runs must not compare the new ARCH against the boot copy of the policy
+        // (2026-10-07 22:02 checkpoint stop "storage plan is not clean").
+        let fresh = self
+            .storage_policy_path
+            .as_ref()
+            .map(|path| crypto_store::retention::load_storage_policy(path))
+            .transpose()
+            .map_err(|error| LiveError::frame(format!("resident checkpoint budget: {error}")))?;
         super::checkpoint_budget::validate_publication(
-            &self.storage,
+            fresh.as_ref().unwrap_or(&self.storage),
             &self.architecture,
             &self.repo_root,
             self.checkpoint_limits.artifact.max_file_bytes,

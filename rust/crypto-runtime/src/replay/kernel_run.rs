@@ -109,6 +109,11 @@ pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v58";
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).
 pub const MARK_INTERVAL: u64 = 1024;
+/// Equity-curve sampling on the decision clock (hourly) for the desk's backtest view.
+/// Unverified initial resource policy: display only, independent of trading policy.
+pub const EQUITY_SAMPLE_US: i64 = 3_600_000_000;
+/// Bound on the equity curve (a 31-day run is 744 hourly samples plus its event samples).
+pub const MAX_EQUITY_SAMPLES: usize = 8192;
 
 /// One step of a Tape.
 #[derive(Debug, Clone)]
@@ -168,12 +173,38 @@ pub struct KernelRunOutcome {
     pub quarantined: Vec<Symbol>,
     pub economics: crate::kernel::economics::EconomicReport,
     pub final_orders: crate::kernel::order_report::NativeOrderReport,
+    /// Account read at the native cut, hourly and after every step that filled an order or
+    /// opened/closed a campaign (read-only, [`Kernel::read_economic_report`]).
+    pub equity_curve: Vec<EquitySample>,
+    pub equity_curve_truncated: bool,
     #[serde(skip)]
     pub fingerprint: Option<SemanticFingerprint>,
     #[serde(skip)]
     pub step_us: Vec<u64>,
     #[serde(skip)]
     pub load_ms: u64,
+}
+
+/// One account read along the replay (fixed-point strings as in the economic report).
+#[derive(Debug, Clone, Serialize)]
+pub struct EquitySample {
+    pub at_us: i64,
+    pub equity_e16: Option<String>,
+    pub realized_e16: String,
+    pub unrealized_e16: Option<String>,
+    pub fees_e16: String,
+    pub funding_e16: String,
+    pub open_campaigns: u64,
+}
+
+fn is_equity_event(rows: &[crate::chain::DurableTransition]) -> bool {
+    use crypto_domain::transition::DurableTransitionKind as K;
+    rows.iter().any(|row| {
+        matches!(
+            row.kind,
+            K::FillObserved | K::CampaignOpened | K::CampaignClosed | K::FundingSettled
+        )
+    })
 }
 
 fn refuse(detail: impl ToString) -> ReplayError {
@@ -792,10 +823,33 @@ fn run_tape(
     let mut kernel = Kernel::create(config, sources, sink).map_err(refuse)?;
     let mut marks = Vec::new();
     let mut step_us = Vec::with_capacity(tape.steps.len());
+    let mut equity_curve = Vec::new();
+    let mut equity_curve_truncated = false;
+    let mut next_sample_us = i64::MIN;
     for step in &tape.steps {
         let clock = Instant::now();
         let chained = kernel.step(&step.batch, &step.payloads).map_err(refuse)?;
         step_us.push(u64::try_from(clock.elapsed().as_micros()).unwrap_or(u64::MAX));
+        let at = step.batch.decision_at.0;
+        if at >= next_sample_us || is_equity_event(&chained) {
+            if equity_curve.len() < MAX_EQUITY_SAMPLES {
+                let report = kernel.read_economic_report().map_err(refuse)?;
+                equity_curve.push(EquitySample {
+                    at_us: at,
+                    equity_e16: report.equity_e16,
+                    realized_e16: report.realized_e16,
+                    unrealized_e16: report.unrealized_e16,
+                    fees_e16: report.fees_e16,
+                    funding_e16: report.funding_e16,
+                    open_campaigns: report.open_campaigns,
+                });
+            } else {
+                equity_curve_truncated = true;
+            }
+            if at >= next_sample_us {
+                next_sample_us = at - at.rem_euclid(EQUITY_SAMPLE_US) + EQUITY_SAMPLE_US;
+            }
+        }
         if !chained.is_empty() {
             observer(step.batch.decision_at, &chained);
         }
@@ -820,6 +874,8 @@ fn run_tape(
         quarantined: kernel.quarantined().into_iter().collect(),
         economics: kernel.read_economic_report().map_err(refuse)?,
         final_orders: kernel.read_order_report().map_err(refuse)?,
+        equity_curve,
+        equity_curve_truncated,
         fingerprint: Some(fingerprint),
         step_us,
         load_ms,

@@ -595,9 +595,9 @@ tests = []
 [[store]]
 id = "z"
 name = "데스크 피드"
-path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json, book/<SYM>.json, backtests.json}"
+path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json, book/<SYM>.json, backtests.json, bt/<id>.json}"
 format = "JSON 스냅샷(덮어쓰기, tmp→replace 원자 교체, 추가 0)"
-writer = "scripts/ops/crypto_desk_feed.py(커맨더 job crypto-desk-feed 5분) · crypto_book_relay.py(호가) · crypto_backtest.py(백테스트 목록)"
+writer = "scripts/ops/crypto_desk_feed.py(커맨더 job crypto-desk-feed 5분) · crypto_book_relay.py(호가) · crypto_backtest.py(백테스트 목록 · 실행별 차트 파일, 결과와 함께 최근 50개)"
 readers = ["crypto-surface /api/v1/feed/{name}(읽기 전용)"]
 class = "DERIVED_REBUILDABLE"
 active_ttl = { generations = 1 }
@@ -618,6 +618,6 @@ class = "DERIVED_REBUILDABLE"
 active_ttl = { generations = 50 }
 cap = { bytes = "100MB", zone = "Z6" }
 zone = "Z6"
-on_expiry = "요청은 실행 뒤 삭제, 결과는 51번째부터 오래된 것 삭제(다시 돌릴 수 있음)"
+on_expiry = "요청은 실행 뒤 삭제, 결과·레지스트리 사본·차트 파일은 51번째부터 또는 결과 합 90MB·차트 합 30MB 초과 시 오래된 것부터 함께 삭제(다시 돌릴 수 있음)"
 on_cap = "대기열 3개 초과 요청 거부"
 tests = []

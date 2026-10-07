@@ -823,11 +823,79 @@ export async function startDesk() {
   // 백테스트: 요청 = POST /api/v1/requests/backtest(검증·대기열 3) → 커맨더 job이 replay 실행 → deskfeed/backtests.json
   let btData = null, btSel = null, btPoll = null;
   const BT_REASON = { 'scenario:NOT_ACTIVE': '레벨 비활성', 'scenario:PACKAGE_INELIGIBLE': '패키지 조건 불충족', 'scenario:ROOM_FAIL': '여유 R 부족', 'scenario:COST_FAIL': '비용 대비 목표 부족', 'scenario:PACKAGE_ROOM_FAIL': '패키지 여유 R 부족', 'scenario:DUPLICATE': '같은 자리 중복',
-    'trigger:NOT_QUALIFIED:NotTriggered': '발화 조건 미충족', 'trigger:NOT_QUALIFIED:NoQualifyingEvent': '자격 사건 없음', 'trigger:NOT_QUALIFIED:Expired': '시간 만료', 'trigger:NO_TRACK_FACTS': '추적 사실 없음', 'trigger:PACKAGE_ENTRY_UNKNOWN': '패키지 진입 미상', 'trigger:NO_GEOMETRY': '손절·목표 기하 없음', 'trigger:PACKAGE_REVIEW_BLOCKED': '패키지 검토 차단' };
+    'trigger:NOT_QUALIFIED:NotTriggered': '발화 조건 미충족', 'trigger:NOT_QUALIFIED:NoQualifyingEvent': '자격 사건 없음', 'trigger:NOT_QUALIFIED:Expired': '시간 만료', 'trigger:NO_TRACK_FACTS': '추적 사실 없음', 'trigger:PACKAGE_ENTRY_UNKNOWN': '패키지 진입 미상', 'trigger:NO_GEOMETRY': '손절·목표 기하 없음', 'trigger:PACKAGE_REVIEW_BLOCKED': '패키지 검토 차단',
+    'scenario:NOT_READY:BARS_H1': '1시간봉 준비 전', 'scenario:NOT_READY:BARS_H4': '4시간봉 준비 전', 'trigger:NO_TRACK': '추적 대상 없음', 'trigger:BUILD_ZONE_NO_ROOM': '진입 구역 여유 없음',
+    'trigger:EVENT_WINDOW': '지표 발표 앞뒤 정지', 'campaign:OPENED': '캠페인 개시', 'trigger:MANAGE_INCREASE_BLOCKED:EventWindow': '증액 막힘 · 발표 시간', 'trigger:MANAGE_INCREASE_BLOCKED:ProtectionDebt': '증액 막힘 · 보호 부채',
+    'trigger:MANAGE_INCREASE_BLOCKED:SCENARIO_BASIS_REVISED': '증액 막힘 · 시나리오 근거 수정', 'trigger:MANAGE_INCREASE_BLOCKED:ThesisDegrade': '증액 막힘 · 논지 약화', 'trigger:MANAGE_INCREASE_BLOCKED:UnknownUnsupported': '증액 막힘 · 미지원 사유' };
   const btLabel = r => r.request && r.request.from ? `${r.request.from.slice(5)} → ${r.request.to.slice(5)}` : (r.request && r.request.label) || r.id;
   async function loadBt() { try { const res = await fetch('/api/v1/feed/backtests.json', { cache: 'no-store' }); btData = res.ok ? await res.json() : null; } catch (e) { btData = null; } }
-  function bars(el, obj) { const e = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...e.map(x => x[1])); el.innerHTML = e.length ? e.map(([k, v]) => `<div class="fn" style="grid-template-columns:150px minmax(0,1fr) 64px"><span class="muted">${BT_REASON[k] || k}</span><div class="bar"><i style="width:${Math.max(1.5, v / mx * 100)}%"></i></div><span class="num" style="text-align:right">${v.toLocaleString('en-US')}</span></div>`).join('') : '<p class="faint">없음</p>'; }
+  function bars(el, obj) { const e = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]), mx = Math.max(1, ...e.map(x => x[1])); el.innerHTML = e.length ? e.map(([k, v]) => `<div class="fn" style="grid-template-columns:minmax(0,190px) minmax(0,1fr) 64px"><span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${k}">${BT_REASON[k] || k}</span><div class="bar"><i style="width:${Math.max(1.5, v / mx * 100)}%"></i></div><span class="num" style="text-align:right">${v.toLocaleString('en-US')}</span></div>`).join('') : '<p class="faint">없음</p>'; }
+  // 결과 차트: deskfeed/bt/<id>.json = 엔진 계좌 표본(평가금) · 캠페인(개시·청산·손절선·체결) · 그 재생이 읽은 레이크 봉
+  let btDet = null, btDrawn = null, btPxSym = null, btPxChart = null;
+  const EXIT_KO = { STRUCTURE_STOP: '구조 손절', TACTICAL_TP: '전술 익절', T1_FULL: '1차 목표 전량', T1_NEAR_REJECT: '1차 목표 앞 거절', T1_REJECT_RUNNER: '1차 거절·러너', T1_BREAK_FAIL: '돌파 실패',
+    KILL_FLATTEN: '킬 청산', EMERGENCY: '비상 청산', MARGIN: '증거금', SCOUT_UNCONFIRMED: '정찰 미확인', PYRAMID_RETEST_FAIL: '불타기 재시험 실패', HTF_REVERSAL: '상위 TF 반전', THESIS: '논지 소멸', CHECKPOINT: '점검 청산' };
+  const exitKo = x => { if (!x) return '—'; const k = String(x).replace(/[{}"]/g, '').split(':')[0]; return EXIT_KO[k] || k; };
+  const rgba = (hex, a) => { const h = hex.replace('#', ''); if (h.length < 6) return hex; const n = parseInt(h.slice(0, 6), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+  const uniqT = pts => { const out = []; pts.forEach(p => { if (out.length && out[out.length - 1].time >= p.time) out[out.length - 1] = { ...p, time: out[out.length - 1].time }; else out.push(p); }); return out; };
+  async function loadBtDetail(r) {
+    if (!r.detail) return null;
+    if (btDet && btDet.id === r.id) return btDet;
+    try { const res = await fetch(`/api/v1/feed/bt/${r.id}.json`, { cache: 'no-store' }); btDet = res.ok ? await res.json() : null; } catch (e) { btDet = null; }
+    return btDet;
+  }
+  function drawBtEquity(d) {
+    const init = d.init || 0, pts = uniqT(d.equity.filter(x => x[1] != null).map(x => ({ time: x[0], value: x[1] })));
+    const c = freshChart($('#btEq'), withFmt(300, v => '$' + v.toLocaleString('en-US', { maximumFractionDigits: 0 })));
+    const up = css('--up'), dn = css('--down');
+    c.addBaselineSeries({ baseValue: { type: 'price', price: init }, topLineColor: up, bottomLineColor: dn, topFillColor1: rgba(up, 0.22), topFillColor2: rgba(up, 0.02),
+      bottomFillColor1: rgba(dn, 0.02), bottomFillColor2: rgba(dn, 0.22), lineWidth: 2, priceLineVisible: false, lastValueVisible: true }).setData(pts);
+    c.timeScale().setVisibleLogicalRange({ from: -4, to: pts.length + 2 });
+    let peak = -Infinity, mdd = 0; pts.forEach(p => { peak = Math.max(peak, p.value); mdd = Math.max(mdd, peak > 0 ? (peak - p.value) / peak : 0); });
+    const end = pts.length ? pts[pts.length - 1].value : null;
+    $('#btEqMeta').innerHTML = end == null ? '표본 없음' : `시작 ${usd(init)} → <b class="${cls(end - init)}">${usd(end)}</b> · ${pct(init ? (end / init - 1) * 100 : 0)} · 최대 낙폭 ${(mdd * 100).toFixed(2)}%${d.equity_truncated ? ' · 표본 상한 도달' : ''}`;
+  }
+  function drawBtPrice(d, sym, focus) {
+    const tf = d.tf_s || 300, snap = t => t - t % tf, bars = d.bars[sym] || [];
+    PD = dg(sym);
+    const o = chartOpts(300); o.timeScale = { ...o.timeScale, rightOffset: 4 }; const c = freshChart($('#btPx'), o); btPxChart = c;
+    const cs = c.addCandlestickSeries({ ...candleOpts(), priceFormat: { type: 'price', precision: dg(sym), minMove: Math.pow(10, -dg(sym)) } });
+    cs.setData(toC(bars));
+    if (!bars.length) { $('#btPx').insertAdjacentHTML('beforeend', '<p class="faint" style="position:absolute;inset:40% 0 auto;text-align:center">이 기간 레이크 봉 없음</p>'); return; }
+    const camps = d.campaigns.filter(x => x.symbol === sym).slice(0, 80), marks = [];
+    camps.forEach(k => {
+      const long = /LONG/.test(k.side || ''), col = long ? css('--up') : css('--down');
+      k.fills.forEach(f => { const add = f[3] === 'add';
+        marks.push(add ? { time: snap(f[0]), position: long ? 'belowBar' : 'aboveBar', shape: long ? 'arrowUp' : 'arrowDown', color: col, text: long ? '롱' : '숏' }
+          : { time: snap(f[0]), position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: '#c4c2bc', text: k.closed_at && Math.abs(f[0] - k.closed_at) < tf && k.r != null ? `${k.r >= 0 ? '+' : '−'}${Math.abs(k.r).toFixed(2)}R` : '' }); });
+      const end = k.closed_at || bars[bars.length - 1][0];
+      if (k.stops.length) { const pts = uniqT(k.stops.map(s => ({ time: snap(s[0]), value: s[1] })).concat([{ time: snap(end), value: k.stops[k.stops.length - 1][1] }]));
+        c.addLineSeries({ color: '#d9a441', lineWidth: 1, lineStyle: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }).setData(pts); }
+      if (k.entry_px != null && k.opened_at) c.addLineSeries({ color: rgba(col, 0.7), lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false })
+        .setData(uniqT([{ time: snap(k.opened_at), value: k.entry_px }, { time: snap(end), value: k.entry_px }]));
+    });
+    cs.setMarkers(marks.sort((a, b) => a.time - b.time));
+    if (focus) c.timeScale().setVisibleRange({ from: snap(focus.opened_at || focus.closed_at) - 30 * tf, to: snap(focus.closed_at || bars[bars.length - 1][0]) + 30 * tf });
+    else c.timeScale().setVisibleLogicalRange({ from: -12, to: bars.length + 4 });  // 왼쪽 여백: 첫 봉의 표식 글자가 잘리지 않게
+  }
+  function renderBtCamps(d) {
+    const cs = d.campaigns;
+    $('#btOrders').innerHTML = cs.length ? `<table class="t"><thead><tr><th class="l">심볼</th><th>방향</th><th>개시</th><th>청산</th><th>진입가</th><th>청산가</th><th class="l">사유</th><th>순손익</th><th>R</th></tr></thead><tbody>${cs.map((k, i) => `<tr class="click" data-btc="${i}"><td class="l"><b>${k.symbol}</b> <span class="faint">${k.stf || ''}</span></td><td class="${/LONG/.test(k.side || '') ? 'up' : 'down'}">${/LONG/.test(k.side || '') ? '롱' : '숏'}</td><td class="num muted">${k.opened_at ? kst(k.opened_at) : '—'}</td><td class="num muted">${k.closed_at ? kst(k.closed_at) : '보유 중'}</td><td class="num">${k.entry_px != null ? fp(k.symbol, k.entry_px) : '—'}</td><td class="num">${k.exit_px != null ? fp(k.symbol, k.exit_px) : '—'}</td><td class="l muted">${exitKo(k.exit)}</td><td class="num ${cls(k.net || 0)}">${k.net != null ? usd(k.net) : '—'}</td><td class="num ${cls(k.r || 0)}">${k.r != null ? k.r.toFixed(2) : '—'}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="faint" style="font-size:12.5px">이 실행에서 열린 캠페인 없음 — 탈락 사유는 왼쪽 퍼널</p>';
+  }
+  async function btCharts(r) {
+    const box = $('#btCharts'), d = r.state === 'DONE' ? await loadBtDetail(r) : null;
+    if (!d) { box.hidden = true; btDrawn = null; return false; }
+    renderBtCamps(d);
+    if (btDrawn === d.id) return true;  // 5초 폴링마다 다시 그리지 않는다(확대 유지)
+    box.hidden = false; btDrawn = d.id;
+    const syms = d.request.symbols, count = s => d.campaigns.filter(k => k.symbol === s).length;
+    btPxSym = syms.slice().sort((a, b) => count(b) - count(a))[0];
+    $('#btSym').innerHTML = syms.map(s => `<button data-bps="${s}" aria-pressed="${s === btPxSym}">${s}${count(s) ? ` <span class="faint">${count(s)}</span>` : ''}</button>`).join('');
+    drawBtEquity(d); drawBtPrice(d, btPxSym);
+    return true;
+  }
   function btDetail(r) {
+    if (!r || r.state !== 'DONE') { $('#btCharts').hidden = true; btDrawn = null; }
     if (!r) { $('#btTitle').textContent = '결과'; $('#btMeta').textContent = ''; $('#btChips').innerHTML = '<span class="faint">실행 기록을 누르면 결과가 나옵니다</span>'; ['#btDrop', '#btFunnel', '#btOrders'].forEach(id => { $(id).innerHTML = ''; }); $('#btTrans tbody').innerHTML = ''; return; }
     $('#btTitle').textContent = `결과 · ${btLabel(r)} · ${(r.request && r.request.symbols || []).join(' ')}`;
     $('#btMeta').textContent = r.source === 'desk' ? `${r.request && r.request.registry === 'operating' ? '운영' : '초안'} 레지스트리 · 엔진 바이너리 ${r.binary_sha256 ? r.binary_sha256.slice(0, 8) : '—'}` : '이전 세션 기록(pipeline/results)';
@@ -836,6 +904,9 @@ export async function startDesk() {
       + `<span class="rg">판정 <b>${(r.campaigns || 0) < 20 ? '표본 부족 — 경제성 판단 불가' : '표본 충분'}</b></span>`;
     bars($('#btDrop'), r.funnel && r.funnel.dropped); bars($('#btFunnel'), r.funnel && r.funnel.stage_reasons);
     $('#btTrans tbody').innerHTML = Object.entries(r.transitions || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${k}</td><td class="num">${v.toLocaleString('en-US')}</td></tr>`).join('');
+    btCharts(r).then(ok => { if (!ok) btOrderRows(r); });
+  }
+  function btOrderRows(r) {
     const rows = r.order_rows || [];
     $('#btOrders').innerHTML = rows.length ? `<table class="t"><thead><tr>${Object.keys(rows[0]).slice(0, 8).map(k => `<th class="l">${k}</th>`).join('')}</tr></thead><tbody>${rows.slice(0, 60).map(o => `<tr>${Object.keys(rows[0]).slice(0, 8).map(k => `<td class="l num">${typeof o[k] === 'object' ? JSON.stringify(o[k]).slice(0, 40) : String(o[k] ?? '').slice(0, 40)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '<p class="faint">주문·체결 없음</p>';
   }
@@ -856,6 +927,9 @@ export async function startDesk() {
         catch (e) { $('#btMsg').innerHTML = `<span class="badc">요청 실패: ${e}</span>`; }
         $('#btGo').disabled = false; await loadBt(); renderBt();
       });
+      $('#btSym').addEventListener('click', e => { const b = e.target.closest('[data-bps]'); if (!b || !btDet) return; btPxSym = b.dataset.bps; $$('#btSym button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); drawBtPrice(btDet, btPxSym); });
+      $('#btOrders').addEventListener('click', e => { const tr = e.target.closest('tr[data-btc]'); if (!tr || !btDet) return; const k = btDet.campaigns[+tr.dataset.btc]; btPxSym = k.symbol;
+        $$('#btSym button').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.bps === k.symbol))); drawBtPrice(btDet, k.symbol, k); $('#btPx').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' }); });
       $('#btRuns').addEventListener('click', e => { const tr = e.target.closest('tr[data-btid]'); if (!tr) return; btSel = tr.dataset.btid; renderBt(); });
     }
     await loadBt(); renderBt();
@@ -970,7 +1044,7 @@ export async function startDesk() {
     openDlg(`<div class="pn-h"><h2>${KN[kind]}</h2><button class="btn" data-close="1">닫기</button></div>${head}
       <div class="pn"><div class="pn-h"><h2>지난 ${rows.length}번</h2><span class="meta">실제 = 발표일 최초 값 · 예상 = 예측시장 내재 · BTC = 레이크 1분봉 <span class="real">실제</span></span></div>${chart}
       <div class="tbl-wrap"><table class="t"><thead><tr><th>발표</th><th>예상</th><th>실제</th><th>놀람 z</th><th class="l">해석</th><th>BTC 1시간</th><th>4시간</th><th>24시간</th></tr></thead><tbody>${rows.slice().reverse().map(r => `<tr><td class="num">${r.date}</td><td class="num">${fmtv(r.implied)}</td><td class="num">${fmtv(r.actual)}</td><td class="num">${r.z == null ? '—' : r.z.toFixed(2)}</td><td class="l">${dirKo(r.dir)}</td>${(r.react || [null, null, null]).map(v => `<td class="num ${v == null ? 'faint' : cls(v)}">${pct(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-      <p class="faint" style="font-size:12px">해석 규칙 = 물가·금리 놀람 z &gt; +0.5 숏 우호 · &lt; −0.5 롱 우호, 고용은 혼재(레이크 macro_surprise 규칙과 같음). 놀람 z = (실제 − 예상) ÷ 이전 놀람들의 표준편차. 레이크 원본은 FOMC·고용 예상치 단위가 어긋나 있어 여기서 단위를 맞춰 다시 계산했습니다.</p></div>`);
+      <p class="faint" style="font-size:12px">해석 규칙 = 물가·금리 놀람 z &gt; +0.5 숏 우호 · &lt; −0.5 롱 우호, 고용은 혼재(레이크 macro_surprise 규칙과 같음). 놀람 z = (실제 − 예상) ÷ 이전 놀람들의 표준편차. 놀람 z·해석은 레이크 macro_surprise 값 그대로(2026-10-07 FOMC·고용 예상치 단위 원본 수정).</p></div>`);
   }
   document.addEventListener('click', e => {
     const b = e.target.closest('[data-calm]'); if (b) { calMonth = [calMonth[0], calMonth[1] + +b.dataset.calm]; if (calMonth[1] < 0) calMonth = [calMonth[0] - 1, 11]; if (calMonth[1] > 11) calMonth = [calMonth[0] + 1, 0]; buildCal(); }

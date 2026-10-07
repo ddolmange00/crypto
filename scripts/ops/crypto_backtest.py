@@ -4,7 +4,9 @@ Store (ARCHITECTURE §3-2 row ab): `data/runtime_v3/desk_backtests/{requests/<id
   requests/  written by crypto-surface `POST /api/v1/requests/backtest` (validated, queue ≤ 3), removed when run.
   runs/      one result per run (request, command, binary/registry sha256, summary without the bounded package trace
              rows), newest 50 kept.
-The desk index is `data/runtime_v3/deskfeed/backtests.json` (row z).
+The desk index is `data/runtime_v3/deskfeed/backtests.json`, one run's chart file `deskfeed/bt/<id>.json` (row z):
+equity curve (engine account read hourly and at every fill/campaign step), campaigns (open/close/stop rows with
+their fills) and the run's lake bars per symbol. Runs under python/.venv (polars reads the lake).
 
 Verbs:
   drain   commander job `crypto-backtest-runner` (every minute): if nothing runs, start the oldest request detached.
@@ -31,10 +33,17 @@ BASE = ROOT / "data" / "runtime_v3" / "desk_backtests"
 REQ, RUNS = BASE / "requests", BASE / "runs"
 LOCK = BASE / "worker.lock"
 INDEX = ROOT / "data" / "runtime_v3" / "deskfeed" / "backtests.json"
+DETAIL = ROOT / "data" / "runtime_v3" / "deskfeed" / "bt"
+LAKE = ROOT / "data" / "lake" / "binance_um"
+DIGITS = {"BTC": 1, "ETH": 2, "SOL": 2, "BNB": 2, "XRP": 4}
 EXE = ROOT / "rust" / "target" / "debug" / "crypto-runtime.exe"
 REGISTRIES = {"draft": "config/v3/strategy_registry.major_draft.v1.toml", "operating": "config/v3/strategy_registry.v1.toml"}
 SYMS = {"BTC", "ETH", "SOL", "XRP", "BNB"}
 KEEP_RUNS = 50
+# Byte bounds under the declared caps (row ab 100MB with requests/registries; row z 40MB with the ~6MB feed and books):
+# a run file can reach ~4MB (order trace 2MB + campaign trace + equity) and a chart file ~0.9MB (31 days × 5 symbols).
+RUNS_CAP_BYTES = 90 * 1024 * 1024
+DETAIL_CAP_BYTES = 30 * 1024 * 1024
 SCOPED = BASE / "registries"
 HISTORY_GLOB = "pipeline/results/session_20261006_resident_completion_assets/major_core5_basic_backtest*.json"
 
@@ -91,7 +100,97 @@ def summarize(doc: dict) -> dict:
     """Keep what the desk shows; the bounded package trace rows (≈2MB) stay out, its counts stay in."""
     pt = doc.get("package_trace") or {}
     return {k: doc.get(k) for k in ("name", "run_key", "fingerprint_digest", "package_set_hash", "decision_hash", "transitions", "steps", "funnel", "quarantined",
-                                     "economics", "final_orders", "order_trace")} | {"package_trace": {k: pt.get(k) for k in ("schema", "rows_seen", "truncated_rows", "schema_counts")}}
+                                     "economics", "final_orders", "order_trace", "equity_curve", "equity_curve_truncated", "campaign_trace")} \
+        | {"package_trace": {k: pt.get(k) for k in ("schema", "rows_seen", "truncated_rows", "schema_counts")}}
+
+
+def e16(v) -> float | None:
+    return None if v is None else int(v) / 1e16
+
+
+def e8(v) -> float | None:
+    return None if v is None else int(v) / 1e8
+
+
+def load_bars(sym: str, start_s: int, end_s: int, sec: int) -> list[list]:
+    """The run's own lake 1m bars (latest revision) aggregated to `sec` — the prices the replay read, for the chart."""
+    import polars as pl  # python/.venv
+    files = sorted(glob.glob(str(LAKE / sym / "bars_1m" / "**" / "*.parquet"), recursive=True))
+    if not files:
+        return []
+    lo, hi = datetime.fromtimestamp(start_s, timezone.utc), datetime.fromtimestamp(end_s, timezone.utc)
+    df = (pl.scan_parquet(files).select(["open_time", "revision", "open_e8", "high_e8", "low_e8", "close_e8", "volume_e8"])
+          .filter((pl.col("open_time") >= lo) & (pl.col("open_time") < hi)).collect()
+          .sort(["open_time", "revision"]).unique("open_time", keep="last").sort("open_time"))
+    if df.is_empty():
+        return []
+    df = (df.with_columns((pl.col("open_time").dt.epoch("s") // sec * sec).alias("k"),
+                          *(pl.col(f"{c}_e8").cast(pl.Float64) for c in ("open", "high", "low", "close", "volume")))
+          .group_by("k", maintain_order=True)
+          .agg(pl.col("open_e8").first(), pl.col("high_e8").max(), pl.col("low_e8").min(), pl.col("close_e8").last(), pl.col("volume_e8").sum()))
+    dg = DIGITS.get(sym, 4)
+    return [[int(k), round(o / 1e8, dg), round(h / 1e8, dg), round(lo_ / 1e8, dg), round(c / 1e8, dg), round(v / 1e8, 2)]
+            for k, o, h, lo_, c, v in df.iter_rows()]
+
+
+def build_campaigns(summary: dict) -> list[dict]:
+    """One row per campaign from the engine's campaign trace (open/close/stop) and its fills (order trace)."""
+    camps: dict[str, dict] = {}
+    for r in (summary.get("campaign_trace") or {}).get("rows") or []:
+        f, kind = r.get("fields") or {}, r.get("kind")
+        at = (r.get("available_at_us") or r.get("decision_at_us")) // 1_000_000
+        cid = f.get("campaign_id")
+        if not cid:
+            continue
+        c = camps.setdefault(cid, {"id": cid, "stops": [], "fills": []})
+        for key in ("symbol", "side", "stf", "alignment", "rank"):
+            c[key] = f.get(key) or c.get(key)
+        if kind == "CampaignOpened":
+            c["opened_at"], c["r0"] = at, e16(f.get("r0_plan_e16"))
+        elif kind == "CampaignClosed":
+            c["closed_at"], c["exit"] = at, f.get("exit")
+            c["realized"], c["fees"], c["funding"] = e16(f.get("realized_e16")), e16(f.get("fees_e16")), e16(f.get("funding_e16"))
+            c["net"] = (c["realized"] or 0) - (c["fees"] or 0) - (c["funding"] or 0)
+            c["r"] = c["net"] / c["r0"] if c.get("r0") else None
+        elif f.get("realtime_stop_e8") is not None:
+            c["stops"].append([at, e8(f.get("realtime_stop_e8"))])
+    for r in (summary.get("order_trace") or {}).get("rows") or []:
+        f = r.get("fields") or {}
+        if r.get("kind") != "FillObserved" or f.get("campaign_id") not in camps:
+            continue
+        reduce = bool(f.get("reduce_only") or f.get("reduce"))
+        at = (f.get("filled_at_us") or r.get("available_at_us")) // 1_000_000
+        camps[f["campaign_id"]]["fills"].append([at, e8(f.get("px_e8")), abs(e8(f.get("qty_e8")) or 0), "reduce" if reduce else "add", e16(f.get("fee_e16"))])
+
+    def vwap(xs: list[list]) -> float | None:
+        q = sum(x[2] for x in xs)
+        return sum(x[1] * x[2] for x in xs) / q if q else None
+
+    for c in camps.values():
+        c["entry_px"] = vwap([x for x in c["fills"] if x[3] == "add"])
+        c["exit_px"] = vwap([x for x in c["fills"] if x[3] == "reduce"])
+    return sorted(camps.values(), key=lambda c: c.get("opened_at") or c.get("closed_at") or 0)
+
+
+def write_detail(rid: str, req: dict, summary: dict) -> None:
+    """`deskfeed/bt/<id>.json` — what the desk draws for one run (equity curve, campaigns, prices)."""
+    init = e16((summary.get("economics") or {}).get("equity_init_e16"))
+    equity = [[s["at_us"] // 1_000_000, e16(s.get("equity_e16")), e16(s.get("realized_e16")), e16(s.get("unrealized_e16")),
+               e16(s.get("fees_e16")), e16(s.get("funding_e16")), s.get("open_campaigns")] for s in summary.get("equity_curve") or []]
+    start_s = int(datetime.strptime(req["from"], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+    end_s = int(datetime.strptime(req["to"], "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp())
+    sec = 300 if end_s - start_s <= 4 * 86400 else 900
+    bars = {}
+    for s in req["symbols"]:
+        try:
+            bars[s] = load_bars(s, start_s, end_s, sec)
+        except Exception as error:  # noqa: BLE001 — the chart shows the missing price; the result itself stands
+            bars[s] = []
+            print(f"bars {s}: {type(error).__name__}: {error}", flush=True)
+    write_atomic(DETAIL / f"{rid}.json", {"id": rid, "request": req, "init": init, "tf_s": sec,
+                                          "equity_cols": ["t", "equity", "realized", "unrealized", "fees", "funding", "open"],
+                                          "equity": equity, "equity_truncated": summary.get("equity_curve_truncated"),
+                                          "campaigns": build_campaigns(summary), "bars": bars})
 
 
 def run(req_path: Path) -> int:
@@ -112,6 +211,7 @@ def run(req_path: Path) -> int:
                   "binary_sha256": sha256(EXE), "registry_sha256": sha256(registry), "registry_source": REGISTRIES[req["registry"]], "rc": done.returncode}
         if done.returncode == 0:
             result |= {"state": "DONE", "summary": summarize(json.loads(done.stdout))}
+            write_detail(rid, req, result["summary"])
         else:
             result |= {"state": "FAILED", "error": (done.stderr or done.stdout).strip()[-1500:]}
     except Exception as error:  # noqa: BLE001 — the desk shows the failure instead of a silent queue
@@ -122,13 +222,24 @@ def run(req_path: Path) -> int:
             pass
     write_atomic(RUNS / f"{rid}.json", result)
     req_path.unlink(missing_ok=True)
-    runs = sorted(RUNS.glob("*.json"), key=lambda p: p.stat().st_mtime)
-    for old in runs[:-KEEP_RUNS]:
-        old.unlink(missing_ok=True)  # derived, re-runnable (row ab on_expiry)
-        (SCOPED / f"{old.stem}.toml").unlink(missing_ok=True)
+    prune()
     LOCK.unlink(missing_ok=True)
     index()
     return 0
+
+
+def prune() -> None:
+    """Oldest runs go (result, registry copy and chart file together) while more than KEEP_RUNS are kept or a byte
+    bound is exceeded; the newest run always stays. Derived and re-runnable (row ab/z on_expiry)."""
+    size = lambda p: p.stat().st_size if p.is_file() else 0
+    runs = sorted(RUNS.glob("*.json"), key=lambda p: p.stat().st_mtime)
+    total, detail = sum(size(p) for p in runs), sum(size(DETAIL / p.name) for p in runs)
+    while len(runs) > 1 and (len(runs) > KEEP_RUNS or total > RUNS_CAP_BYTES or detail > DETAIL_CAP_BYTES):
+        old = runs.pop(0)
+        total, detail = total - size(old), detail - size(DETAIL / old.name)
+        old.unlink(missing_ok=True)
+        (SCOPED / f"{old.stem}.toml").unlink(missing_ok=True)
+        (DETAIL / old.name).unlink(missing_ok=True)
 
 
 def worker_alive() -> bool:
@@ -163,12 +274,12 @@ def row_of(doc: dict, rid: str, source: str) -> dict:
     e, f = s.get("economics") or {}, s.get("funnel") or {}
     tr = f.get("transitions") if isinstance(f.get("transitions"), dict) else {}  # top-level "transitions" is the count
     req = doc.get("request") or {}
-    e16 = lambda v: None if v is None else int(v) / 1e16
     return {"id": rid, "source": source, "state": doc.get("state", "DONE"), "request": req, "seconds": doc.get("seconds"), "finished_at": doc.get("finished_at"),
             "error": doc.get("error"), "cards": tr.get("ScenarioCreated"), "campaigns": e.get("campaigns_seen"), "orders": (s.get("final_orders") or {}).get("total_orders"),
             "fills": (s.get("order_trace") or {}).get("rows_seen"), "realized": e16(e.get("realized_e16")), "fees": e16(e.get("fees_e16")), "funding": e16(e.get("funding_e16")),
             "net": e16(e.get("net_e16")), "funnel": {k: f.get(k) for k in ("observed_eligible", "dropped", "dropped_total", "closed", "stage_reasons")}, "transitions": tr,
-            "order_rows": ((s.get("order_trace") or {}).get("rows") or [])[:200], "binary_sha256": doc.get("binary_sha256"), "registry_sha256": doc.get("registry_sha256")}
+            "order_rows": ((s.get("order_trace") or {}).get("rows") or [])[:200], "binary_sha256": doc.get("binary_sha256"), "registry_sha256": doc.get("registry_sha256"),
+            "detail": (DETAIL / f"{rid}.json").is_file()}
 
 
 def index() -> int:
@@ -203,7 +314,7 @@ def index() -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("verb", choices=["drain", "run", "index"])
+    ap.add_argument("verb", choices=["drain", "run", "index", "detail"])
     ap.add_argument("request", nargs="?")
     a = ap.parse_args()
     REQ.mkdir(parents=True, exist_ok=True)
@@ -211,6 +322,10 @@ def main() -> int:
     (ROOT / "logs").mkdir(exist_ok=True)
     if a.verb == "run":
         return run(Path(a.request))
+    if a.verb == "detail":  # rebuild one run's chart file from its stored result
+        doc = json.loads((RUNS / f"{a.request}.json").read_text(encoding="utf-8"))
+        write_detail(a.request, doc["request"], doc["summary"])
+        return index()
     return drain() if a.verb == "drain" else index()
 
 

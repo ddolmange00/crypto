@@ -397,13 +397,13 @@ def macro_block(prev: dict | None) -> dict:
     else:
         act = {(r["kind"], r["release_at_us"]): r for r in ld("macro_actual")["rows"]}
         exp = {(r["kind"], r["release_at_us"]): r for r in ld("macro_expectation")["events"] if r.get("release_at_us")}
+        # surprise z and its reading are the lake's (crypto_etl.macro_surprise) — not recomputed here
+        sur = {(r["kind"], r["release_at_us"]): r for r in ld("macro_surprise")["rows"]}
 
         def e_val(k, r):
-            # lake units are inconsistent: FOMC implied is unscaled bp, NFP implied is ×1000 — normalise here
             if not r or r.get("status") != "MEASURED" or r.get("implied_mean_e8") is None:
                 return None
-            m = r["implied_mean_e8"]
-            return m if k == "FOMC" else m / 1e8 / 1000 if k == "NFP" else m / 1e8
+            return r["implied_mean_e8"] / 1e8
         bars = scan_bars("BTC", datetime(2022, 12, 1, tzinfo=timezone.utc))
         T = bars["t"].to_numpy(); O = bars["open"].to_numpy(); C = bars["close"].to_numpy()
 
@@ -418,22 +418,17 @@ def macro_block(prev: dict | None) -> dict:
             return [None if px(t + h - 60, True) is None else round(float(px(t + h - 60, True) / p0 - 1) * 100, 2) for h in (3600, 14400, 86400)]
         hist, stats = {}, {}
         for k in NAME:
-            rows, prior = [], []
+            rows = []
             for ev in sorted([e for e in cal if e["kind"] == k and e["release_at_us"] / 1e6 < now], key=lambda e: e["release_at_us"]):
                 key, t = (k, ev["release_at_us"]), ev["release_at_us"] // 1_000_000
                 a = act.get(key)
                 av = a["value_e8"] / 1e8 if a and a.get("status") == "MEASURED" and a.get("value_e8") is not None else None
                 em = e_val(k, exp.get(key))
-                z = None
-                if av is not None and em is not None:
-                    diff = av - em
-                    if len(prior) >= 6:
-                        sd = math.sqrt(sum(x * x for x in prior) / len(prior))
-                        z = round(diff / sd, 2) if sd else None
-                    prior.append(diff)
+                s = sur.get(key) or {}
+                z = round(s["z_e8"] / 1e8, 2) if s.get("status") == "MEASURED" and s.get("z_e8") is not None else None
                 if t < datetime(2023, 1, 1, tzinfo=timezone.utc).timestamp():
                     continue
-                dirn = None if z is None else ("MIXED" if k == "NFP" else "SUPPORTS_SHORT" if z > 0.5 else "SUPPORTS_LONG" if z < -0.5 else "NEUTRAL")
+                dirn = s.get("direction") if z is not None else None
                 rows.append({"t": t, "date": ev["date_et"], "actual": None if av is None else round(av, 3), "implied": None if em is None else round(em, 3), "z": z, "dir": dirn, "react": react(t)})
             hist[k] = rows
             r24 = lambda cond: [r["react"][2] for r in rows if r["z"] is not None and cond(r["z"]) and r["react"] and r["react"][2] is not None]

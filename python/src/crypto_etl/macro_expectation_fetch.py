@@ -131,7 +131,8 @@ def collect_expectation(calendar_events: list[dict[str, Any]], previous: dict[st
     MEASURED event is reused, and an exclusion for a release before ``settled_before`` is kept as it was (the
     pre-release snapshot of a settled market does not change); only the rest is fetched again. A release whose
     Kalshi history no longer answers becomes an exclusion row instead of failing the whole artifact."""
-    reuse = {(e["kind"], e["release_at_us"]): e for e in (previous or {}).get("events", []) if e.get("status") == "MEASURED"}
+    reuse = {(e["kind"], e["release_at_us"]): expectation.upgrade_units(e)
+             for e in (previous or {}).get("events", []) if e.get("status") == "MEASURED"}
     kept = {(x["kind"], x["date"]): x for x in (previous or {}).get("excluded", []) if settled_before and x["date"] < settled_before}
     events_cache: dict[str, list[dict[str, Any]]] = {}
     rows: list[dict[str, Any]] = []

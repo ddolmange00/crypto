@@ -83,7 +83,7 @@
 
 ## 4-1. 백테스트 — "이 패키지를 과거에 돌리면 어떻게 됐나?"
 
-실행 설정(기간 1~31일·심볼·레지스트리 초안/운영) → `POST /api/v1/requests/backtest`(surface 검증, 대기열 3) → 커맨더 job `crypto-backtest-runner`(1분)가 `scripts/ops/crypto_backtest.py`로 `crypto-runtime perf replay --single`을 낮은 우선순위로 분리 실행(레지스트리는 요청 심볼로 좁힌 사본, row ab) → `deskfeed/backtests.json` 5초 폴링 · 실행 기록 표(카드·캠페인·주문·체결·순손익·수수료·걸린 시간, 이전 기록 `pipeline/results` 포함) · 결과(요약 칩, 탈락 사유, 퍼널, 전이, 주문). 홀드아웃 잠금 구간은 엔진이 거부. 평가금 곡선·차트 위 캠페인은 아직 없음(replay 산출물에 시계열 없음). 기록 > 리플레이는 실제 섀도우 운영 재생이고 백테스트와 다르다. 전략 화면 패키지 행에서 이 패키지 백테스트로 이동.
+실행 설정(기간 1~31일·심볼·레지스트리 초안/운영) → `POST /api/v1/requests/backtest`(surface 검증, 대기열 3) → 커맨더 job `crypto-backtest-runner`(1분)가 `scripts/ops/crypto_backtest.py`로 `crypto-runtime perf replay --single`을 낮은 우선순위로 분리 실행(레지스트리는 요청 심볼로 좁힌 사본, row ab) → `deskfeed/backtests.json` 5초 폴링 · 실행 기록 표(카드·캠페인·주문·체결·순손익·수수료·걸린 시간, 이전 기록 `pipeline/results` 포함) · 결과(요약 칩, 평가금 곡선 = 엔진 계좌 1시간 + 체결·캠페인 시점 표본·최대 낙폭, 가격 차트 = 그 재생이 읽은 레이크 봉 + 캠페인 진입▲▼·청산●(R)·진입가선·엔진 손절선, 심볼 전환, 캠페인 표 → 행 누르면 그 구간 확대, 탈락 사유, 퍼널, 전이). 차트 파일 = `deskfeed/bt/<id>.json`(row z). 홀드아웃 잠금 구간은 엔진이 거부. 기록 > 리플레이는 실제 섀도우 운영 재생이고 백테스트와 다르다. 전략 화면 패키지 행에서 이 패키지 백테스트로 이동.
 
 ## 5. 시스템 — "지금 시스템을 믿고 켜 둬도 되나?"
 

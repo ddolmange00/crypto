@@ -436,6 +436,7 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
         .apply(&mut spec.policies.context);
         let mut order_trace = OrderTrace::new();
         let mut package_trace = PackageTrace::new();
+        let mut campaign_trace = CampaignTrace::new();
         let outcome =
             crypto_runtime::replay::kernel_run::execute_kernel_run_observed_with_registry(
                 &spec,
@@ -445,6 +446,7 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
                 &mut |at, rows| {
                     order_trace.record(at, rows);
                     package_trace.record(at, rows);
+                    campaign_trace.record(at, rows);
                 },
             )?;
         #[derive(serde::Serialize)]
@@ -453,11 +455,13 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
             outcome: &'a crypto_runtime::replay::kernel_run::KernelRunOutcome,
             order_trace: &'a OrderTrace,
             package_trace: &'a PackageTrace,
+            campaign_trace: &'a CampaignTrace,
         }
         serde_json::to_string(&ObservedRun {
             outcome: &outcome,
             order_trace: &order_trace,
             package_trace: &package_trace,
+            campaign_trace: &campaign_trace,
         })?
     } else {
         serde_json::to_string(&crypto_runtime::perf::replay_run::execute_perf_replay(
@@ -559,6 +563,87 @@ impl OrderTrace {
                 self.rows_bytes += bytes.len();
                 self.rows.push(selected);
             }
+        }
+    }
+}
+
+// Unverified initial resource policy: campaign lifecycle and protection rows for the desk chart.
+const MAX_CAMPAIGN_TRACE_ROWS: usize = 4096;
+
+/// Campaign open/close and protection (stop) rows with their scalar fields, so a backtest can be
+/// drawn on the chart (entry/exit/stop per campaign). Selected fields only; bounded.
+#[derive(serde::Serialize)]
+struct CampaignTrace {
+    schema: &'static str,
+    max_rows: usize,
+    rows_seen: usize,
+    truncated_rows: usize,
+    rows: Vec<serde_json::Value>,
+}
+
+impl CampaignTrace {
+    fn new() -> Self {
+        Self {
+            schema: "crypto.v3.native_campaign_trace.v1",
+            max_rows: MAX_CAMPAIGN_TRACE_ROWS,
+            rows_seen: 0,
+            truncated_rows: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, at: Ts, rows: &[crypto_runtime::chain::DurableTransition]) {
+        const FIELDS: &[&str] = &[
+            "symbol",
+            "campaign_id",
+            "card_id",
+            "side",
+            "stf",
+            "alignment",
+            "rank",
+            "r0_plan_e16",
+            "realized_e16",
+            "fees_e16",
+            "funding_e16",
+            "exit",
+            "realtime_stop_e8",
+            "close_stop_e8",
+            "status",
+        ];
+        for row in rows.iter().filter(|row| {
+            matches!(
+                row.kind,
+                DurableTransitionKind::CampaignOpened
+                    | DurableTransitionKind::CampaignClosed
+                    | DurableTransitionKind::ProtectionArmed
+                    | DurableTransitionKind::ProtectionMoved
+                    | DurableTransitionKind::ProtectionTriggered
+            )
+        }) {
+            self.rows_seen = self.rows_seen.saturating_add(1);
+            if self.rows.len() >= MAX_CAMPAIGN_TRACE_ROWS {
+                self.truncated_rows = self.truncated_rows.saturating_add(1);
+                continue;
+            }
+            let fields: serde_json::Map<String, serde_json::Value> = FIELDS
+                .iter()
+                .filter_map(|&name| {
+                    let value = row.payload.get(name)?;
+                    // a tagged exit such as `{"THESIS": ...}` stays readable as its compact text
+                    let value = if value.is_array() || value.is_object() {
+                        (name == "exit").then(|| serde_json::Value::String(value.to_string()))?
+                    } else {
+                        value.clone()
+                    };
+                    Some((name.to_string(), value))
+                })
+                .collect();
+            self.rows.push(serde_json::json!({
+                "kind": format!("{:?}", row.kind),
+                "decision_at_us": at.0,
+                "available_at_us": row.available_at.0,
+                "fields": fields,
+            }));
         }
     }
 }
