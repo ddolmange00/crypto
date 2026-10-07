@@ -30,6 +30,7 @@ EXE_CANDIDATES = (
 READMODEL = ROOT / "data/runtime_v3/readmodel"
 DIST = ROOT / "ui/desk/dist"
 LIFECYCLE = ROOT / "data/runtime_v3/lifecycle"  # ctl desire file, read-only for /api/v1/control
+FEED = ROOT / "data" / "runtime_v3" / "deskfeed"  # crypto_desk_feed.py snapshots (ARCHITECTURE §3-2 row z)
 LOG = ROOT / "logs/crypto_surface.log"
 HEALTH_URL = f"http://{HOST}:{PORT}/api/v1/health"
 READY_TIMEOUT_S = 20.0
@@ -85,7 +86,7 @@ def spawn_surface() -> subprocess.Popen:
     READMODEL.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     cmd = [str(exe), "--readmodel-root", str(READMODEL), "--dist", str(DIST), "--bind", f"{HOST}:{PORT}",
-           "--lifecycle-root", str(LIFECYCLE)]
+           "--lifecycle-root", str(LIFECYCLE), "--feed-root", str(FEED)]
     stamp = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     handle = LOG.open("a", encoding="utf-8")
     handle.write(f"\n===== crypto_surface start {stamp} :: {' '.join(cmd)} =====\n")

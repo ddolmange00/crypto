@@ -5,11 +5,9 @@
   "description": "Read-only Svelte desk backed by immutable Rust kernel projections.",
   "scripts": {
     "preview:mockup": "vite --config vite.preview.config.mjs",
-    "preview:data": "node scripts/refresh-preview-data.mjs",
     "generate:types": "node scripts/generate-readmodel-types.mjs",
     "check": "node scripts/generate-readmodel-types.mjs --check && svelte-check --tsconfig ./tsconfig.json",
     "build": "node scripts/generate-readmodel-types.mjs && vite build",
-    "test": "node --test tests/*.test.ts",
     "dev": "vite"
   },
   "devDependencies": {

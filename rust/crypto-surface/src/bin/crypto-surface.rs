@@ -2,7 +2,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use crypto_surface::{ReaderLimits, ReadmodelReader, build_router_with_control};
+use crypto_surface::{ReaderLimits, ReadmodelReader, build_router_with_feed};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -11,6 +11,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut dist = PathBuf::from("ui/desk/dist");
     let mut address: SocketAddr = "127.0.0.1:9113".parse()?;
     let mut lifecycle: Option<PathBuf> = None;
+    let mut feed: Option<PathBuf> = None;
     while let Some(argument) = args.next() {
         let value = args.next().ok_or("each flag requires a value")?;
         match argument.as_str() {
@@ -18,6 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--dist" => dist = PathBuf::from(value),
             "--bind" => address = value.parse()?,
             "--lifecycle-root" => lifecycle = Some(PathBuf::from(value)),
+            "--feed-root" => feed = Some(PathBuf::from(value)),
             _ => return Err(format!("unknown flag: {argument}").into()),
         }
     }
@@ -27,10 +29,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(address).await?;
     axum::serve(
         listener,
-        build_router_with_control(
+        build_router_with_feed(
             ReadmodelReader::new(root, ReaderLimits::default()),
             dist,
             lifecycle,
+            feed,
         ),
     )
     .await?;

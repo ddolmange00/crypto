@@ -19,6 +19,8 @@ pub struct SurfaceState {
     pub dist: Arc<PathBuf>,
     /// `ctl` lifecycle directory; only the existence of its desire file is read.
     pub lifecycle: Option<Arc<PathBuf>>,
+    /// Desk feed snapshots (`scripts/ops/crypto_desk_feed.py`, ARCHITECTURE §3-2 row z), served read-only.
+    pub feed: Option<Arc<PathBuf>>,
 }
 
 pub fn build_router(reader: ReadmodelReader, dist: impl Into<PathBuf>) -> Router {
@@ -32,18 +34,59 @@ pub fn build_router_with_control(
     dist: impl Into<PathBuf>,
     lifecycle: Option<PathBuf>,
 ) -> Router {
+    build_router_with_feed(reader, dist, lifecycle, None)
+}
+
+/// Control surface plus `/api/v1/feed/{name}` — the desk feed JSON snapshots (history and derived views
+/// the readmodel does not carry). Read-only file serving under one root; anything else is 404.
+pub fn build_router_with_feed(
+    reader: ReadmodelReader,
+    dist: impl Into<PathBuf>,
+    lifecycle: Option<PathBuf>,
+    feed: Option<PathBuf>,
+) -> Router {
     Router::new()
         .route("/api/v1/health", get(read_health))
         .route("/api/v1/control", get(read_control))
         .route("/api/v1/control/{probe}", get(read_control_probe))
         .route("/api/v1/rm/{axis}", get(read_axis))
         .route("/api/v1/ws", get(crate::ws::subscribe))
+        .route("/api/v1/feed/{*name}", get(read_feed))
         .fallback(get(read_static))
         .with_state(SurfaceState {
             reader,
             dist: Arc::new(dist.into()),
             lifecycle: lifecycle.map(Arc::new),
+            feed: feed.map(Arc::new),
         })
+}
+
+/// One feed snapshot: `market.json` or `sym/<SYMBOL>.json`. Plain path components and `.json` only.
+async fn read_feed(State(state): State<SurfaceState>, Path(name): Path<String>) -> Response {
+    let Some(root) = state.feed.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let relative = std::path::Path::new(&name);
+    let plain = relative.components().all(|c| matches!(c, Component::Normal(_)));
+    let allowed = name.ends_with(".json") && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.'));
+    if !plain || !allowed {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Ok(base) = tokio::fs::canonicalize(root.as_ref()).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let path = match tokio::fs::canonicalize(base.join(relative)).await {
+        Ok(path) if path.starts_with(&base) => path,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => (
+            [(header::CONTENT_TYPE, HeaderValue::from_static("application/json")), (header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            Body::from(bytes),
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Desire file `ctl bot start --backend native` writes and `stop` removes.
