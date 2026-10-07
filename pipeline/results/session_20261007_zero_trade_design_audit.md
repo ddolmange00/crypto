@@ -97,7 +97,7 @@ v56 상주 상태(원장·CP·Tape·readmodel 601MB)는 엔진 불일치로 복�
 `cargo test -p crypto-map` 전부 PASS. `-p crypto-scenario -p crypto-runtime` 572 PASS/61 FAIL → v57 대비 새 실패 13건 중 9건 교정 후 PASS(지도 픽스처는 D1 멤버로, 설계 예제·book 픽스처는 `ScenarioPolicy::before_v58()`로 고정, 비상선 식 시험은 새 E=965, 동결 번들 재검증·레지스트리 복원·terminal 픽스처는 `ScenarioPolicy::for_engine`, i47 지문은 scenario 해시 1개만 명시 재기준). 남은 새 실패 4건(`v58_known_red_tests.txt` 포함 50건 목록):
 - `r07a_grid` 2건: 09-30 사전 등록 격자·가설의 config hash가 v57 정책 기준. 등록일을 유지한 채 덮어쓰면 등록 위조라 고치지 않음 — 다음 연구 실행 때 EVID-00대로 새로 등록.
 - `kernel_core5_capital` 2건: 원래 창의 BTC A SCOUT가 v58 기하(E 0.1·A)에서 QUEUE 부분 체결 대신 전량 체결(캠페인 열림·닫힘)되어 I46 부분 해제 회귀의 시나리오 자체가 사라짐. 정책 해시 때문에 시험만 0.5로 되돌릴 수 없음 — 새 창으로 픽스처 이전이 후속 과제.
-`map.anchor_tf_floor`(D1 기본, Stf = v57 규칙) 정책 값을 추가했으나 ablation 설정 배선은 하지 않음.
+ablation 배선 없는 `map.anchor_tf_floor` 정책 값은 추가했다가 제거(미배선 분기 금지, v57 규칙은 git 이력).
 
 ## v58 상주 실가동·데스크 연결 확인 (14:20 KST)
 v57 상태(568MB)는 `data/runtime_v3_archive/v57_20261007/`로 이동 후 v58 fresh genesis 기동(ctl native, PID 25012, 13:52 KST, 24h). 과거 구간 따라잡기 뒤 14:07경 실시간 도달, 14:20까지 정상(readmodel as_of 지연 약 30~45 s, 12축 중 READY 8·EMPTY 3(카드·주문·캠페인)·UNSUPPORTED 1(replay 미게시)). v57이 실시간 직후 멈춘 봉 정정 오류는 재발하지 않음. 디버그 빌드라 CPU 약 1코어 상시 사용.
