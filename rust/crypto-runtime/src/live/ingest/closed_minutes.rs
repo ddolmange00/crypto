@@ -144,9 +144,20 @@ impl ClosedMinutePlan {
                 || frame.received_at != received_at
                 || open.checked_add(Dur::MINUTE)? > frame.received_at
             {
-                return Err(LiveError::frame(
-                    "closed minute page hole, order or receipt differs",
-                ));
+                return Err(LiveError::frame(format!(
+                    "closed minute page hole, order or receipt differs: {endpoint:?} {symbol} \
+                     open={} expected={} frame_symbol={} source={:?} source_event_time={:?} \
+                     frame_received_at={} page_received_at={} window=({},{})",
+                    open.0,
+                    expected.0,
+                    frame.symbol,
+                    frame.source,
+                    frame.source_event_time.map(|t| t.0),
+                    frame.received_at.0,
+                    received_at.0,
+                    self.start.0,
+                    self.end.0,
+                )));
             }
             expected = expected.checked_add(Dur::MINUTE)?;
         }
@@ -413,9 +424,18 @@ impl MinuteBackfillProof {
 
     pub fn record(&mut self, open: Ts, receipt: Ts) -> Result<(), LiveError> {
         if !self.can_admit(open, receipt) {
-            return Err(LiveError::frame(
-                "minute backfill has no bounded contiguous admission proof",
-            ));
+            // The failing condition is named by its values (resume diagnosis, 2026-10-07).
+            return Err(LiveError::frame(format!(
+                "minute backfill has no bounded contiguous admission proof: open={} through={} receipt={} \
+                 intake_armed_at={} finished={} admission={} window={:?}",
+                open.0,
+                self.through.0,
+                receipt.0,
+                self.intake_armed_at.0,
+                self.finished,
+                self.admission.is_some(),
+                self.window.map(|w| (w.start.0, w.end.0, w.authorized_at.0)),
+            )));
         }
         self.through = open.checked_add(Dur::MINUTE)?;
         Ok(())

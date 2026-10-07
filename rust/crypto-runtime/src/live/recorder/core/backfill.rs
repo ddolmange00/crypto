@@ -148,10 +148,16 @@ impl RecorderCore {
                 if e.symbol != Some(symbol) {
                     continue;
                 }
+                // Same admission as the pending-input owner (`inputs/marks/recorded.rs`): only a
+                // mark the proof can admit advances it. An ordinary-poll mark after the backfill
+                // finished is not backfill evidence; recording it failed every resume
+                // ("finished=true window=None", 2026-10-07) and would split the two proofs that
+                // `validate_backfill_binding` requires to be equal.
                 if let Some(crate::kernel::event::EventPayload::Mark(mark)) =
                     step.payloads.get(&e.event_id)
                     && let Some((_, receipt)) = mark.official
                     && !proof.contains_recorded(mark.open_time, receipt)
+                    && proof.can_admit(mark.open_time, receipt)
                 {
                     proof.record(mark.open_time, receipt)?;
                 }

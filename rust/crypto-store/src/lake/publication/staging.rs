@@ -8,6 +8,7 @@ impl PublicationHistory {
         &mut self,
         guard: &dyn LakeReadGuard,
         budget: &mut ReadBudget,
+        lineage: Option<(&str, i64)>,
     ) -> Result<(), LakeError> {
         let directory = self.root.join(super::super::STAGING_DIR);
         match fs::symlink_metadata(&directory) {
@@ -56,6 +57,13 @@ impl PublicationHistory {
             budget.file(&path.join(super::super::JOB_FILE), None)?;
             let staged = load_staging_job(&path)?;
             let job = &staged.job;
+            // Still authenticated above (job file, bounded enumeration); its rows are simply not
+            // this lineage's publication evidence (`PublicationHistory::load_for_capture`).
+            if lineage.is_some_and(|(id, started)| {
+                job.created_at_us < started || job.sources.iter().any(|s| s.source_revision != id)
+            }) {
+                continue;
+            }
             // Genuine empty history still checks the bounded native job metadata; no part
             // can contribute an original row to this interval or create absence evidence.
             if self.window.t0_us == self.window.t1_us {

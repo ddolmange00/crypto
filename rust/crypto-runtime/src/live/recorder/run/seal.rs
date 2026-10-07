@@ -11,8 +11,17 @@ use crypto_store::retention::{FreeSpaceProbe, Preflight};
 use crypto_store::tape::{
     TapeError, TapeSealBudget, TapeSealCompletion, TapeSealControl, TapeSealJob, TapeSealStage,
 };
+use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
+
+/// How long one worker checkpoint yields to a busy P0 before it refuses (`TapeSealControl` "may yield
+/// inside this callback"). The dequeue owner is busy on every original input (five 100ms depth
+/// streams), so refusing at the first busy observation failed every seal: 3,590/3,590 and 13,485/13,485
+/// dispatches `Failed(P0Pressure)` in the 2026-10-07 resident runs. # unverified initial
+pub(crate) const P0_YIELD_LIMIT: Duration = Duration::from_secs(30);
+/// Re-observation interval while yielding (the worker is a blocking thread, never the dequeue owner).
+const P0_YIELD_POLL: Duration = Duration::from_millis(2);
 
 /// The caller's existing storage policy and probe, owned until this single job terminates.
 pub(crate) struct OwnedSealBudget {
@@ -99,6 +108,7 @@ struct Admission {
     watermark: watch::Receiver<Watermark>,
     stop: watch::Receiver<bool>,
     pressure: P0Pressure,
+    p0_yield: Duration,
 }
 
 impl Admission {
@@ -145,11 +155,29 @@ impl WorkerControl {
     }
 }
 
+impl WorkerControl {
+    /// P0 keeps priority: while it is busy this worker waits (stop/watermark/cancel still end it at once)
+    /// and refuses only when P0 stays busy for the whole yield limit.
+    fn yield_to_p0(&self) -> Result<(), TapeError> {
+        let started = Instant::now();
+        loop {
+            let refusal = self
+                .admission
+                .refusal(self.canceled.load(Ordering::Acquire));
+            if refusal != Some(SealDebt::P0Pressure) || started.elapsed() >= self.admission.p0_yield
+            {
+                return self.check_admission();
+            }
+            std::thread::sleep(P0_YIELD_POLL);
+        }
+    }
+}
+
 impl TapeSealControl for WorkerControl {
     fn checkpoint(&self, stage: TapeSealStage) -> Result<(), TapeError> {
-        self.check_admission()?;
+        self.yield_to_p0()?;
         self.extra.checkpoint(stage)?;
-        self.check_admission()
+        self.yield_to_p0()
     }
 }
 
@@ -210,6 +238,7 @@ impl SealSupervisor {
                 watermark,
                 stop,
                 pressure,
+                p0_yield: P0_YIELD_LIMIT,
             },
             task: None,
             dispatches: 0,
@@ -218,6 +247,19 @@ impl SealSupervisor {
             last_outcome: None,
             last_failure: None,
         }
+    }
+
+    /// Shorter yield limit for a fixture that holds P0 busy on purpose.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "tests/live_tape_seal.rs includes this file and holds P0 busy"
+        )
+    )]
+    pub fn with_p0_yield_limit(mut self, limit: Duration) -> Self {
+        self.admission.p0_yield = limit;
+        self
     }
 
     /// Observe before planning to avoid making a token while P3 admission is refused.

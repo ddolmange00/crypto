@@ -284,7 +284,9 @@ async fn actual_backlog_and_scoped_busy_refuse_worker_then_same_native_hour_retr
         let (watermark, watermark_rx) = watch::channel(Watermark::W0);
         let (stop, stop_rx) = watch::channel(false);
         let pressure = P0Pressure::default();
-        let mut supervisor = SealSupervisor::new(watermark_rx, stop_rx, pressure.clone());
+        // P0 stays busy for longer than the yield limit, so the worker still refuses.
+        let mut supervisor = SealSupervisor::new(watermark_rx, stop_rx, pressure.clone())
+            .with_p0_yield_limit(Duration::from_millis(50));
         let (gate, resume) = CopyGate::new();
         supervisor.dispatch(fixture.plan()?, owned_budget(), gate.clone())?;
         gate.wait().await?;
@@ -339,6 +341,38 @@ async fn actual_backlog_and_scoped_busy_refuse_worker_then_same_native_hour_retr
         assert_eq!(supervisor.status().last_failure, Some(SealDebt::P0Pressure));
         drop((watermark, stop));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_yields_to_a_short_p0_step_then_publishes_the_same_hour() -> TestResult {
+    // A P0 step in progress at a worker checkpoint is waited out, not turned into a failed seal
+    // (before this, every resident seal ended Failed(P0Pressure)).
+    let mut fixture = Fixture::new()?;
+    let (watermark, watermark_rx) = watch::channel(Watermark::W0);
+    let (stop, stop_rx) = watch::channel(false);
+    let pressure = P0Pressure::default();
+    let mut supervisor = SealSupervisor::new(watermark_rx, stop_rx, pressure.clone());
+    let (gate, resume) = CopyGate::new();
+    supervisor.dispatch(fixture.plan()?, owned_budget(), gate.clone())?;
+    gate.wait().await?;
+    let step = pressure.enter_step();
+    resume.send(())?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!supervisor.status().completion_ready, "worker waits while P0 is busy");
+    drop(step);
+    match take_ready(&mut supervisor).await? {
+        SealWorkerEvent::Completion(completion) => {
+            fixture.writer.complete_hour_seal(*completion)?;
+        }
+        SealWorkerEvent::Terminated(reason) => {
+            return Err(format!("lost yielded completion: {reason:?}").into());
+        }
+    }
+    assert_eq!(supervisor.status().worker_failures, 0);
+    assert_eq!(supervisor.status().last_outcome, Some(SealWorkerOutcome::Published));
+    assert!(fixture.sealed.join(TAPE_CATALOG_FILE).exists());
+    drop((watermark, stop));
     Ok(())
 }
 

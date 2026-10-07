@@ -41,6 +41,9 @@ fn request(lake: &Lake) -> PublicationRequest<'_> {
     }
 }
 fn stage<R: LakeRow>(lake: &Lake, rows: &[R]) -> AnyResult<PathBuf> {
+    stage_as(lake, rows, "publication-test")
+}
+fn stage_as<R: LakeRow>(lake: &Lake, rows: &[R], capture_id: &str) -> AnyResult<PathBuf> {
     let preflight = test_preflight();
     let zone = ZoneCap {
         zone: "Z7".into(),
@@ -60,7 +63,7 @@ fn stage<R: LakeRow>(lake: &Lake, rows: &[R]) -> AnyResult<PathBuf> {
                 t1_us: FEB_01 + 60 * MINUTE,
             },
             producer: "publication fixture",
-            capture_id: "publication-test",
+            capture_id,
             created_at_us: NOW,
             watermark: Watermark::W0,
             preflight: &preflight,
@@ -433,5 +436,59 @@ fn all_nine_buffer_families_require_exact_original_receipt_across_lake_and_stagi
     wrong.taker_buy_volume_e8 += 1;
     wrong.cvd_e8 += 1;
     assert!(history.assess_buffered_trade(Symbol::BTC, &wrong).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_capture_reads_only_its_own_staged_originals_beside_another_runs_different_one() -> TestResult {
+    // Another run's pending staging job may hold a different original for the same minute
+    // (2026-10-07: a 15:41 run's live marks vs a later run's backfilled marks).
+    let lake = Lake::new()?;
+    let mut ours = bar(FEB_01, 0);
+    ours.available_at_us = FEB_01 + 2 * MINUTE;
+    let mut theirs = ours.clone();
+    theirs.close_e8 += 1;
+    stage_as(&lake, std::slice::from_ref(&theirs), "resident-other")?;
+    stage_as(&lake, std::slice::from_ref(&ours), "resident-ours")?;
+    assert!(
+        PublicationHistory::load(&request(&lake), &AllowAll).is_err(),
+        "all staging together still refuses two different originals"
+    );
+    let history =
+        PublicationHistory::load_for_capture(&request(&lake), &AllowAll, "resident-ours", 0)?;
+    assert_eq!(
+        history.assess_buffered_bar(Symbol::BTC, &ours)?,
+        PublicationDisposition::AlreadyPublished
+    );
+    assert!(history.assess_buffered_bar(Symbol::BTC, &theirs).is_err());
+    let none = PublicationHistory::load_for_capture(&request(&lake), &AllowAll, "resident-new", 0)?;
+    assert_eq!(
+        none.assess_buffered_bar(Symbol::BTC, &ours)?,
+        PublicationDisposition::New
+    );
+    Ok(())
+}
+
+#[test]
+fn an_earlier_genesis_of_the_same_capture_is_not_this_lineages_publication() -> TestResult {
+    // Same deterministic capture id, two geneses: the earlier one's job predates this lineage.
+    let lake = Lake::new()?;
+    let mut ours = bar(FEB_01, 0);
+    ours.available_at_us = FEB_01 + 2 * MINUTE;
+    let mut earlier = ours.clone();
+    earlier.close_e8 += 1;
+    stage_as(&lake, std::slice::from_ref(&earlier), "resident-same")?;
+    assert!(
+        PublicationHistory::load_for_capture(&request(&lake), &AllowAll, "resident-same", NOW + 1)?
+            .assess_buffered_bar(Symbol::BTC, &ours)?
+            == PublicationDisposition::New,
+        "a job created before the lineage began is not its evidence"
+    );
+    assert!(
+        PublicationHistory::load_for_capture(&request(&lake), &AllowAll, "resident-same", NOW)?
+            .assess_buffered_bar(Symbol::BTC, &ours)
+            .is_err(),
+        "a job created at/after the lineage start is its evidence and differs"
+    );
     Ok(())
 }

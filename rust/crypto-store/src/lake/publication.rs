@@ -101,6 +101,29 @@ impl PublicationHistory {
         request: &PublicationRequest<'_>,
         guard: &dyn LakeReadGuard,
     ) -> Result<Self, LakeError> {
+        Self::load_inner(request, guard, None)
+    }
+
+    /// History of one capture lineage: lake parts (shared, ingested) plus only the staging jobs this
+    /// lineage published — same `source_revision` (capture id) and created at or after the lineage's
+    /// first Tape record. A deterministic run key repeats across fresh geneses of the same config, so
+    /// the capture id alone cannot tell them apart. Another run's or an earlier genesis's pending job
+    /// can hold a different original for the same minute (2026-10-07: BNB official marks fetched at
+    /// +68 s and again by a later genesis differ), which refused every resume.
+    pub fn load_for_capture(
+        request: &PublicationRequest<'_>,
+        guard: &dyn LakeReadGuard,
+        capture_id: &str,
+        lineage_started_us: i64,
+    ) -> Result<Self, LakeError> {
+        Self::load_inner(request, guard, Some((capture_id, lineage_started_us)))
+    }
+
+    fn load_inner(
+        request: &PublicationRequest<'_>,
+        guard: &dyn LakeReadGuard,
+        lineage: Option<(&str, i64)>,
+    ) -> Result<Self, LakeError> {
         let w = request.window;
         if w.t0_us > w.t1_us
             || w.t0_us.rem_euclid(Dur::MINUTE.0) != 0
@@ -172,7 +195,7 @@ impl PublicationHistory {
             history.hl_asset_ctx =
                 history.read_lake::<HlAssetCtxRow>(&loaded.manifest, guard, &mut budget)?;
         }
-        history.read_staging(guard, &mut budget)?;
+        history.read_staging(guard, &mut budget, lineage)?;
         Ok(history)
     }
 

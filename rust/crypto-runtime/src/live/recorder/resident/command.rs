@@ -430,7 +430,19 @@ pub async fn execute_resident_run(
         let origin = recovery
             .required_publication_start()
             .unwrap_or(genesis.seed_at());
-        let history = PublicationHistory::load(
+        // This lineage began with its first Tape record; staging jobs created earlier belong to an
+        // earlier genesis of the same deterministic run key or to another run.
+        let lineage_started = sink
+            .tape_writer()
+            .with_locked_reader(|tape| {
+                tape.records()
+                    .next()
+                    .transpose()
+                    .map(|first| first.map_or(started, |row| row.record.envelope.received_at))
+            })
+            .map_err(fail)?
+            .map_err(fail)?;
+        let history = PublicationHistory::load_for_capture(
             &PublicationRequest {
                 lake_root: &config.lake_root,
                 window: StagingWindow {
@@ -446,6 +458,8 @@ pub async fn execute_resident_run(
                 },
             },
             &HoldoutLedger::load(&config.holdout_ledger).map_err(fail)?,
+            &capture_id,
+            lineage_started.0,
         )
         .map_err(fail)?;
         let market = recovery
