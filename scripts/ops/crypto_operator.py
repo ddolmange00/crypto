@@ -31,6 +31,7 @@ CTL = ROOT / "scripts/ops/crypto_ctl.py"
 CONTROL_URL = "http://127.0.0.1:9113/api/v1/control"
 APPLY_WAIT_S = 150.0  # one cut (60 s) + projection publish + margin
 POLL_S = 3.0
+DRY_RUN = False  # --dry-run: ctl prints the procedure, records nothing; no apply wait
 
 
 def read_control() -> dict | None:
@@ -43,7 +44,7 @@ def read_control() -> dict | None:
 
 def run_ctl(*args: str) -> int:
     cmd = [str(PYTHON if PYTHON.is_file() else sys.executable), str(CTL), "bot", *args,
-           "--backend", "native"]
+           "--backend", "native", *(["--dry-run"] if DRY_RUN else [])]
     completed = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=120)
     for line in (completed.stdout + completed.stderr).splitlines():
@@ -91,7 +92,7 @@ def authority_change(action: str, reason: str, field: str, expected: bool,
     if control is None:
         return 2
     rc = queue_authority(action, reason, entries_only)
-    if rc != 0:
+    if rc != 0 or DRY_RUN:
         return rc
     if not control.get("runtime_live"):
         print("봇이 실시간으로 돌고 있지 않아 명령은 대기열에 남았습니다 — 봇이 켜지면 첫 컷에 적용됩니다.")
@@ -134,7 +135,7 @@ def kill_off() -> int:
         return rc
     rc = queue_authority("kill-manual", "커맨더센터 — 킬스위치 해제 후 자동매매 꺼진 상태 유지",
                          entries_only=True)
-    if rc != 0:
+    if rc != 0 or DRY_RUN:
         return rc
     if not control.get("runtime_live"):
         print("봇이 실시간으로 돌고 있지 않아 명령은 대기열에 남았습니다 — 봇이 켜지면 첫 컷에 적용됩니다.")
@@ -149,7 +150,11 @@ VERBS = {"bot-on": bot_on, "bot-off": bot_off, "autotrade-on": autotrade_on,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("verb", choices=sorted(VERBS))
-    return VERBS[parser.parse_args().verb]()
+    parser.add_argument("--dry-run", action="store_true", help="ctl --dry-run; nothing recorded")
+    args = parser.parse_args()
+    global DRY_RUN
+    DRY_RUN = args.dry_run
+    return VERBS[args.verb]()
 
 
 if __name__ == "__main__":
