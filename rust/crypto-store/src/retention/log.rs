@@ -44,6 +44,8 @@ const GENESIS_PREV_SHA256: &str =
 pub enum RetentionAction {
     Archived,
     SourceRemoved,
+    CheckpointRetirementPrepared,
+    CheckpointRetirementCancelled,
 }
 
 impl RetentionAction {
@@ -52,6 +54,8 @@ impl RetentionAction {
         match self {
             Self::Archived => "archived",
             Self::SourceRemoved => "source_removed",
+            Self::CheckpointRetirementPrepared => "checkpoint_retirement_prepared",
+            Self::CheckpointRetirementCancelled => "checkpoint_retirement_cancelled",
         }
     }
 }
@@ -75,6 +79,8 @@ pub struct RetentionAppliedRecord {
     pub tier: String,
     pub prev_sha256: String,
     pub at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_retirement: Option<Box<super::CheckpointRetirementProof>>,
 }
 
 /// Result of a full chain check.
@@ -130,7 +136,10 @@ fn read_log_bytes(path: &Path) -> Result<Vec<u8>, RetentionError> {
     }
 }
 
-fn validate_log_bytes(path: &Path, bytes: &[u8]) -> Result<RetentionLogSummary, RetentionError> {
+pub(crate) fn validate_log_bytes(
+    path: &Path,
+    bytes: &[u8],
+) -> Result<RetentionLogSummary, RetentionError> {
     let mut summary = RetentionLogSummary {
         lines: 0,
         bytes: bytes.len() as u64,
@@ -195,6 +204,8 @@ pub(crate) fn record_retention_applied(
     let allowed = match action {
         RetentionAction::Archived => entry.state.is_published(),
         RetentionAction::SourceRemoved => entry.state == JobState::SourceRemoved,
+        RetentionAction::CheckpointRetirementPrepared
+        | RetentionAction::CheckpointRetirementCancelled => false,
     };
     let (Some(dst_sha256), Some(dst_bytes), true) =
         (entry.dst_sha256.as_ref(), entry.dst_bytes, allowed)
@@ -204,7 +215,7 @@ pub(crate) fn record_retention_applied(
             entry.job_id, entry.state
         )));
     };
-    let summary = validate_retention_log(archive_root)?;
+    let mut summary = validate_retention_log(archive_root)?;
     if summary.recorded.contains(&(entry.job_id.clone(), action)) {
         return Ok(false);
     }
@@ -212,6 +223,8 @@ pub(crate) fn record_retention_applied(
     let (bytes_before, bytes_after) = match action {
         RetentionAction::Archived => (src_bytes, src_bytes + dst_bytes),
         RetentionAction::SourceRemoved => (src_bytes + dst_bytes, dst_bytes),
+        RetentionAction::CheckpointRetirementPrepared
+        | RetentionAction::CheckpointRetirementCancelled => unreachable!("refused above"),
     };
     let record = RetentionAppliedRecord {
         action,
@@ -229,8 +242,30 @@ pub(crate) fn record_retention_applied(
         tier: ARCHIVE_TIER_WARM.to_string(),
         prev_sha256: summary.last_sha256.clone(),
         at_ms: now_ms,
+        checkpoint_retirement: None,
     };
-    let mut line = encode_canonical(&serde_json::to_value(&record)?)?;
+    append_retention_record(archive_root, &record, &mut summary)
+}
+
+/// Caller owns the archive writer lease and a freshly validated summary. No source mutation.
+pub(crate) fn append_retention_record(
+    archive_root: &Path,
+    record: &RetentionAppliedRecord,
+    summary: &mut RetentionLogSummary,
+) -> Result<bool, RetentionError> {
+    if record.prev_sha256 != summary.last_sha256 {
+        return Err(RetentionError::InvalidRequest(
+            "retention append cursor differs".into(),
+        ));
+    }
+    if summary
+        .recorded
+        .contains(&(record.job_id.clone(), record.action))
+    {
+        return Ok(false);
+    }
+    let mut line = encode_canonical(&serde_json::to_value(record)?)?;
+    let hash = encode_hex(&Sha256::digest(&line));
     line.push(b'\n');
     let path = retention_log_path(archive_root);
     let mut file = OpenOptions::new()
@@ -254,5 +289,11 @@ pub(crate) fn record_retention_applied(
     if summary.bytes == 0 {
         sync_parent_dir(&path)?;
     }
+    summary.bytes += line.len() as u64;
+    summary.lines += 1;
+    summary.last_sha256 = hash;
+    summary
+        .recorded
+        .insert((record.job_id.clone(), record.action));
     Ok(true)
 }

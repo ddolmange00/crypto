@@ -34,6 +34,7 @@ fn recover<'a>(root: &Path, config: &'a KernelConfig, at: Ts) -> Fallible<Recove
         config,
         sources()?,
         &CheckpointRecovery {
+            read_control: Default::default(),
             ledger: &ledger,
             checkpoint_root: root,
             checkpoint_seq: ledger.verify()?.last_seq,

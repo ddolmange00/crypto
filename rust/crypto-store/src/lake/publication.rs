@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::checkpoint::CheckpointReadControl;
 use crypto_domain::num::Dur;
 use crypto_domain::symbol::{CORE_SYMBOLS, Symbol, Venue};
 
@@ -64,10 +65,16 @@ struct ReadBudget {
     files: usize,
     jobs: usize,
     bytes: u64,
+    control: CheckpointReadControl,
 }
 
 impl ReadBudget {
+    fn check(&self, path: &Path) -> Result<(), LakeError> {
+        self.control.check().map_err(LakeError::io(path))
+    }
+
     fn file(&mut self, path: &Path, expected: Option<i64>) -> Result<(), LakeError> {
+        self.check(path)?;
         let metadata = fs::symlink_metadata(path).map_err(LakeError::io(path))?;
         if !metadata.file_type().is_file()
             || expected.is_some_and(|n| u64::try_from(n).ok() != Some(metadata.len()))
@@ -101,7 +108,7 @@ impl PublicationHistory {
         request: &PublicationRequest<'_>,
         guard: &dyn LakeReadGuard,
     ) -> Result<Self, LakeError> {
-        Self::load_inner(request, guard, None)
+        Self::load_inner(request, guard, None, &Default::default())
     }
 
     /// History of one capture lineage: lake parts (shared, ingested) plus only the staging jobs this
@@ -116,14 +123,39 @@ impl PublicationHistory {
         capture_id: &str,
         lineage_started_us: i64,
     ) -> Result<Self, LakeError> {
-        Self::load_inner(request, guard, Some((capture_id, lineage_started_us)))
+        Self::load_for_capture_controlled(
+            request,
+            guard,
+            capture_id,
+            lineage_started_us,
+            &Default::default(),
+        )
+    }
+
+    /// Cooperative recovery stop discards the entire candidate. The returned positive history
+    /// never retains the probe, and cancellation cannot skip source authentication or guards.
+    pub fn load_for_capture_controlled(
+        request: &PublicationRequest<'_>,
+        guard: &dyn LakeReadGuard,
+        capture_id: &str,
+        lineage_started_us: i64,
+        control: &CheckpointReadControl,
+    ) -> Result<Self, LakeError> {
+        Self::load_inner(
+            request,
+            guard,
+            Some((capture_id, lineage_started_us)),
+            control,
+        )
     }
 
     fn load_inner(
         request: &PublicationRequest<'_>,
         guard: &dyn LakeReadGuard,
         lineage: Option<(&str, i64)>,
+        control: &CheckpointReadControl,
     ) -> Result<Self, LakeError> {
+        control.check().map_err(LakeError::io(request.lake_root))?;
         let w = request.window;
         if w.t0_us > w.t1_us
             || w.t0_us.rem_euclid(Dur::MINUTE.0) != 0
@@ -149,6 +181,7 @@ impl PublicationHistory {
             files: 0,
             jobs: 0,
             bytes: 0,
+            control: control.clone(),
         };
         let mut history = Self {
             root,
@@ -171,6 +204,7 @@ impl PublicationHistory {
             Err(e) => return Err(LakeError::io(&manifest_path)(e)),
         }
         if let Some(loaded) = load_venue_manifest(&history.root, Venue::BinanceUm)? {
+            budget.check(&manifest_path)?;
             history.bars = history.read_lake::<BarRow>(&loaded.manifest, guard, &mut budget)?;
             history.marks = history.read_lake::<MarkRow>(&loaded.manifest, guard, &mut budget)?;
             history.trades = history.read_lake::<TradeRow>(&loaded.manifest, guard, &mut budget)?;
@@ -192,10 +226,12 @@ impl PublicationHistory {
             Err(e) => return Err(LakeError::io(&manifest_path)(e)),
         }
         if let Some(loaded) = load_venue_manifest(&history.root, Venue::Hyperliquid)? {
+            budget.check(&manifest_path)?;
             history.hl_asset_ctx =
                 history.read_lake::<HlAssetCtxRow>(&loaded.manifest, guard, &mut budget)?;
         }
         history.read_staging(guard, &mut budget, lineage)?;
+        budget.check(&history.root)?;
         Ok(history)
     }
 
@@ -473,16 +509,20 @@ impl PublicationHistory {
         let schema = super::load_lake_schema(R::STREAM)?;
         let mut rows = BTreeMap::new();
         for symbol in CORE_SYMBOLS {
+            budget.check(&self.root)?;
             let Some(series) = manifest.find_series(symbol, R::STREAM) else {
                 continue;
             };
             if series.lake_schema_sha256 != schema.sha256 {
                 return Err(refuse(&self.root, "publication series schema changed"));
             }
-            for entry in series.files.iter().filter(|file| {
-                file.min_open_time_us < self.window.t1_us
-                    && file.max_open_time_us >= self.window.t0_us
-            }) {
+            for entry in &series.files {
+                budget.check(&self.root)?;
+                if entry.min_open_time_us >= self.window.t1_us
+                    || entry.max_open_time_us < self.window.t0_us
+                {
+                    continue;
+                }
                 // Authentication decodes the whole listed part, so guard that full extent too.
                 validate_guard(
                     guard,
@@ -502,6 +542,7 @@ impl PublicationHistory {
                     self.window.t0_us,
                     self.window.t1_us,
                     budget.remaining_rows(),
+                    &budget.control,
                 )? {
                     if row.available_at_us() <= self.cutoff && row.revision() == 0 {
                         insert_original(&mut rows, symbol, row, false, budget, &path)?;
@@ -521,6 +562,7 @@ fn insert_original<R: LakeRow>(
     budget: &mut ReadBudget,
     path: &Path,
 ) -> Result<(), LakeError> {
+    budget.check(path)?;
     let key = (symbol, row.open_time_us());
     if let Some(old) = rows.get(&key) {
         if !allow_existing || old != &row {

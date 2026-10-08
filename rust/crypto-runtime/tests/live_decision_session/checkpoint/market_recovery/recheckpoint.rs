@@ -84,6 +84,7 @@ fn recovered_store_recheckpoint_authenticates_original_proofs_and_retains_pendin
         .records()
         .try_fold(0, |_, row| row.map(|r| r.tape_seq))?;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq,
@@ -133,6 +134,7 @@ fn recovered_store_recheckpoint_authenticates_original_proofs_and_retains_pendin
         .records()
         .try_fold(0, |_, row| row.map(|r| r.tape_seq))?;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: next_pointer,
@@ -501,6 +503,7 @@ fn delayed_native_context_survives_original_market_recheckpoint_and_cold_adoptio
         .records()
         .try_fold(0, |_, row| row.map(|r| r.tape_seq))?;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: ledger.verify()?.last_seq,
@@ -591,6 +594,7 @@ fn delayed_native_context_survives_original_market_recheckpoint_and_cold_adoptio
         .records()
         .try_fold(0, |_, row| row.map(|r| r.tape_seq))?;
     let input = CheckpointRecovery {
+        read_control: input.read_control.clone(),
         checkpoint_seq: pointer,
         tape: &tape,
         tape_range: Some((1, end)),

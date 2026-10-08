@@ -43,6 +43,26 @@ pub struct BookContext<'c> {
     pub late: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ScenarioInputIssue {
+    MissingViews,
+    MissingPrice,
+    MissingViewsAndPrice,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct UnavailableScenarioInput {
+    pub stf: crypto_domain::time::Tf,
+    pub view_at: Option<Ts>,
+    pub gapped: bool,
+    pub issue: ScenarioInputIssue,
+}
+
+pub(super) enum LaneInput {
+    Ready(StepParts),
+    Unavailable(UnavailableScenarioInput),
+}
+
 /// One closed lane's book input parts.
 pub(super) struct StepParts {
     index: usize,
@@ -63,7 +83,7 @@ impl ScenarioDriver<'_> {
         at: Ts,
         gapped: bool,
         sink: &mut dyn ReplaySink,
-    ) -> Result<Option<StepParts>, DumpError> {
+    ) -> Result<LaneInput, DumpError> {
         let settings = self.settings;
         let lane = &mut self.lanes[index];
         let valid_until = lane.stf.bar_close(at)?;
@@ -75,7 +95,16 @@ impl ScenarioDriver<'_> {
         });
         let events = std::mem::take(&mut lane.pending);
         let (Some(views), Some(price)) = (lane.lane.views.as_ref(), self.last_px) else {
-            return Ok(None);
+            return Ok(LaneInput::Unavailable(UnavailableScenarioInput {
+                stf: lane.stf,
+                view_at: lane.lane.views.as_ref().map(|views| views.decision_at),
+                gapped,
+                issue: match (lane.lane.views.is_some(), self.last_px.is_some()) {
+                    (false, true) => ScenarioInputIssue::MissingViews,
+                    (true, false) => ScenarioInputIssue::MissingPrice,
+                    _ => ScenarioInputIssue::MissingViewsAndPrice,
+                },
+            }));
         };
         let request = TrendRequest {
             book: self.history.book(),
@@ -140,7 +169,7 @@ impl ScenarioDriver<'_> {
             .collect();
         let stf = lane.stf;
         self.sweeps.retain_tracks(stf, &frozen);
-        Ok(Some(StepParts {
+        Ok(LaneInput::Ready(StepParts {
             index,
             trend,
             states,
@@ -226,7 +255,7 @@ impl ScenarioDriver<'_> {
     pub(super) fn apply_book_step(
         &mut self,
         at: Ts,
-        parts: Vec<StepParts>,
+        parts: Vec<LaneInput>,
         ctx: &BookContext<'_>,
         sink: &mut dyn ReplaySink,
     ) -> Result<Option<StepOutput>, DumpError> {
@@ -234,6 +263,9 @@ impl ScenarioDriver<'_> {
         let liquidation = self.read_step_liquidation(at)?;
         let mut stfs = Vec::new();
         for part in &parts {
+            let LaneInput::Ready(part) = part else {
+                continue;
+            };
             let Some(views) = self.lanes[part.index].lane.views.as_ref() else {
                 continue;
             };
@@ -310,6 +342,12 @@ impl ScenarioDriver<'_> {
             settings.lsm,
         ) {
             Ok(output) => {
+                sink.observe_scenario_creation(at, settings.symbol, &stfs, &output);
+                for part in &parts {
+                    if let LaneInput::Unavailable(input) = part {
+                        sink.observe_scenario_unavailable(at, settings.symbol, ctx.late, input);
+                    }
+                }
                 self.write_output(&output, sink)?;
                 self.evaluated_context = Some(super::evaluated_context::EvaluatedContext {
                     assessed_at: at,

@@ -47,6 +47,7 @@ impl RecorderRecovery<'_> {
         writer: WriterSink,
         guard: Option<&HoldoutLedger>,
     ) -> Result<Self, RecoveryError> {
+        self.recovered.read_control.check().map_err(lineage)?;
         self.validate_writers(tape, &writer)?;
         let writer = Rc::new(RefCell::new(writer));
         self.recovered
@@ -119,6 +120,8 @@ impl RecorderRecovery<'_> {
         let mut cuts = PositionedTapeReader::new(reader.records(), self.recovered.tape_range, true)
             .map_err(lineage)?;
         while let Some(item) = cuts.next_item() {
+            // Completed cuts remain durable. No new economic step starts after an observed stop.
+            self.recovered.read_control.check().map_err(lineage)?;
             let item = item.map_err(lineage)?;
             minute.observe(
                 &mut self.checkpoint_core,
@@ -168,6 +171,18 @@ impl RecorderRecovery<'_> {
                 })
                 .transpose()
                 .map_err(lineage)?;
+            let buffers = core
+                .as_ref()
+                .map(|core| {
+                    prepare_recorded_buffers(
+                        self.checkpoint_buffers.as_ref(),
+                        core,
+                        cut.step.batch.decision_at,
+                        self.live_limits,
+                    )
+                })
+                .transpose()?
+                .flatten();
             // Keep the old partial-cut queue: the native next step performs P0/P1/P2/P3
             // scheduling. Flushing that queue separately would change durable chain order.
             let before = self.operator_receipts.as_ref().map(|_| {
@@ -185,7 +200,11 @@ impl RecorderRecovery<'_> {
                 .commit_wal_adoption(&mut self.durable_pending, prepared);
             self.durable_pending.apply_recorded_sources(sources);
             if let Some(core) = core {
-                self.checkpoint_core.apply_backfill(core);
+                self.checkpoint_core
+                    .apply_recorded_closed_minute_sources(core);
+            }
+            if let Some(buffers) = buffers {
+                self.checkpoint_buffers = Some(buffers);
             }
             self.recovered.completed_steps = observed;
             self.recovered.last_cut = Some(cut.position.clone());
@@ -242,6 +261,7 @@ impl RecorderRecovery<'_> {
         {
             return Err(lineage("WAL physical range or remaining cut proof differs"));
         }
+        self.recovered.read_control.check().map_err(lineage)?;
         Ok(())
     }
 }

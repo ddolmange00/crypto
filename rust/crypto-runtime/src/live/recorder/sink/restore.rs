@@ -7,6 +7,13 @@ use crate::decision_tape::{DecisionTapePosition, PositionedTapeItem, PositionedT
 use crypto_store::lake::{PublicationDisposition, PublicationHistory};
 use crypto_store::tape::{TapePrefix, physical_row_bytes};
 
+pub(super) struct ValidatedCheckpointCut {
+    cut: DecisionTapePosition,
+    prefix: TapePrefix,
+    next_seq: u64,
+    observed_at: Ts,
+}
+
 /// All fallible checks precede this handle; it contains no writer or execution authority.
 pub(in crate::live::recorder) struct PreparedBufferAdoption {
     bars: Windows<BarRow>,
@@ -118,7 +125,18 @@ impl StoreRollupSink {
             }
             return Ok(());
         }
-        // Reopened writers have no in-memory cut receipt. Verify once against the actual source.
+        // Nothing can append through this exclusive owner without changing the prefix/sequence.
+        // A changed cut, earlier observation or even one new metadata row requires a new scan.
+        if self.checkpoint_cut.borrow().as_ref().is_some_and(|saved| {
+            saved.cut == *cut
+                && saved.prefix == prefix
+                && saved.next_seq == self.tape.next_seq()
+                && saved.observed_at <= at
+        }) {
+            return Ok(());
+        }
+        // Reopened writers have no in-memory cut receipt. Authenticate the actual complete EOF.
+        let began = std::time::Instant::now();
         self.tape
             .with_locked_reader(|reader| {
                 let mut steps = PositionedTapeReader::new(
@@ -149,7 +167,19 @@ impl StoreRollupSink {
                 }
                 Ok(())
             })
-            .map_err(sink_error)?
+            .map_err(sink_error)??;
+        *self.checkpoint_cut.borrow_mut() = Some(ValidatedCheckpointCut {
+            cut: cut.clone(),
+            prefix,
+            next_seq: self.tape.next_seq(),
+            observed_at: at,
+        });
+        eprintln!(
+            "recorder checkpoint Tape authentication next_seq={} elapsed_ms={}",
+            self.tape.next_seq(),
+            began.elapsed().as_millis()
+        );
+        Ok(())
     }
 
     /// The handle originates in an authenticated joint checkpoint. Reconcile each original
@@ -177,9 +207,20 @@ impl StoreRollupSink {
         history: &PublicationHistory,
         at: Ts,
     ) -> Result<PreparedBufferAdoption, LiveError> {
+        self.prepare_checkpoint_buffers_controlled(prepared, history, at, &Default::default())
+    }
+
+    pub(in crate::live::recorder) fn prepare_checkpoint_buffers_controlled(
+        &self,
+        prepared: PreparedStoreBuffers,
+        history: &PublicationHistory,
+        at: Ts,
+        control: &crypto_store::checkpoint::CheckpointReadControl,
+    ) -> Result<PreparedBufferAdoption, LiveError> {
+        control.check().map_err(sink_error)?;
         let mut saved = prepared.into_snapshot();
         self.validate_buffer_destination(&saved, history, at)?;
-        self.validate_buffer_tape(&saved)?;
+        self.validate_buffer_tape(&saved, control)?;
         let mut reconciled = 0u64;
         macro_rules! prepare {
             ($field:ident, $assess:ident) => {
@@ -187,6 +228,7 @@ impl StoreRollupSink {
                     saved.$field,
                     |symbol, row| history.$assess(symbol, row).map_err(sink_error),
                     &mut reconciled,
+                    control,
                 )?;
             };
         }
@@ -204,6 +246,7 @@ impl StoreRollupSink {
             .rows_reconciled
             .checked_add(reconciled)
             .ok_or_else(|| sink_error("restored publication counter exhausted"))?;
+        control.check().map_err(sink_error)?;
         Ok(PreparedBufferAdoption {
             bars,
             marks,
@@ -272,7 +315,11 @@ impl StoreRollupSink {
         Ok(())
     }
 
-    fn validate_buffer_tape(&self, saved: &StoreSinkSnapshot) -> Result<(), LiveError> {
+    fn validate_buffer_tape(
+        &self,
+        saved: &StoreSinkSnapshot,
+        control: &crypto_store::checkpoint::CheckpointReadControl,
+    ) -> Result<(), LiveError> {
         let current = self.tape.prefix().map_err(sink_error)?;
         if current.first_seq != saved.tape_prefix.first_seq
             || self.tape.next_seq() < saved.next_tape_seq
@@ -287,14 +334,16 @@ impl StoreRollupSink {
             };
         }
         self.tape
-            .with_locked_reader(|reader| {
+            .with_locked_reader_controlled(control, |reader| {
                 let mut prefix = TapePrefix::new(current.first_seq).map_err(sink_error)?;
                 let mut next = current.first_seq;
-                for row in reader.records() {
-                    if next == saved.next_tape_seq {
-                        break;
-                    }
-                    let row = row.map_err(sink_error)?;
+                let mut records = reader.records();
+                while next < saved.next_tape_seq {
+                    // Do not fetch and then discard an error just beyond the saved prefix.
+                    let row = records
+                        .next()
+                        .ok_or_else(|| sink_error("buffer Tape prefix ended early"))?
+                        .map_err(sink_error)?;
                     if row.tape_seq != next {
                         return Err(sink_error("buffer Tape prefix gap"));
                     }
@@ -320,11 +369,14 @@ fn reconcile_windows<R: LakeRow>(
     windows: Vec<StoreWindowSnapshot<R>>,
     assess: impl Fn(Symbol, &R) -> Result<PublicationDisposition, LiveError>,
     reconciled: &mut u64,
+    control: &crypto_store::checkpoint::CheckpointReadControl,
 ) -> Result<Windows<R>, LiveError> {
     let mut result = BTreeMap::new();
     for window in windows {
+        control.check().map_err(sink_error)?;
         let mut retained = Vec::new();
         for row in window.rows {
+            control.check().map_err(sink_error)?;
             if assess(window.symbol, &row)? == PublicationDisposition::AlreadyPublished {
                 *reconciled = reconciled
                     .checked_add(1)

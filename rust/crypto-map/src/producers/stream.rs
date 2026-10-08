@@ -83,10 +83,30 @@ impl<'a> MapStream<'a> {
         bars: &[Bar],
         decision_at: Ts,
     ) -> Result<PitFacts, ProducerError> {
+        self.apply_closed_with_retention(bars, decision_at, false)
+    }
+
+    /// Current-cut owner: release historical revisions between every original producer batch,
+    /// including a long initial seed. The same formulas/absolute identities are used, but newly
+    /// returned facts expose only current revisions. Existing immutable readers remain valid.
+    pub fn apply_closed_current(
+        &mut self,
+        bars: &[Bar],
+        decision_at: Ts,
+    ) -> Result<PitFacts, ProducerError> {
+        self.apply_closed_with_retention(bars, decision_at, true)
+    }
+
+    fn apply_closed_with_retention(
+        &mut self,
+        bars: &[Bar],
+        decision_at: Ts,
+        current_only: bool,
+    ) -> Result<PitFacts, ProducerError> {
         if let Some(error) = &self.refusal {
             return Err(error.clone());
         }
-        let result = self.advance(bars, decision_at);
+        let result = self.advance(bars, decision_at, current_only);
         if let Err(error) = &result {
             self.refusal = Some(error.clone());
             // A refused batch is never a readable resident state. Release the derived RAM,
@@ -98,11 +118,19 @@ impl<'a> MapStream<'a> {
         result
     }
 
-    fn advance(&mut self, bars: &[Bar], at: Ts) -> Result<PitFacts, ProducerError> {
+    fn advance(
+        &mut self,
+        bars: &[Bar],
+        at: Ts,
+        current_only: bool,
+    ) -> Result<PitFacts, ProducerError> {
         if self.at.is_some_and(|last| at <= last) {
             return Err(ProducerError::Replay {
                 rule: "stream decision time must advance",
             });
+        }
+        if current_only {
+            self.book.retain_current_revisions();
         }
         self.series
             .append(bars, self.symbol, at, self.at, self.limits.max_bars_per_tf)?;
@@ -118,6 +146,9 @@ impl<'a> MapStream<'a> {
             }
             self.unscaled = self.unscaled.saturating_add(batch.unscaled);
             self.book.apply_batch(&series, due, batch)?;
+            if current_only {
+                self.book.retain_current_revisions();
+            }
             let counts = self.book.measure();
             if counts.zones > self.limits.max_zones
                 || counts.revisions > self.limits.max_revisions
@@ -137,5 +168,17 @@ impl<'a> MapStream<'a> {
     }
     pub fn retained_bars(&self) -> usize {
         self.series.len()
+    }
+
+    /// Release rebuildable producer revision prefixes after the caller has finished old-cut
+    /// queries. Current geometry, absolute revision identity, reactions, input and cursors stay.
+    /// Previously handed-out immutable facts are unaffected. Older queries on newly returned
+    /// facts become unavailable; the resident only asks for that facts object's current cut.
+    pub fn retain_current_revisions(&mut self) -> Result<(), ProducerError> {
+        if let Some(error) = &self.refusal {
+            return Err(error.clone());
+        }
+        self.book.retain_current_revisions();
+        Ok(())
     }
 }

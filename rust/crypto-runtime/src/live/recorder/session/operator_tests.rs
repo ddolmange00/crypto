@@ -1,5 +1,6 @@
 //! Original single-writer inbox -> native session/R11/ledger -> read-only causal receipts.
 mod cold;
+mod retention;
 #[path = "../../../../tests/kernel_fixture/mod.rs"]
 mod kernel_fixture;
 use super::*;

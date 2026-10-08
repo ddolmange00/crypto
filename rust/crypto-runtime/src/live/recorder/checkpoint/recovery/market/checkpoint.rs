@@ -2,7 +2,7 @@
 use super::*;
 use crate::kernel::ledger::WriterSink;
 use crate::live::recorder::checkpoint::{
-    CapturedRecorderCheckpoint, RecorderCheckpointLimits, session_budget,
+    CapturedRecorderCheckpoint, RecorderCheckpointPublication, session_budget,
 };
 use crate::live::recorder::session::DecisionSessionSnapshot;
 use crypto_store::ledger::{LedgerPolicy, LedgerReader};
@@ -12,16 +12,21 @@ impl RecorderMarketRecovery<'_> {
     /// Authenticates the actual writer and complete current Tape before publishing one state
     /// pointer. Trade/mark obligations, original pending owner and execution quarantine remain.
     /// An uncertain publication latches this owner; fresh cold recovery must inspect the ledger.
-    pub fn record_store_checkpoint(
+    pub fn record_store_checkpoint<'a>(
         &mut self,
         mut writer: WriterSink,
         root: &Path,
         relative_dir: &str,
         observation_at: Ts,
-        limits: RecorderCheckpointLimits,
-    ) -> Result<(), RecoveryError> {
-        let result =
-            self.publish_market_checkpoint(&mut writer, root, relative_dir, observation_at, limits);
+        publication: impl Into<RecorderCheckpointPublication<'a>>,
+    ) -> Result<crypto_store::ledger::CheckpointFile, RecoveryError> {
+        let result = self.publish_market_checkpoint(
+            &mut writer,
+            root,
+            relative_dir,
+            observation_at,
+            publication.into(),
+        );
         if let Err(error) = &result {
             let detail = error.to_string();
             self.failed = Some(detail.clone());
@@ -36,8 +41,10 @@ impl RecorderMarketRecovery<'_> {
         root: &Path,
         relative_dir: &str,
         observation_at: Ts,
-        limits: RecorderCheckpointLimits,
-    ) -> Result<(), RecoveryError> {
+        publication: RecorderCheckpointPublication<'_>,
+    ) -> Result<crypto_store::ledger::CheckpointFile, RecoveryError> {
+        let limits = publication.limits;
+        let began = std::time::Instant::now();
         self.check_health().map_err(lineage)?;
         if observation_at < self.started_at
             || observation_at < self.recovery.checkpoint_core.read_observed_through()
@@ -82,8 +89,9 @@ impl RecorderMarketRecovery<'_> {
             .map_err(lineage)?;
         let captured = CapturedRecorderCheckpoint::from_native(kernel, core, session, Some(sink))
             .map_err(lineage)?;
+        let capture_ms = began.elapsed().as_millis();
         let file = captured
-            .write_file(root, relative_dir, limits.artifact)
+            .write_file_with_basis(root, relative_dir, limits.artifact, publication.basis)
             .map_err(lineage)?;
         let expected_file = file.clone();
         let reference_at = captured.reference_at();
@@ -110,6 +118,12 @@ impl RecorderMarketRecovery<'_> {
         }
         self.recovery.recovered.ledger_tail = receipt.tail;
         self.recovery.checkpoint_pointer = pointer;
-        Ok(())
+        eprintln!(
+            "recorder market checkpoint committed seq={} capture_validate_ms={} total_ms={}",
+            receipt.tail.last_seq,
+            capture_ms,
+            began.elapsed().as_millis()
+        );
+        Ok(expected_file)
     }
 }

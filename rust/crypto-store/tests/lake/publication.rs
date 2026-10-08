@@ -1,6 +1,8 @@
 //! Actual immutable lake/staging publication history; fixture files only.
 #[path = "publication/empty.rs"]
 mod empty;
+#[path = "publication/read_control.rs"]
+mod read_control;
 use crate::fixture::{
     AllowAll, AnyResult, DenyWindow, FEB_01, FixedFreeSpace, GB, Job, Lake, MINUTE, NOW,
     TestResult, bar, mark, part_files, test_preflight,

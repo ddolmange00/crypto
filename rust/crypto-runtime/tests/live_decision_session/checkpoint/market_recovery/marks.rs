@@ -78,6 +78,7 @@ fn held_sampled_mark_is_upgraded_by_native_official_selector_and_staged_once() -
         .ok_or("physical end")?
         .tape_seq;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: before.last_seq,
@@ -320,6 +321,7 @@ fn cold_mark_owner<'a>(
         .records()
         .try_fold(0, |_, row| row.map(|r| r.tape_seq))?;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger,
         checkpoint_root: root,
         checkpoint_seq: ledger.verify()?.last_seq,

@@ -94,7 +94,7 @@ impl FiveMinuteBars {
             origin: SeriesOrigin::Native,
         };
         Ok(FiveMinuteBars {
-            aggregator: BarAggregator::new(source)?,
+            aggregator: BarAggregator::new_intraday(source)?,
             bars: Vec::with_capacity(RECENT_FIVE_MINUTES + 1),
         })
     }
@@ -102,6 +102,7 @@ impl FiveMinuteBars {
     /// One confirmed 1m bar; the 5m bar closing at its close is appended when FINALIZED.
     pub fn apply_minute(&mut self, bar: &Bar) -> Result<(), DumpError> {
         let close = bar.close_time()?;
+        self.aggregator.retain_intraday_inputs();
         self.aggregator.apply_minute(bar.clone())?;
         for record in self.aggregator.materialize_through(close)? {
             if record.tf() != Tf::M5 || record.status() != BarStatus::Finalized {

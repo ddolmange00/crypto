@@ -4,7 +4,7 @@ pub mod recovery;
 use std::path::Path;
 
 use crypto_domain::{fingerprint::RunKey, num::Ts, snapshot::SnapshotLimits};
-use crypto_store::checkpoint::CheckpointLimits;
+use crypto_store::checkpoint::{CheckpointBasis, CheckpointLimits};
 use crypto_store::ledger::{CheckpointFile, LedgerReader};
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,22 @@ pub struct RecorderCheckpointLimits {
     pub kernel: KernelSnapshotLimits,
     /// Combined core, session and optional store buffers; separate from native kernel owners.
     pub live: SnapshotLimits,
+}
+
+/// One publication policy for both decision and quarantined recovery owners. The optional basis
+/// changes storage representation only; native capture and pointer commit use the same path.
+#[derive(Clone, Copy)]
+pub struct RecorderCheckpointPublication<'a> {
+    pub limits: RecorderCheckpointLimits,
+    pub basis: Option<&'a CheckpointBasis>,
+}
+impl From<RecorderCheckpointLimits> for RecorderCheckpointPublication<'_> {
+    fn from(limits: RecorderCheckpointLimits) -> Self {
+        Self {
+            limits,
+            basis: None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -135,16 +151,46 @@ impl CapturedRecorderCheckpoint {
         relative_dir: &str,
         limits: CheckpointLimits,
     ) -> Result<CheckpointFile, LiveError> {
-        self.kernel
-            .write_file_with_companion(
+        self.write_file_with_basis(root, relative_dir, limits, None)
+    }
+
+    pub fn write_file_with_basis(
+        &self,
+        root: &Path,
+        relative_dir: &str,
+        limits: CheckpointLimits,
+        basis: Option<&CheckpointBasis>,
+    ) -> Result<CheckpointFile, LiveError> {
+        let began = std::time::Instant::now();
+        let file = self
+            .kernel
+            .write_file_with_companion_and_basis(
                 root,
                 relative_dir,
                 self.companion.session.cuts,
                 self.companion.session.last_position.as_ref(),
                 &self.companion,
                 limits,
+                basis,
             )
-            .map_err(refuse)
+            .map_err(refuse)?;
+        // These are measurements of this actual native encoder pass. Artifact publication
+        // precedes the ledger pointer; do not report this line as a committed checkpoint.
+        eprintln!(
+            "recorder checkpoint artifact sha256={} bytes={} size_alert={} alert_bytes={} encode_publish_ms={} observation_at_us={} decision_at_us={:?} basis={} ledger_pointer=pending",
+            file.sha256.to_hex(),
+            file.bytes,
+            file.bytes > crypto_store::checkpoint::CheckpointRetentionPolicy::INITIAL.alert_bytes,
+            crypto_store::checkpoint::CheckpointRetentionPolicy::INITIAL.alert_bytes,
+            began.elapsed().as_millis(),
+            self.observation_at().0,
+            self.decision_at().map(|at| at.0),
+            basis.map_or_else(
+                || "standalone".into(),
+                |basis| basis.pointer().sha256.to_hex()
+            )
+        );
+        Ok(file)
     }
 }
 

@@ -8,7 +8,11 @@ use crypto_domain::num::{Dur, Ts};
 use crypto_domain::time::{Tf, TimeError, tf_rank};
 
 use super::aggregate::{DerivedTarget, build_gap, compute_interval};
-use super::{BarError, BarStatus, DERIVED_TFS, DerivedInterval, EmptyIntervalSemantics};
+use super::{BarError, BarStatus, DerivedInterval, EmptyIntervalSemantics};
+
+#[path = "aggregation_scope.rs"]
+mod aggregation_scope;
+use aggregation_scope::AggregationScope;
 
 #[path = "snapshot.rs"]
 mod snapshot;
@@ -42,14 +46,11 @@ pub struct WorkingSetSize {
     pub records: usize,
 }
 
-/// Timeframes whose FINALIZED close seals a UTC day (module rules "Retention"): every smaller
-/// derived interval nests in the day.
-const SEALING_TFS: [Tf; 3] = [Tf::D1, Tf::W1, Tf::MO1];
-
 /// Bar SSOT of one native `(venue, symbol)` 1m source and its derived series.
 #[derive(Debug, Clone)]
 pub struct BarAggregator {
     source: SeriesId,
+    scope: AggregationScope,
     target: DerivedTarget,
     /// Applied source minutes, highest revision per open time (minus sealed days).
     minutes: BTreeMap<Ts, Bar>,
@@ -59,7 +60,7 @@ pub struct BarAggregator {
     pending: BTreeSet<(Tf, Ts)>,
     /// Latest record per derived interval (emitted or restored), minus sealed intervals.
     materialized: BTreeMap<(Tf, Ts), DerivedInterval>,
-    /// Sealed UTC days as merged `[start, end)` ranges keyed by start (retention).
+    /// Sealed source intervals as merged `[start, end)` ranges (D1 full scope, M15 intraday).
     sealed: BTreeMap<Ts, Ts>,
     /// Boundary of the previous materialization or restore.
     boundary: Option<Ts>,
@@ -73,6 +74,7 @@ impl BarAggregator {
         }
         Ok(BarAggregator {
             source,
+            scope: AggregationScope::Full,
             target: DerivedTarget {
                 series_id: SeriesId {
                     origin: SeriesOrigin::Derived,
@@ -87,6 +89,26 @@ impl BarAggregator {
             sealed: BTreeMap::new(),
             boundary: None,
         })
+    }
+
+    /// M5/M15 consumer, using the same source/revision/gap folds. A complete M15 interval can
+    /// be sealed once consumed; GAPPED intervals remain repairable. No H1..MO1 output is owned.
+    pub fn new_intraday(source: SeriesId) -> Result<Self, BarError> {
+        let mut owner = Self::new(source)?;
+        owner.scope = AggregationScope::Intraday;
+        Ok(owner)
+    }
+
+    /// One-way owner migration after restoring an old full-scope input checkpoint. Source
+    /// minutes and emitted M5/M15 records remain exact; ordinary retention seals only complete
+    /// intervals. The original artifact and historical source evidence are never touched.
+    pub fn retain_intraday_inputs(&mut self) {
+        if self.scope == AggregationScope::Full {
+            self.scope = AggregationScope::Intraday;
+            let tfs = self.scope.derived();
+            self.pending.retain(|(tf, _)| tfs.contains(tf));
+            self.materialized.retain(|(tf, _), _| tfs.contains(tf));
+        }
     }
 
     pub fn source(&self) -> SeriesId {
@@ -122,8 +144,11 @@ impl BarAggregator {
                 && self.minutes.range(tail..).next().is_none(),
             "expected exactly one absent native minute at the original normalized seed cut",
         )?;
-        let intervals = DERIVED_TFS
-            .into_iter()
+        let intervals = self
+            .scope
+            .derived()
+            .iter()
+            .copied()
             .map(|tf| Ok((tf, tf.bar_open(tail)?)))
             .collect::<Result<Vec<_>, TimeError>>()?;
         self.validate_unsealed(tail, &intervals)?;
@@ -161,8 +186,11 @@ impl BarAggregator {
     /// by [`BarAggregator::apply_retention`] (module rules).
     pub fn apply_minute(&mut self, bar: Bar) -> Result<MinuteApplied, BarError> {
         self.validate_minute(&bar)?;
-        let intervals = DERIVED_TFS
-            .into_iter()
+        let intervals = self
+            .scope
+            .derived()
+            .iter()
+            .copied()
             .map(|tf| Ok((tf, tf.bar_open(bar.open_time)?)))
             .collect::<Result<Vec<_>, TimeError>>()?;
         self.validate_unsealed(bar.open_time, &intervals)?;
@@ -185,10 +213,9 @@ impl BarAggregator {
         Ok(applied)
     }
 
-    /// Retention (module rules): seals every UTC day with retained minutes whose D1, W1 and MO1
-    /// intervals closed by the last boundary and hold a FINALIZED record not pending again, drops
-    /// its minutes and the records of every interval meeting a sealed day, and returns what was
-    /// dropped. Emissions are unchanged; a later offer into a sealed interval is refused.
+    /// Seals complete source intervals after all timeframes owned by this consumer closed:
+    /// full scope uses UTC days after D1/W1/MO1, intraday scope uses M15. GAPPED source remains
+    /// repairable. A later offer into a sealed interval is explicitly refused in either scope.
     pub fn apply_retention(&mut self) -> Result<WorkingSetSize, BarError> {
         let mut dropped = WorkingSetSize::default();
         let Some(boundary) = self.boundary else {
@@ -196,21 +223,17 @@ impl BarAggregator {
         };
         let mut cursor = self.minutes.keys().next().copied();
         while let Some(minute) = cursor {
-            let day = Tf::D1.bar_open(minute)?;
-            let day_close = Tf::D1.bar_close(day)?;
-            if self.is_day_sealable(day, boundary)? {
-                let doomed: Vec<Ts> = self
-                    .minutes
-                    .range(day..day_close)
-                    .map(|(t, _)| *t)
-                    .collect();
+            let open = self.scope.seal_unit().bar_open(minute)?;
+            let close = self.scope.seal_unit().bar_close(open)?;
+            if self.is_interval_sealable(open, boundary)? {
+                let doomed: Vec<Ts> = self.minutes.range(open..close).map(|(t, _)| *t).collect();
                 for open_time in doomed {
                     self.minutes.remove(&open_time);
                     dropped.minutes += 1;
                 }
-                self.record_sealed_day(day, day_close);
+                self.record_sealed_interval(open, close);
             }
-            cursor = self.minutes.range(day_close..).next().map(|(t, _)| *t);
+            cursor = self.minutes.range(close..).next().map(|(t, _)| *t);
         }
         let mut doomed = Vec::new();
         for &(tf, open) in self.materialized.keys() {
@@ -261,7 +284,7 @@ impl BarAggregator {
         tf: Tf,
         boundary: Ts,
     ) -> Result<Option<DerivedInterval>, BarError> {
-        validate_derived_tf(tf)?;
+        self.validate_derived_tf(tf)?;
         self.validate_boundary(boundary)?;
         compute_interval(
             &self.minutes,
@@ -275,7 +298,7 @@ impl BarAggregator {
     /// Latest record of every materialized `tf` interval still held, by open time (records of
     /// intervals sealed by [`BarAggregator::apply_retention`] are dropped).
     pub fn read_series(&self, tf: Tf) -> Result<Vec<&DerivedInterval>, BarError> {
-        validate_derived_tf(tf)?;
+        self.validate_derived_tf(tf)?;
         Ok(self
             .materialized
             .range((tf, Ts(i64::MIN))..=(tf, Ts(i64::MAX)))
@@ -337,13 +360,11 @@ impl BarAggregator {
         Ok(())
     }
 
-    /// The day's D1, W1 and MO1 intervals closed by `boundary`, not pending, and their latest
-    /// record FINALIZED (so is every interval inside the day: GAP = all minutes present, NO_TRADE =
-    /// every closed interval). An interval already meeting a sealed day was FINALIZED when that
-    /// day was sealed and can no longer change (its record is dropped): it counts as FINALIZED.
-    fn is_day_sealable(&self, day: Ts, boundary: Ts) -> Result<bool, BarError> {
-        for tf in SEALING_TFS {
-            let open = tf.bar_open(day)?;
+    /// All enclosing intervals required by this scope are finalized and no longer pending.
+    /// A previously sealed enclosing interval was already complete and cannot change.
+    fn is_interval_sealable(&self, source_open: Ts, boundary: Ts) -> Result<bool, BarError> {
+        for &tf in self.scope.sealing() {
+            let open = tf.bar_open(source_open)?;
             let close = tf.bar_close(open)?;
             let settled = find_sealed_overlap(&self.sealed, open, close).is_some()
                 || self
@@ -357,17 +378,17 @@ impl BarAggregator {
         Ok(true)
     }
 
-    /// Adds `[day, day_close)` to the sealed ranges, merged with adjacent ones.
-    fn record_sealed_day(&mut self, day: Ts, day_close: Ts) {
-        let (mut start, mut end) = (day, day_close);
-        if let Some((&before, &before_end)) = self.sealed.range(..=day).next_back()
-            && before_end >= day
+    /// Adds a complete source interval to the sealed ranges, merging adjacent ones.
+    fn record_sealed_interval(&mut self, open: Ts, close: Ts) {
+        let (mut start, mut end) = (open, close);
+        if let Some((&before, &before_end)) = self.sealed.range(..=open).next_back()
+            && before_end >= open
         {
             start = before;
             end = end.max(before_end);
         }
-        if let Some(&after_end) = self.sealed.get(&day_close) {
-            self.sealed.remove(&day_close);
+        if let Some(&after_end) = self.sealed.get(&close) {
+            self.sealed.remove(&close);
             end = end.max(after_end);
         }
         self.sealed.insert(start, end);
@@ -436,7 +457,7 @@ impl BarAggregator {
     /// Pending intervals closed by `boundary`.
     fn read_due(&self, boundary: Ts) -> Result<Vec<(Tf, Ts)>, BarError> {
         let mut due = Vec::new();
-        for tf in DERIVED_TFS {
+        for &tf in self.scope.derived() {
             for &(_, open) in self.pending.range((tf, Ts(i64::MIN))..=(tf, Ts(i64::MAX))) {
                 // Opens ascend, so closes do: the first open interval ends the scan.
                 if tf.bar_close(open)? > boundary {
@@ -456,7 +477,7 @@ impl BarAggregator {
             _ => return Ok(Vec::new()),
         };
         let mut gaps = Vec::new();
-        for tf in DERIVED_TFS {
+        for &tf in self.scope.derived() {
             let mut open = tf.bar_open(first)?;
             if let Some(previous) = self.boundary {
                 // The interval containing `previous` is the first to close after it.
@@ -474,6 +495,14 @@ impl BarAggregator {
             }
         }
         Ok(gaps)
+    }
+
+    fn validate_derived_tf(&self, tf: Tf) -> Result<(), BarError> {
+        if self.scope.derived().contains(&tf) {
+            Ok(())
+        } else {
+            Err(BarError::NotDerivedTf { tf })
+        }
     }
 }
 
@@ -513,13 +542,5 @@ fn evaluate_offer(held: &Bar, offered: &Bar) -> Result<MinuteApplied, BarError> 
             held: from,
             offered: to,
         }),
-    }
-}
-
-fn validate_derived_tf(tf: Tf) -> Result<(), BarError> {
-    if DERIVED_TFS.contains(&tf) {
-        Ok(())
-    } else {
-        Err(BarError::NotDerivedTf { tf })
     }
 }

@@ -450,36 +450,6 @@ mod wal_tests {
 }
 
 impl ResidentServices {
-    pub(super) fn record_tape_maintenance(
-        &mut self,
-        status: SealSupervisorStatus,
-        error: Option<String>,
-    ) {
-        self.tape_seal_status = Some(status);
-        if let Some(error) = error {
-            self.tape_seal_error = Some(error.chars().take(2048).collect());
-        }
-    }
-
-    pub(in crate::live::recorder::resident) fn read_tape_maintenance_report(
-        &self,
-    ) -> serde_json::Value {
-        let Some(status) = self.tape_seal_status else {
-            return serde_json::json!({"observed": false, "error": self.tape_seal_error});
-        };
-        serde_json::json!({
-            "observed": true, "in_flight": status.in_flight,
-            "completion_ready": status.completion_ready,
-            "cancel_requested": status.cancel_requested,
-            "dispatches": status.dispatches,
-            "worker_terminations": status.worker_terminations,
-            "worker_failures": status.worker_failures,
-            "last_outcome": status.last_outcome.map(|outcome| format!("{outcome:?}")),
-            "last_failure": status.last_failure.map(|reason| format!("{reason:?}")),
-            "error": self.tape_seal_error,
-        })
-    }
-
     pub(in crate::live::recorder::resident) fn read_ledger_maintenance_report(
         &self,
     ) -> serde_json::Value {

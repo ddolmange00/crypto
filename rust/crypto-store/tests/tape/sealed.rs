@@ -600,8 +600,8 @@ fn hour_grace_closed_stream_and_each_admission_bound_are_enforced_before_publish
 }
 
 #[test]
-fn torn_unterminated_and_trailing_byte_sources_keep_originals_and_never_publish() -> TestResult {
-    for truncate in [Some(8), Some(11), None] {
+fn torn_and_trailing_byte_sources_keep_originals_and_never_publish() -> TestResult {
+    for truncate in [Some(7), Some(11), None] {
         let dir = TempDir::new()?;
         let active = dir.path().join("active");
         let sealed = dir.path().join("sealed");

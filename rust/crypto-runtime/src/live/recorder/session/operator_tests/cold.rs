@@ -124,6 +124,7 @@ fn verified_cold_suffix_preserves_original_noop_cut_but_does_not_guess_prior_che
     let records = tape.records().collect::<Result<Vec<_>, _>>()?;
     let end = records.last().ok_or("original physical Tape EOF")?.tape_seq;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: pointer,
@@ -160,6 +161,7 @@ fn verified_cold_suffix_preserves_original_noop_cut_but_does_not_guess_prior_che
     );
     assert_eq!(ledger.verify()?, ledger_before);
     let wrong_eof = CheckpointRecovery {
+        read_control: input.read_control.clone(),
         tape_range: Some((1, end + 1)),
         ..input
     };
@@ -274,6 +276,7 @@ fn original_unapplied_wal_cut_receipt_appears_only_after_guarded_native_adoption
     let records = reader.records().collect::<Result<Vec<_>, _>>()?;
     let end = records.last().ok_or("complete original WAL EOF")?.tape_seq;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: pointer,

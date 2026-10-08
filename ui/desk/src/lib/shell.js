@@ -67,7 +67,7 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
       </div>
     </aside>
   </div>
-  <div class="pn" style="margin-top:18px"><div class="pn-h"><h2>지금 유의미한 시나리오</h2><span class="meta">장기 층(강한 구간) + 단기 층(단기 레벨) 중 여유 R 1.2↑ · 가까움 · 점수와 반대 아님만 · 누르면 자세히, "차트에 표시"로 손익비 박스 <span class="calc">시안 계산</span></span></div><div class="scen" id="scenGrid"></div></div>
+  <div class="pn" style="margin-top:18px"><div class="pn-h"><h2>현재 엔진 시나리오</h2><span class="meta">실제 카드 · 진입 기준가와 가까운 순으로 표시 · 비용 반영 여유 R · 상태·패키지 검토는 최종 진입 승인과 구분</span></div><div class="scen" id="scenGrid"></div></div>
   <div class="row2" style="margin-top:18px;grid-template-columns:minmax(0,440px) minmax(0,1fr)" id="obsLower">
     <div class="pn"><div class="pn-h"><h2>구조 사다리</h2><span class="meta">±15% · 왼쪽 = 제안 구조 · 오른쪽 = 엔진 지도(현재)</span></div><svg class="ladder" id="ladder" viewBox="0 0 360 420" style="max-height:520px"></svg></div>
     <div class="pn"><div class="pn-h"><h2>파생</h2><span class="meta">바이낸스 USDⓈ-M · 미니 차트 7일 <span class="real">실제</span></span></div><div id="derivBox" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px 28px"></div></div>
@@ -95,7 +95,7 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
   </div></div>
   <div class="ipanel" data-p="why" hidden style="padding-top:14px">
     <div class="pn" style="border:0;padding:0"><div class="pn-h"><h2>심볼별 — 지금 왜 안 들어가나</h2><span class="meta">구역 <span class="real">실제</span> · 관문 판정 <span class="calc">시안 계산</span> · 권한 <span class="real">실제</span></span></div>
-      <div class="tbl-wrap"><table class="t" id="whyTable"><thead><tr><th>심볼</th><th class="l">가장 나은 시나리오</th><th>여유 R</th><th class="l">레벨</th><th class="l">패키지</th><th class="l">여유 R ≥ 1.2</th><th class="l">카드·트리거</th><th class="l">이벤트 창</th><th class="l">권한</th><th class="l">처음 막힌 곳</th></tr></thead><tbody></tbody></table></div></div>
+      <div class="tbl-wrap"><table class="t" id="whyTable"><thead><tr><th>심볼</th><th class="l">실제 카드</th><th>비용 반영 R</th><th class="l">앵커 구역</th><th class="l">패키지 판본</th><th class="l">여유 판정</th><th class="l">카드 상태</th><th class="l">패키지 검토</th><th class="l">권한</th><th class="l">기록된 사유</th></tr></thead><tbody></tbody></table></div></div>
     <div class="row2" style="margin-top:18px">
       <div class="pn"><div class="pn-h"><h2>탈락 사유 상위</h2><span class="meta">상주 기동 뒤 누적 · whynot 축</span></div><div class="reasons" id="reasons"></div></div>
       <div class="pn"><div class="pn-h"><h2>관문 순서</h2></div><p class="muted" style="font-size:13.5px">엔진 판정 순서 = 레벨 활성 → 패키지 조건(등급) → 여유 R·비용 → 카드 → 트리거(하위 TF 발화) → 이벤트 창 → 권한. 처음 막힌 관문 하나가 진입 미사유입니다.</p><p class="muted" style="font-size:13.5px" id="whyNote"></p></div>

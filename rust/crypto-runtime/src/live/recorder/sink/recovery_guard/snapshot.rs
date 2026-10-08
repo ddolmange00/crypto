@@ -12,6 +12,21 @@ pub(in crate::live::recorder) struct RecoveryPublicationsSnapshot {
     released: bool,
 }
 
+impl RecoveryPublicationsSnapshot {
+    pub(in crate::live::recorder) fn acknowledge_recorded_marks(
+        &mut self,
+        rows: &[(Symbol, MarkRow)],
+    ) {
+        // The native selector has actually replayed these authenticated original rows. Their
+        // publication is now a prepared buffer obligation, including any official upgrade.
+        self.held_marks.retain(|(symbol, held)| {
+            !rows
+                .iter()
+                .any(|(s, row)| s == symbol && row.open_time_us == held.open_time_us)
+        });
+    }
+}
+
 impl RecoveryPublications {
     pub(in crate::live::recorder) fn entry_count(&self) -> Result<usize, LiveError> {
         self.held_marks

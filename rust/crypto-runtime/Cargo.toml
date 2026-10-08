@@ -39,3 +39,12 @@ live = ["dep:tokio", "dep:reqwest", "dep:tokio-tungstenite"]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "measure_native_map_retention"
+path = "../../scripts/diagnostics/measure_native_map_retention.rs"
+
+[[example]]
+name = "verify_native_recovery"
+path = "../../scripts/diagnostics/verify_native_recovery.rs"
+required-features = ["live"]

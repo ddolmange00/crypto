@@ -32,11 +32,28 @@ pub(super) fn read_pinned(config: &ResidentConfig) -> Result<Option<ResidentOrig
 pub(super) fn prepare(
     config: &ResidentConfig,
     pinned: Option<&ResidentOrigin>,
+    control: &crypto_store::checkpoint::CheckpointReadControl,
 ) -> Result<PreparedResident, LiveError> {
-    prepare_with_locations(config, pinned, None)
+    prepare_with_locations(config, pinned, None, control)
 }
 
 impl PreparedResident {
+    /// Read only the authenticated owners of an existing run. This never loads today's lake
+    /// or publishes a replacement genesis; callers must keep the original writer closed.
+    pub fn read_original(
+        config: &ResidentConfig,
+        control: &crypto_store::checkpoint::CheckpointReadControl,
+    ) -> Result<Self, LiveError> {
+        control.check().map_err(fail)?;
+        let original = read_pinned(config)?
+            .ok_or_else(|| fail("read-only recovery requires existing original inputs"))?;
+        ResidentGenesis::read(&config.genesis_path, GENESIS_BYTES)
+            .map_err(fail)?
+            .validate_match(original.genesis())
+            .map_err(fail)?;
+        prepare(config, Some(&original), control)
+    }
+
     /// Required authenticated originals; a missing replica never triggers fresh source loading.
     pub fn prepare_with_cold_replica(
         config: &ResidentConfig,
@@ -54,7 +71,12 @@ impl PreparedResident {
         .map_err(fail)?
         .validate_match(original.genesis())
         .map_err(fail)?;
-        prepare_with_locations(config, Some(&original), Some(replica))
+        prepare_with_locations(
+            config,
+            Some(&original),
+            Some(replica),
+            &crypto_store::checkpoint::CheckpointReadControl::default(),
+        )
     }
 }
 
@@ -62,18 +84,28 @@ fn prepare_with_locations(
     config: &ResidentConfig,
     pinned: Option<&ResidentOrigin>,
     replica: Option<&crypto_store::retention::CheckedColdReplica>,
+    control: &crypto_store::checkpoint::CheckpointReadControl,
 ) -> Result<PreparedResident, LiveError> {
     let mut spec = config.spec();
     let (seed, auxiliary) = if let Some(original) = pinned {
         let limits = checkpoint_limits(config);
         let root = match replica {
             Some(replica) => {
+                let root = replica.read_root(&config.checkpoint_root).map_err(fail)?;
                 for file in [original.auxiliary(), original.seed()] {
-                    replica
-                        .read_file(&config.checkpoint_root.join(&file.path))
-                        .map_err(fail)?;
+                    for physical in crypto_store::checkpoint::checkpoint_physical_files(
+                        &root,
+                        file,
+                        limits.artifact,
+                    )
+                    .map_err(fail)?
+                    {
+                        replica
+                            .read_file(&config.checkpoint_root.join(&physical.path))
+                            .map_err(fail)?;
+                    }
                 }
-                replica.read_root(&config.checkpoint_root).map_err(fail)?
+                root
             }
             None => config.checkpoint_root.clone(),
         };
@@ -84,15 +116,17 @@ fn prepare_with_locations(
             original.genesis(),
             limits.artifact,
             limits.live,
+            control,
         )
         .map_err(fail)?;
-        let seed = ResidentSeed::read_artifact(
+        let seed = ResidentSeed::read_artifact_controlled(
             &spec,
             &root,
             original.seed(),
             original.genesis(),
             limits.artifact,
             limits.live,
+            control,
         )
         .map_err(fail)?;
         if seed.history_starts != config.starts() {
@@ -115,14 +149,17 @@ fn prepare_with_locations(
             auxiliary,
         )
     };
-    PreparedResident::prepare_with_original(
+    control.check().map_err(fail)?;
+    let prepared = PreparedResident::prepare_with_original(
         &spec,
         seed,
         config.policy(),
         pinned.map(ResidentOrigin::genesis),
         Some(auxiliary),
     )
-    .map_err(fail)
+    .map_err(fail)?;
+    control.check().map_err(fail)?;
+    Ok(prepared)
 }
 
 /// Publish original owners before the assembler consumes them, then the complete pointer.
@@ -213,9 +250,8 @@ pub(super) fn checkpoint_limits(config: &ResidentConfig) -> RecorderCheckpointLi
 }
 
 impl ResidentConfig {
-    pub(in crate::live::recorder::resident) fn checkpoint_limits(
-        &self,
-    ) -> RecorderCheckpointLimits {
+    /// The same artifact and owner ceilings for resident boot and read-only diagnostics.
+    pub fn checkpoint_limits(&self) -> RecorderCheckpointLimits {
         let config = self;
         let entries = config.max_snapshot_entries;
         let text = config.max_snapshot_text_bytes;

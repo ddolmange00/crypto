@@ -89,6 +89,7 @@ fn restore<'a>(
 ) -> Fallible<RecorderRecovery<'a>> {
     let ledger = LedgerReader::open(&root.join("ledger.sqlite3"), &LedgerPolicy::default())?;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root,
         checkpoint_seq: pointer,

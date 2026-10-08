@@ -396,6 +396,7 @@ fn suffix_case(covered: bool, write_ahead_only: bool) -> Fallible<()> {
         expected_fault.termination_ingest_seq
     );
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq,

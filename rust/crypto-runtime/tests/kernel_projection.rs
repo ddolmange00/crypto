@@ -143,6 +143,75 @@ fn native_context_assessment_reasons_and_original_stamps_survive_projection() ->
             kernel.step(&batch, &payloads)?;
         }
         let captured = kernel.capture_aux_snapshot(cut)?;
+        let input_snapshot = kernel.capture_input_snapshot(cut)?;
+        let original_evaluations = input_snapshot.scenario_evaluations.clone();
+        assert!(
+            !original_evaluations.is_empty(),
+            "native book evaluation hook"
+        );
+        assert!(
+            original_evaluations
+                .iter()
+                .all(|row| row.symbol == Symbol::XRP && row.at < cut),
+            "newer minute cuts must not relabel an earlier scenario evaluation"
+        );
+        assert!(
+            original_evaluations.iter().all(|row| {
+                row.view_at.is_none()
+                    && row.input_issue
+                        == Some(crypto_runtime::replay::driver::ScenarioInputIssue::MissingViews)
+            }),
+            "a missing native ViewSet is not an evaluated empty candidate set"
+        );
+        let limits = crypto_domain::snapshot::SnapshotLimits {
+            max_entries: 16384,
+            max_string_bytes: 1 << 20,
+        };
+        let restored = serde_json::from_slice(&serde_json::to_vec(&input_snapshot)?)?;
+        kernel.restore_input_snapshot_checked(restored, cut, limits)?;
+        assert_eq!(
+            kernel.capture_input_snapshot(cut)?.scenario_evaluations,
+            original_evaluations
+        );
+        let mut invalid = input_snapshot.clone();
+        invalid.scenario_evaluations[0].at = Ts(cut.0 + 1);
+        assert!(
+            kernel
+                .restore_input_snapshot_checked(invalid, cut, limits)
+                .is_err()
+        );
+        assert_eq!(
+            kernel.capture_input_snapshot(cut)?.scenario_evaluations,
+            original_evaluations
+        );
+        let mut legacy = serde_json::to_value(&input_snapshot)?;
+        legacy
+            .as_object_mut()
+            .ok_or("snapshot")?
+            .remove("scenario_evaluations");
+        let legacy: crypto_runtime::kernel::input_snapshot::KernelInputSnapshot =
+            serde_json::from_value(legacy)?;
+        assert!(
+            legacy.scenario_evaluations.is_empty(),
+            "old artifact has unknown candidate evidence"
+        );
+        let axes = kernel.build_readmodel_axes(Digest32([7; 32]), ProjectionPolicy::default())?;
+        let reasons = axes
+            .iter()
+            .find(|axis| axis.axis == "whynot")
+            .ok_or("why not")?;
+        for evaluation in &original_evaluations {
+            assert!(
+                reasons
+                    .rows
+                    .iter()
+                    .any(|row| row["kind"] == "SCENARIO_EVALUATION"
+                        && row["at_us"] == evaluation.at.0
+                        && row["symbol"] == "XRP"
+                        && row["evaluation_state"] == "INPUTS_UNAVAILABLE"
+                        && row["issue"] == "MissingViews")
+            );
+        }
         let evaluated = captured.symbols[0]
             .evaluated_context
             .as_ref()

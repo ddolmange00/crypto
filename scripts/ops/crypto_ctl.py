@@ -1219,9 +1219,37 @@ def queue_native_activation(config: NativeConfig, args: argparse.Namespace) -> i
     return 0
 
 
+def prepare_native_inbox(config: NativeConfig, args: argparse.Namespace) -> int:
+    """Bootstrap the missing transport through its one writer; no request or runtime start."""
+    if str(_V3_CONTRACTS_SRC) not in sys.path:
+        sys.path.append(str(_V3_CONTRACTS_SRC))
+    from crypto_contracts.operator_inbox import (
+        NATIVE_PREPARATION_CALLER, inbox_path, initialize_operator_inbox,
+    )
+
+    data_root = _native_path("data")
+    if not data_root.is_dir() or _native_path(str(inbox_path(data_root))) != config.control_inbox:
+        raise ValueError("resident inbox preparation requires the existing canonical data root/path")
+    if config.control_inbox.exists():
+        raise FileExistsError("native inbox already exists; preparation cannot replace history")
+    if args.dry_run:
+        say(f"  [dry-run] native empty inbox: 생성하지 않음; inbox={config.control_inbox}")
+        return 0
+    admission = initialize_operator_inbox(NATIVE_PREPARATION_CALLER, data_root=data_root,
+                                           storage_policy=config.storage_policy)
+    from dataclasses import asdict
+
+    say("  native inbox " + json.dumps({"status": "PREPARED_EMPTY", "commands": 0,
+        "activations": 0, "storage_admission": asdict(admission)}, ensure_ascii=False))
+    say("  전송함 스키마만 준비했습니다. 권한·킬·registry·소비 cursor는 변경하지 않습니다.")
+    return 0
+
+
 def _native_binary() -> Path:
-    return _native_path("rust/target/debug/crypto-runtime.exe" if _IS_WINDOWS else
-                        "rust/target/debug/crypto-runtime")
+    # The resident uses the measured optimized profile (ARCHITECTURE §5 performance contract).
+    # No implicit debug fallback: its 131 s recovery checkpoint exceeded the 120 s stop grace.
+    return _native_path("rust/target/release/crypto-runtime.exe" if _IS_WINDOWS else
+                        "rust/target/release/crypto-runtime")
 
 
 def _native_argv(command: str) -> list[str]:
@@ -1491,6 +1519,8 @@ def dispatch_native(action: str, args: argparse.Namespace) -> int:
             return queue_native_operator(config, action, args)
         if action == "activate":
             return queue_native_activation(config, args)
+        if action == "prepare-inbox":
+            return prepare_native_inbox(config, args)
         if action == "status":
             procs = find_native_processes(config)
             _print_procs("native resident", procs)
@@ -1545,7 +1575,7 @@ def dispatch(target: str, action: str, args: argparse.Namespace) -> int:
 
     if getattr(args, "backend", "arm-a") == "native":
         return dispatch_native(action, args)
-    if action in NATIVE_OPERATOR_ACTIONS or action == "activate":
+    if action in NATIVE_OPERATOR_ACTIONS or action in ("activate", "prepare-inbox"):
         say("  native operator 명령에는 --backend native가 필요합니다(Arm A 변경 없음).")
         return 2
 
@@ -1576,7 +1606,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("target", choices=["bot"])
     parser.add_argument("action", choices=["start", "stop", "restart", "status", "keepalive",
-                                           "kill-manual", "kill-clear", "activate"])
+                                           "kill-manual", "kill-clear", "activate", "prepare-inbox"])
     parser.add_argument("--backend", choices=["arm-a", "native"], default="arm-a")
     parser.add_argument("--config", default=DEFAULT_NATIVE_CONFIG, help="native resident TOML (repo root 기준)")
     parser.add_argument("--for", dest="native_for", default="24h",

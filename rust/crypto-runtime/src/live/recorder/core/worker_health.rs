@@ -339,6 +339,9 @@ impl RecorderCore {
         for worker in pending {
             self.record_worker_gap(worker, at);
         }
+        // Slow recovery/checkpoint preparation precedes worker admission. Its elapsed time
+        // cannot count as silence of a connection that has not been attempted yet.
+        self.restart_ws_watches(at);
         self.record_observation_time(at);
         Ok(())
     }

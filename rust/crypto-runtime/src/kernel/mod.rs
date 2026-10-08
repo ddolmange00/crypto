@@ -90,7 +90,9 @@ pub mod order_report;
 pub mod payload;
 mod projection;
 mod protection;
+mod retention;
 pub mod quarantine;
+pub mod scenario_observation;
 pub mod snapshot;
 pub mod state;
 pub mod symbol;
@@ -287,6 +289,7 @@ pub struct Kernel<'a> {
     ledger: LedgerTask<'a>,
     quarantine: QuarantineBook,
     funnel: FunnelLedger,
+    scenario_evaluations: Vec<scenario_observation::ScenarioEvaluation>,
     btc_states: Vec<BtcZoneState>,
     last_decision_at: Option<Ts>,
 }
@@ -351,6 +354,7 @@ impl<'a> Kernel<'a> {
             ),
             quarantine: QuarantineBook::default(),
             funnel: FunnelLedger::default(),
+            scenario_evaluations: Vec::new(),
             btc_states: Vec::new(),
             last_decision_at: None,
         })
@@ -385,7 +389,9 @@ impl<'a> Kernel<'a> {
     }
 
     /// Physical health from the original sink; no new writer or execution right.
-    pub fn read_ledger_health(&self) -> Result<Option<crypto_store::ledger::LedgerHealth>, KernelError> {
+    pub fn read_ledger_health(
+        &self,
+    ) -> Result<Option<crypto_store::ledger::LedgerHealth>, KernelError> {
         self.ledger.read_ledger_health()
     }
 
@@ -496,6 +502,7 @@ impl<'a> Kernel<'a> {
             ..StepWork::default()
         };
         let mut state = self.state.clone();
+        retention::apply_retention_audits(&mut state, &inputs.retention_audits, at, &mut work)?;
         authority::apply_authority(&mut state, &inputs, self.config, at, &mut work)?;
         authority::apply_capabilities(&mut state, &inputs.capabilities, at, &mut work)?;
         market::apply_market_inputs(
@@ -566,6 +573,11 @@ impl<'a> Kernel<'a> {
         self.funnel
             .record_step(&work.transitions, &symbol_out, &step_campaign.drops);
         let chained = self.ledger.submit(work.transitions)?;
+        for out in symbol_out {
+            for evaluation in out.scenario_evaluations {
+                scenario_observation::record_latest(&mut self.scenario_evaluations, evaluation);
+            }
+        }
         state.last_decision_at = Some(at);
         self.state = state;
         self.last_decision_at = Some(at);

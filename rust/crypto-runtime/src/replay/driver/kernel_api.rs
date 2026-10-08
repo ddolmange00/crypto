@@ -171,9 +171,7 @@ impl<'a> ScenarioDriver<'a> {
         }
         let mut parts = Vec::new();
         for (index, applied) in closed {
-            if let Some(part) = self.build_parts(index, close, !applied, sink)? {
-                parts.push(part);
-            }
+            parts.push(self.build_parts(index, close, !applied, sink)?);
             if let Some(trend) = &mut self.lanes[index].trend {
                 trend.available_at = decision_at;
             }

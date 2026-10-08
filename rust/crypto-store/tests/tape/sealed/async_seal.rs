@@ -202,8 +202,7 @@ fn cached_hours_preserve_actual_gaps_r11_only_prefix_and_cold_candidates() -> Te
 }
 
 #[test]
-fn cached_interrupted_first_hour_refuses_dispatch_without_skipping_to_closed_successor()
--> TestResult {
+fn cached_torn_first_hour_refuses_dispatch_without_skipping_to_closed_successor() -> TestResult {
     let dir = TempDir::new()?;
     let active = dir.path().join("active");
     let sealed = dir.path().join("sealed");
@@ -213,11 +212,12 @@ fn cached_interrupted_first_hour_refuses_dispatch_without_skipping_to_closed_suc
     writer.close()?;
     let source = SegmentId::hour_of(Ts(H12)).path(&active)?;
     let original = fs::read(&source)?;
-    // Remove only the original IPC termination marker; complete rows stay unchanged.
+    // Leave a partial EOS message. A clean boundary without any EOS is recoverable, but
+    // a partial message must still block later hours and preserve all original bytes.
     File::options()
         .write(true)
         .open(&source)?
-        .set_len(original.len() as u64 - 8)?;
+        .set_len(original.len() as u64 - 7)?;
     let mut writer = TapeWriter::open_with_sealed(
         &active,
         &sealed,
@@ -236,7 +236,7 @@ fn cached_interrupted_first_hour_refuses_dispatch_without_skipping_to_closed_suc
     assert_eq!(writer.hour_seal_status()?, None);
     assert!(!sealed.join(TAPE_CATALOG_FILE).exists());
     assert_eq!(writer.prefix()?, prefix);
-    assert_eq!(fs::read(&source)?, original[..original.len() - 8]);
+    assert_eq!(fs::read(&source)?, original[..original.len() - 7]);
     Ok(())
 }
 

@@ -6,6 +6,8 @@ mod eof_boundary;
 mod ingest_lease;
 #[path = "tape/sealed.rs"]
 mod sealed;
+#[path = "tape/read_control.rs"]
+mod read_control;
 use std::error::Error;
 use std::fs;
 use std::path::Path;

@@ -8,6 +8,12 @@ pub(in crate::live::recorder) struct PreparedCoreBackfill {
     selectors: Vec<(Symbol, MinuteBackfillProof)>,
     observed_at: Ts,
 }
+
+pub(in crate::live::recorder) struct PreparedRecordedCoreSources {
+    selectors: Vec<(Symbol, MarkRowSelector)>,
+    pub(in crate::live::recorder) marks: Vec<(Symbol, MarkRow)>,
+    observed_at: Ts,
+}
 #[derive(Clone, Copy)]
 pub(in crate::live::recorder) struct MinuteSourcePrefix {
     pub bar_through: Ts,
@@ -143,20 +149,21 @@ impl RecorderCore {
     pub(in crate::live::recorder) fn prepare_recorded_closed_minute_sources(
         &self,
         step: &crate::replay::kernel_run::TapeStep,
-    ) -> Result<PreparedCoreBackfill, LiveError> {
+    ) -> Result<PreparedRecordedCoreSources, LiveError> {
         let mut selectors = Vec::new();
+        let mut marks = Vec::new();
         for symbol in CORE_SYMBOLS {
-            let Some(original) = self
-                .selectors
-                .get(&symbol)
-                .and_then(|selector| selector.backfill_proof())
-            else {
+            let Some(original) = self.selectors.get(&symbol) else {
                 continue;
             };
-            let mut proof = original.clone();
+            let Some(mut proof) = original.backfill_proof().cloned() else {
+                continue;
+            };
             proof.page_bar_received = true;
             proof.page_mark_received = true;
             proof.validate_sealed(step.batch.decision_at)?;
+            let mut selector = original.clone();
+            selector.apply_backfill(proof);
             for e in &step.batch.events {
                 if e.symbol != Some(symbol) {
                     continue;
@@ -168,19 +175,48 @@ impl RecorderCore {
                 // `validate_backfill_binding` requires to be equal.
                 if let Some(crate::kernel::event::EventPayload::Mark(mark)) =
                     step.payloads.get(&e.event_id)
-                    && let Some((_, receipt)) = mark.official
-                    && !proof.contains_recorded(mark.open_time, receipt)
-                    && proof.can_admit(mark.open_time, receipt)
+                    && let Some((ohlc, receipt)) = mark.official
+                    && selector.backfill_proof().is_some_and(|proof| {
+                        !proof.contains_recorded(mark.open_time, receipt)
+                            && proof.can_admit(mark.open_time, receipt)
+                    })
                 {
-                    proof.record(mark.open_time, receipt)?;
+                    // The guarded caller has matched this cut to its complete original raw
+                    // page. Replay the native selector with that exact OHLC and receipt, not
+                    // just its permission cursor. Carry every emitted row to buffer adoption
+                    // so a committed cut cannot manufacture a publication or lose its row.
+                    let bar = crate::live::normalize::MarkKline {
+                        open_time: mark.open_time,
+                        open: ohlc.open,
+                        high: ohlc.high,
+                        low: ohlc.low,
+                        close: ohlc.close,
+                    };
+                    marks.extend(
+                        selector
+                            .record_official(&bar, receipt)?
+                            .into_iter()
+                            .map(|row| (symbol, row)),
+                    );
                 }
             }
-            selectors.push((symbol, proof));
+            selectors.push((symbol, selector));
         }
-        Ok(PreparedCoreBackfill {
+        Ok(PreparedRecordedCoreSources {
             selectors,
+            marks,
             observed_at: step.batch.decision_at,
         })
+    }
+
+    pub(in crate::live::recorder) fn apply_recorded_closed_minute_sources(
+        &mut self,
+        prepared: PreparedRecordedCoreSources,
+    ) {
+        for (symbol, selector) in prepared.selectors {
+            self.selectors.insert(symbol, selector);
+        }
+        self.record_observation_time(prepared.observed_at);
     }
     pub(in crate::live::recorder) fn read_backfill_source_prefixes(
         &self,

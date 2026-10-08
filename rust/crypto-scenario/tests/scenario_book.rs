@@ -2,6 +2,8 @@
 //! 수명 · 재진입과 TTL · 진입 단계 × 카드 · 창·결손; PLAN I26 C50-01 · C50-02 · C50-03 ·
 //! C50-05; T08c T11 T29a T30 T37c T42c T59 T60 T63 T64 T66). Synthetic map: `book_fixture`.
 mod book_fixture;
+#[path = "scenario_book/create_retry.rs"]
+mod create_retry;
 
 use book_fixture::*;
 use crypto_domain::campaign::CampaignLifecycle;

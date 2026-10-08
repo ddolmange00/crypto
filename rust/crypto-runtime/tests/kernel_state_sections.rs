@@ -253,6 +253,7 @@ fn fresh_owned_kernel_binds_partial_seed_context_and_policy_then_matches_native_
     let tail_before = reader.verify()?;
     assert!(tail_before.chain.last_seq > before.chain.last_seq);
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &reader,
         checkpoint_root: dir.path(),
         checkpoint_seq: seq,
@@ -310,6 +311,7 @@ fn fresh_owned_kernel_binds_partial_seed_context_and_policy_then_matches_native_
     }
     let wrong_tape = TapeReader::open(&wrong_root)?;
     let wrong_input = CheckpointRecovery {
+        read_control: input.read_control.clone(),
         tape: &wrong_tape,
         tape_range: Some((1, physical_end)),
         ..input

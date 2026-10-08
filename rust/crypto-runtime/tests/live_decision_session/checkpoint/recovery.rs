@@ -37,6 +37,7 @@ fn recovery_input<'a>(
     end: u64,
 ) -> CheckpointRecovery<'a> {
     CheckpointRecovery {
+        read_control: Default::default(),
         ledger,
         checkpoint_root: root,
         checkpoint_seq: seq,

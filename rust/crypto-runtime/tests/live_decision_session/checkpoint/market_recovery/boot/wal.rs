@@ -25,6 +25,24 @@ fn zero_cut_original_pending_is_consumed_once_by_durable_or_exact_wal_first_cut(
 }
 
 fn first_suffix(wal: bool, source: TapeSource) -> Fallible<Vec<u8>> {
+    first_suffix_with_stop(wal, source, false)
+}
+
+#[test]
+fn stop_after_wal_commit_discards_candidate_and_cold_restart_never_rebooks_the_cut() -> Fallible<()>
+{
+    assert_eq!(
+        first_suffix(true, TapeSource::Active)?,
+        first_suffix_with_stop(true, TapeSource::Active, true)?,
+    );
+    Ok(())
+}
+
+fn first_suffix_with_stop(
+    wal: bool,
+    source: TapeSource,
+    stop_after_commit: bool,
+) -> Fallible<Vec<u8>> {
     let root = tempfile::tempdir()?;
     std::fs::create_dir(root.path().join("lake"))?;
     let config = kernel_config()?;
@@ -83,11 +101,28 @@ fn first_suffix(wal: bool, source: TapeSource) -> Fallible<Vec<u8>> {
         .with_locked_reader(|tape| tape.records().collect::<Result<Vec<_>, _>>())??;
     let end = original.last().ok_or("sealed first cut")?.tape_seq;
     let native_sources = sources()?;
+    let interrupt = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signal = interrupt.clone();
+    let stop_ledger = path.clone();
+    let control = crypto_store::checkpoint::CheckpointReadControl::new(move || {
+        if signal.load(std::sync::atomic::Ordering::SeqCst) {
+            let tail = LedgerReader::open(&stop_ledger, &LedgerPolicy::default())
+                .and_then(|reader| reader.verify())
+                .map_err(std::io::Error::other)?;
+            if tail.last_seq > pointer {
+                return Err(std::io::Error::other(
+                    "fixture operator stop after actual WAL commit",
+                ));
+            }
+        }
+        Ok(())
+    });
     let mut recovered = locked.tape_writer().with_locked_reader(|tape| {
         recover_recorder_from_checkpoint(
             &config,
             native_sources,
             &CheckpointRecovery {
+                read_control: control,
                 ledger: &ledger,
                 checkpoint_root: root.path(),
                 checkpoint_seq: pointer,
@@ -115,7 +150,52 @@ fn first_suffix(wal: bool, source: TapeSource) -> Fallible<Vec<u8>> {
                 .last_decision,
             None
         );
-        recovered = recovered.apply_write_ahead(locked.tape_writer(), *writer(&path, &config)?)?;
+        if stop_after_commit {
+            interrupt.store(true, std::sync::atomic::Ordering::SeqCst);
+            let before = ledger.verify()?;
+            let error = recovered
+                .apply_write_ahead(locked.tape_writer(), *writer(&path, &config)?)
+                .err()
+                .ok_or("operator stop must not export the candidate")?;
+            assert!(
+                error
+                    .to_string()
+                    .contains("fixture operator stop after actual WAL commit")
+            );
+            let committed = ledger.verify()?;
+            assert!(
+                committed.last_seq > before.last_seq,
+                "the completed cut remains durable"
+            );
+            let native_sources = sources()?;
+            recovered = locked.tape_writer().with_locked_reader(|tape| {
+                recover_recorder_from_checkpoint(
+                    &config,
+                    native_sources,
+                    &CheckpointRecovery {
+                        read_control: Default::default(),
+                        ledger: &ledger,
+                        checkpoint_root: root.path(),
+                        checkpoint_seq: pointer,
+                        tape,
+                        tape_range: Some((1, end)),
+                        artifact_limits: limits().artifact,
+                        kernel_limits: limits().kernel,
+                    },
+                    seed,
+                    &resident_policy(),
+                    limits().live,
+                )
+            })??;
+            assert_eq!(
+                ledger.verify()?,
+                committed,
+                "cold replay cannot duplicate committed effects"
+            );
+        } else {
+            recovered =
+                recovered.apply_write_ahead(locked.tape_writer(), *writer(&path, &config)?)?;
+        }
         assert_eq!(recovered.inputs().write_ahead_cuts(), 0);
         assert_eq!(
             recovered.inputs().consumed_pending_count(),

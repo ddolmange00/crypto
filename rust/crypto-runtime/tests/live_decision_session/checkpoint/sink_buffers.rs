@@ -38,13 +38,15 @@ fn actual_store_checkpoint_restores_unstaged_core5_bars_once_with_original_recei
             TapeSource::Retained,
             TapeSource::SealedOnly,
         ] {
-            restore_buffered_case(publish_before_crash, source)?;
+            for reused in [false, true] {
+                restore_buffered_case(publish_before_crash, source, reused)?;
+            }
         }
     }
     Ok(())
 }
 
-fn restore_buffered_case(publish_before_crash: bool, source: TapeSource) -> Fallible<()> {
+fn restore_buffered_case(publish_before_crash: bool, source: TapeSource, reused: bool) -> Fallible<()> {
     let dir = tempfile::tempdir()?;
     let config = kernel_config()?;
     let path = dir.path().join("ledger.sqlite3");
@@ -90,13 +92,22 @@ fn restore_buffered_case(publish_before_crash: bool, source: TapeSource) -> Fall
         }
         assert!(session.execute_ready(&mut core, &mut sink, cut_at)?);
         assert_eq!(session.pending_count(), 0);
+        let basis = if reused {
+            let original = session.capture_store_checkpoint(&core, &sink, observation_at, limits())?
+                .write_file(dir.path(), "state", limits().artifact)?;
+            Some(crypto_store::checkpoint::CheckpointBasis::prepare(
+                dir.path(), &original, limits().artifact, 2 << 20,
+            )?)
+        } else { None };
         session.record_store_checkpoint(
             &mut core,
             &sink,
             dir.path(),
             "state",
             observation_at,
-            limits(),
+            crypto_runtime::live::recorder::checkpoint::RecorderCheckpointPublication {
+                limits: limits(), basis: basis.as_ref(),
+            },
         )?;
     }
     assert_eq!(sink.counters().jobs_staged, 0);
@@ -132,6 +143,7 @@ fn restore_buffered_case(publish_before_crash: bool, source: TapeSource) -> Fall
     let cold = locked.tape_writer().with_locked_reader(|tape| -> Fallible<_> {
         let last_tape = tape.records().try_fold(0u64, |_, row| row.map(|row| row.tape_seq))?;
         let cold_input = crypto_runtime::recovery::full_state::CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: dir.path(),
         checkpoint_seq,

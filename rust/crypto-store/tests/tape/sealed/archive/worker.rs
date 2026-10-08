@@ -3,6 +3,67 @@ use super::*;
 use crypto_store::tape::sealed::TapeArchiveAdmission;
 use std::path::PathBuf;
 
+#[test]
+fn controlled_original_archive_open_preserves_sealed_prefix_on_every_read_refusal() -> TestResult {
+    use crate::read_control::probe;
+    use std::sync::atomic::Ordering;
+    let fixture = ArchiveFixture::new(16 << 20, 0)?;
+    let expected = fixture.writer.prefix()?;
+    let next = fixture.writer.next_seq();
+    let highwater = fixture.writer.reserved_ingest_end()?;
+    let certificate = fixture.certificate.clone();
+    fixture.writer.close()?;
+    let original_paths: Vec<_> = crypto_store::tape::list_segments(&fixture.active)?
+        .into_iter()
+        .map(|(_, path)| path)
+        .chain(std::iter::once(certificate.path(&fixture.sealed)?))
+        .collect();
+    let originals: Vec<_> = original_paths
+        .into_iter()
+        .map(|path| Ok((path.clone(), fs::read(path)?)))
+        .collect::<Result<_, std::io::Error>>()?;
+    let open_controlled = |control: &crypto_store::checkpoint::CheckpointReadControl| {
+        TapeWriter::open_with_archive_admission_controlled(
+            &fixture.active,
+            &fixture.sealed,
+            options(
+                TapePolicy {
+                    max_segment_bytes: 8192,
+                    ..TapePolicy::default()
+                },
+                9 * GIB,
+            ),
+            fixture.limits.clone(),
+            fixture.owner.clone(),
+            TapeArchiveAdmission {
+                tier_cap_bytes: 16 << 20,
+                stores: vec!["h".into(), "other".into()],
+            },
+            control,
+        )
+    };
+    let (control, calls) = probe(usize::MAX);
+    let writer = open_controlled(&control)?;
+    assert_eq!(writer.prefix()?, expected);
+    assert_eq!(writer.next_seq(), next);
+    assert_eq!(writer.reserved_ingest_end()?, highwater);
+    writer.close()?;
+    for at in 0..calls.load(Ordering::Relaxed) {
+        assert!(
+            open_controlled(&probe(at).0).is_err(),
+            "archive probe {at} returned a writer"
+        );
+        for (path, bytes) in &originals {
+            assert_eq!(fs::read(path)?, *bytes);
+        }
+    }
+    let writer = open_controlled(&Default::default())?;
+    assert_eq!(writer.prefix()?, expected);
+    assert_eq!(writer.next_seq(), next);
+    assert_eq!(writer.reserved_ingest_end()?, highwater);
+    Ok(())
+}
+
 struct ArchiveFixture {
     _directory: TempDir,
     active: PathBuf,
@@ -14,6 +75,13 @@ struct ArchiveFixture {
 }
 impl ArchiveFixture {
     fn new(tier_cap: u64, other_bytes: usize) -> Result<Self, Box<dyn Error>> {
+        Self::with_source_ending(tier_cap, other_bytes, true)
+    }
+    fn with_source_ending(
+        tier_cap: u64,
+        other_bytes: usize,
+        terminated: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         let directory = TempDir::new()?;
         let active = directory.path().join("active");
         let sealed = directory.path().join("sealed");
@@ -45,7 +113,11 @@ impl ArchiveFixture {
         )?;
         let sequence = writer.allocate_ingest_sequence(0, Ts(H12))?;
         writer.append(&[record(H12 + 1, sequence)?])?;
-        writer.close()?;
+        if terminated {
+            writer.close()?;
+        } else {
+            drop(writer);
+        }
         let mut writer = TapeWriter::open_with_archive_admission(
             &active,
             &sealed,
@@ -72,6 +144,47 @@ impl ArchiveFixture {
                 .ok_or_else(|| "no cached original archive candidate".into())
         })
     }
+}
+
+#[test]
+fn crash_boundary_source_seals_archives_and_reopens_without_rewriting_original() -> TestResult {
+    let mut fixture = ArchiveFixture::with_source_ending(16 << 20, 0, false)?;
+    let originals = crypto_store::tape::list_segments(&fixture.active)?
+        .into_iter()
+        .map(|(_, path)| Ok((path.clone(), fs::read(path)?)))
+        .collect::<Result<Vec<_>, std::io::Error>>()?;
+    let expected = read_archive(
+        &fixture.active,
+        &fixture.sealed,
+        &fixture.limits,
+        &fixture.owner,
+    )?;
+    let prefix = fixture.writer.prefix()?;
+    let completion = with_budget(9 * GIB, |budget| -> Result<_, Box<dyn Error>> {
+        Ok(fixture.plan()?.execute(budget, &UninterruptedTapeSeal))
+    })?;
+    let receipt = fixture.writer.complete_verified_archive(completion)?;
+    assert!(receipt.copy_path.is_file());
+    assert_eq!(fixture.writer.prefix()?, prefix);
+    for (path, bytes) in originals {
+        assert_eq!(fs::read(path)?, bytes);
+    }
+    fixture.writer.close()?;
+    retain_sources(
+        &fixture.active,
+        &[fixture.certificate.path(&fixture.sealed)?],
+        &fixture._directory.path().join("fixture-retained-originals"),
+    )?;
+    assert_eq!(
+        read_archive(
+            &fixture.active,
+            &fixture.sealed,
+            &fixture.limits,
+            &fixture.owner
+        )?,
+        expected
+    );
+    Ok(())
 }
 
 #[test]

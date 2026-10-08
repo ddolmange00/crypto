@@ -120,7 +120,25 @@ impl RecorderCore {
         // A new handshake resets this diagnostic pu cursor too; clearing now prevents an old
         // late diff from being compared with a new transport epoch before that handshake.
         self.depth_last.clear();
+        self.restart_ws_watches(at);
         self.record_observation_time(at);
         Ok(seeds)
+    }
+
+    /// A subscription drop belongs to the abandoned process. Retry every public kind without
+    /// replacing its deliveries, last-frame time or recovery hysteresis with healthy data.
+    pub(super) fn restart_ws_watches(&mut self, at: Ts) {
+        self.dropped_ws.clear();
+        for symbol in CORE_SYMBOLS {
+            for kind in WsStreamKind::ALL {
+                self.census.record_watch_started(
+                    CensusKey {
+                        symbol,
+                        source: CensusSource::Ws(kind),
+                    },
+                    at,
+                );
+            }
+        }
     }
 }

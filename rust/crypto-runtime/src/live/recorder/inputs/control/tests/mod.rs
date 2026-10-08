@@ -3,6 +3,7 @@ use crate::kernel::event::{CapabilityFact, InboxAvailability};
 use crypto_domain::authority::{OperatorCommand, OperatorCommandFields, OperatorCommandKind};
 use crypto_domain::capability::{Capability, CapabilityState};
 use crypto_domain::snapshot::SnapshotLimits;
+mod retention;
 
 type Fallible<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const SEED: Ts = Ts(1_704_067_200_000_000);

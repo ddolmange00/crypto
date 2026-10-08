@@ -47,7 +47,10 @@ impl HourCandidates {
                 ));
             }
             if let Some((candidate, has_rows)) = &mut group {
-                candidate.interrupted_source |= source.end != SegmentEnd::Terminated;
+                // The cold scan runs under the replacement writer lease. A complete-message
+                // EOF belongs to a dead writer and will never be appended again. A torn
+                // message still blocks the prefix; no hour or bytes may be skipped.
+                candidate.interrupted_source |= matches!(source.end, SegmentEnd::TornTail { .. });
                 *has_rows |= source.records != 0;
             }
         }

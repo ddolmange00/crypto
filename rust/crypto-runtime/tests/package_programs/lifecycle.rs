@@ -262,7 +262,7 @@ fn missing_pinned_body_refuses_the_whole_book_step_without_committing_partial_ch
 }
 
 #[test]
-fn filled_nearer_target_reprice_preserves_frozen_lines_and_blocks_new_build_under_strict_floor()
+fn filled_nearer_target_reprice_preserves_frozen_lines_and_leaves_room_to_stage_gate()
 -> Fallible<()> {
     use book_fixture::{D, R, S, TOUCH_A, approach_and_touch, testing, trend, view, view_set_on};
     use crypto_domain::time::Tf;
@@ -341,7 +341,11 @@ fn filled_nearer_target_reprice_preserves_frozen_lines_and_blocks_new_build_unde
     );
     let review = current.package_review.ok_or("review")?;
     assert_eq!(review.assessment.invalidate.truth, Truth::False);
-    assert!(!review.invalidation_latched && !review.entry_allowed);
-    assert!(!review.allows_entry(&revised, hour(2)));
+    // STRATEGY T66/T67: a revised filled card retains its pinned protection. Its package
+    // invalidation review is not the actual-price room gate; every new stage must pass that
+    // gate independently (entry_intent::t67_room_gate_failure_skips_the_stage_without_adjustment).
+    assert!(!review.invalidation_latched && review.entry_allowed);
+    assert!(review.allows_entry(&revised, hour(2)));
+    assert!(revised.net_room_r.0 < floor);
     Ok(())
 }

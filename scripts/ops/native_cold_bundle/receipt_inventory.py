@@ -318,6 +318,7 @@ class Closure:
         self.text_bytes = len(origin.encode("utf-8")) + len(b"crypto.v3.cold_replica.v1kernel")
         self.config: dict = {}
         self.pins: dict = {}
+        self.sqlite_sources: dict = {}  # Bounded source-only WAL identities; never copied as sidecars.
 
     def read_file(self, relative: str) -> Path:
         return validate_physical(self.root / normal_relative(relative), self.root)
@@ -345,7 +346,8 @@ class Closure:
             self.files[relative] = entry
             self.total_bytes += entry.bytes
             self.text_bytes += len(relative.encode("utf-8")) + len(sha)
-        require(self.total_bytes <= self.bounds.total, "closure global inventory bound")
+        require(self.total_bytes + sum(row.extra_bytes for row in self.sqlite_sources.values())
+                <= self.bounds.total, "closure global inventory bound")
         require(self.text_bytes <= self.bounds.text, "closure caller text bound")
         return path
 
@@ -353,11 +355,15 @@ class Closure:
         for entry in self.files.values():
             require(compute_file_sha256(self.read_file(entry.relative), self.bounds.file)
                     == (entry.sha256, entry.bytes), "original changed during publication")
+        for source in self.sqlite_sources.values():
+            source.recheck(self)
 
     def validate_owner_bytes(self, physical_sizes: dict[str, int] | None = None) -> dict[str, int]:
         zones, owners = {}, {}
         for entry in self.files.values():
             size = physical_sizes[entry.relative] if physical_sizes is not None else entry.bytes
+            if physical_sizes is None and entry.relative in self.sqlite_sources:
+                size += self.sqlite_sources[entry.relative].extra_bytes
             owners[entry.role] = owners.get(entry.role, 0) + size
             if entry.role == "metadata":
                 continue
@@ -386,9 +392,13 @@ def preflight_destination(args, closure: Closure) -> Path:
     policy_root = read_canonical_physical(Path(args.policy_root))
     require(not (parent / destination.name).is_relative_to(policy_root), "destination lies under trusted control root")
     validate_physical(parent, parent, file=False)
-    planned = sum(file.bytes for file in closure.files.values())
+    planned = sum(closure.sqlite_sources[file.relative].copy_ceiling
+                  if file.relative in closure.sqlite_sources else file.bytes
+                  for file in closure.files.values())
     # SQLite backup is into a new empty DB; reserve one extra source-sized copy for its journal.
-    planned += sum(file.bytes for file in closure.files.values() if file.sqlite)
+    planned += sum(closure.sqlite_sources[file.relative].copy_ceiling
+                   if file.relative in closure.sqlite_sources else file.bytes
+                   for file in closure.files.values() if file.sqlite)
     planned += closure.bounds.text  # Maximum sealed receipt; actual report stays outside replica.
     required = max(closure.bounds.min_free, int((Decimal(planned) * closure.bounds.multiplier)
                                               .to_integral_value(rounding=ROUND_CEILING)))

@@ -1,6 +1,8 @@
 //! Incremental finalized-bar cuts must reproduce cumulative PIT producers without future data.
 #[path = "../../crypto-map/tests/producers_fixture/mod.rs"]
 mod producers_fixture;
+#[path = "producer_stream_snapshot/retention.rs"]
+mod retention;
 
 use crypto_domain::bar::Bar;
 use crypto_domain::num::Ts;
@@ -427,6 +429,7 @@ fn refused_native_stream_cannot_capture_released_state() -> TestResult {
     let mut stream = MapStream::new(Symbol::BTC, tenths(1), &policy, limits())?;
     stream.apply_closed(&bars[..1], at)?;
     assert!(stream.apply_closed(&bars[..1], at).is_err());
+    assert!(stream.retain_current_revisions().is_err());
     assert!(stream.capture_snapshot_checked(at).is_err());
     assert!(stream.apply_closed(&[], Ts(at.0 + HOUR)).is_err());
     let mut bounded = limits();

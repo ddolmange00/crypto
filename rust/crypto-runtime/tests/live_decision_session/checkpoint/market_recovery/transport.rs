@@ -67,6 +67,7 @@ fn recovery_preset_stop_preserves_authenticated_phase_owners_and_validates_polic
     let tape_rows = tape.records().collect::<Result<Vec<_>, _>>()?;
     let end = tape_rows.last().ok_or("physical end")?.tape_seq;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: ledger_before.last_seq,

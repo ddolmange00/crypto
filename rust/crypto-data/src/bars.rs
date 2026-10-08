@@ -58,6 +58,11 @@
 //!   ~5 weeks), so the working set stays at the open week and month plus every GAPPED stretch,
 //!   which keeps its minutes so a late minute can still complete it (T115). Without the call
 //!   nothing is dropped. The HOT ring (`BarRing`, §3-1) is a separate structure.
+//! - **Intraday consumers.** `BarAggregator::new_intraday` owns only M5/M15, sharing these exact
+//!   folds and correction rules. Its source closure is a completed, nonpending M15 interval:
+//!   later offers into that explicitly sealed interval are refused. GAPPED M15 intervals retain
+//!   their source for late repair. Old full-scope snapshots are restored exactly and restricted
+//!   only by the consuming input owner; the full map/history path retains its v1 contract.
 use crypto_domain::bar::{Bar, SeriesId};
 use crypto_domain::error::ContractError;
 use crypto_domain::num::{NumError, Ts};

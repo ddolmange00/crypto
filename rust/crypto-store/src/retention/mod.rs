@@ -17,6 +17,8 @@
 //! that may remove originals. `publish_verified_copy` writes only its bounded copy/manifest
 //! using the same primitives; it performs no original removal or generic GC.
 pub mod archive;
+pub mod audit;
+pub mod checkpoint_audit;
 pub mod budget;
 pub mod cold_replica;
 pub(crate) mod durable;
@@ -39,6 +41,11 @@ pub use archive::{
     validate_archive_request,
 };
 pub use budget::{FreeSpaceProbe, SystemFreeSpaceProbe, compute_required_free_bytes};
+pub use audit::{RetentionAuditCursor, RetentionAuditFact, read_retention_audit_batch};
+pub use checkpoint_audit::{
+    CHECKPOINT_REPLACEMENT_POLICY, CheckpointRetirementApproval, CheckpointRetirementProof,
+    MAX_CHECKPOINT_RETIREMENT_SOURCES, checkpoint_retirement_source_digest,
+};
 pub use cold_replica::{
     COLD_REPLICA_FILE, COLD_REPLICA_FORMAT, CheckedColdReplica, ColdReplicaBudget, ColdReplicaFile,
     ColdReplicaReceipt, ColdReplicaRoot,

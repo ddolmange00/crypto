@@ -161,6 +161,7 @@ fn joint_partial_native_cut_preserves_uncommitted_queue_and_consumes_checkpoint_
     let end = original_tape_rows.last().ok_or("Tape end")?.tape_seq;
     let before = ledger.verify()?;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: dir.path(),
         checkpoint_seq,

@@ -1,6 +1,94 @@
 //! Mixed native owners keep consumed cursors while abandoned sample minutes are fenced.
 use super::*;
 
+#[test]
+fn cold_restart_retries_all_ws_kinds_without_promoting_census_after_slow_preparation() -> TestResult
+{
+    use crypto_domain::capability::CapabilityState;
+    use crypto_domain::symbol::CORE_SYMBOLS;
+    use crypto_runtime::live::census::{CensusKey, CensusSource};
+
+    let pairs: BTreeSet<_> = CORE_SYMBOLS
+        .into_iter()
+        .flat_map(|symbol| {
+            WsStreamKind::ALL
+                .into_iter()
+                .map(move |kind| (symbol, kind))
+        })
+        .collect();
+    // Both a persisted drop and a persisted old watch can suppress the first new handshake.
+    for previously_dropped in [false, true] {
+        let live = LivePolicy::initial();
+        let policy = RecorderPolicy::initial();
+        let mut core = RecorderCore::new(live.clone(), policy.clone(), at(0));
+        let mut sink = MemorySink::default();
+        for route in WsRoute::ALL {
+            core.apply_input(
+                IngestInput::WsConnected {
+                    route,
+                    epoch: 1,
+                    pairs: pairs
+                        .iter()
+                        .copied()
+                        .filter(|(_, k)| k.route() == route)
+                        .collect(),
+                    at: at(0),
+                },
+                &mut sink,
+            )?;
+        }
+        let captured_at = if previously_dropped { at(600) } else { at(0) };
+        if previously_dropped {
+            assert!(
+                core.evaluate(captured_at, &mut sink)?
+                    .subscriptions
+                    .is_empty()
+            );
+        }
+        let dto = core.capture_snapshot_checked(captured_at, limits())?;
+        let mut core = RecorderCore::restore_snapshot_checked(
+            serde_json::from_slice(&serde_json::to_vec(&dto)?)?,
+            captured_at,
+            &live,
+            &policy,
+            None,
+            None,
+            limits(),
+        )?;
+        core.prepare_transport_restart(at(900))?;
+        // Initial checkpoint/admission can take longer than the silence window. A watch is
+        // armed at actual worker admission, so bootstrap time cannot cancel unstarted feeds.
+        core.arm_worker_supervision(at(1500))?;
+        let tick = core.evaluate(at(1500), &mut sink)?;
+        let requested: BTreeSet<_> = tick
+            .subscriptions
+            .iter()
+            .flat_map(|p| p.pairs().iter().copied())
+            .collect();
+        assert_eq!(requested, pairs);
+        assert!(core.dropped_ws_kinds().is_empty());
+        for &(symbol, kind) in &pairs {
+            let key = CensusKey {
+                symbol,
+                source: CensusSource::Ws(kind),
+            };
+            assert_eq!(core.census().state(key), CapabilityState::Missing);
+            assert_eq!(core.census().deliveries(key), 0);
+        }
+        assert!(
+            core.read_worker_health()
+                .unwrap()
+                .rows
+                .iter()
+                .all(|r| r.source.is_none())
+        );
+        // No frame follows: the ordinary finite silence window must still remove the feeds.
+        assert!(core.evaluate(at(1800), &mut sink)?.subscriptions.is_empty());
+        assert_eq!(core.dropped_ws_kinds().len(), WsStreamKind::ALL.len());
+    }
+    Ok(())
+}
+
 fn resumed_input(mut input: IngestInput) -> IngestInput {
     if let IngestInput::WsFrame { epoch, .. } = &mut input {
         *epoch = 8;

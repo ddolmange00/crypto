@@ -12,42 +12,46 @@ use crypto_store::ledger::CheckpointFile;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
+#[path = "checkpoint/packed.rs"]
+mod packed;
+#[path = "checkpoint/read_control.rs"]
+mod read_control;
+#[path = "checkpoint/retention.rs"]
+mod retention;
+#[path = "checkpoint/reuse.rs"]
+mod reuse;
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 struct CallerRows(usize);
 impl<'de> serde::de::DeserializeSeed<'de> for CallerRows {
     type Value = Vec<u64>;
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        impl<'de> serde::de::Visitor<'de> for CallerRows {
-            type Value = Vec<u64>;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("explicit caller-bounded rows")
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                struct Row(bool);
-                impl<'de> serde::de::DeserializeSeed<'de> for Row {
-                    type Value = u64;
-                    fn deserialize<D: serde::Deserializer<'de>>(
-                        self,
-                        d: D,
-                    ) -> Result<u64, D::Error> {
-                        if !self.0 {
-                            return Err(serde::de::Error::custom("caller row budget"));
-                        }
-                        u64::deserialize(d)
-                    }
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for CallerRows {
+    type Value = Vec<u64>;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("explicit caller-bounded rows")
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        struct Row(bool);
+        impl<'de> serde::de::DeserializeSeed<'de> for Row {
+            type Value = u64;
+            fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<u64, D::Error> {
+                if !self.0 {
+                    return Err(serde::de::Error::custom("caller row budget"));
                 }
-                let mut rows = Vec::new();
-                while let Some(row) = seq.next_element_seed(Row(rows.len() < self.0))? {
-                    rows.push(row);
-                }
-                Ok(rows)
+                u64::deserialize(d)
             }
         }
-        d.deserialize_seq(self)
+        let mut rows = Vec::new();
+        while let Some(row) = seq.next_element_seed(Row(rows.len() < self.0))? {
+            rows.push(row);
+        }
+        Ok(rows)
     }
 }
 

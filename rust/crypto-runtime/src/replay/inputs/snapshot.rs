@@ -144,7 +144,7 @@ impl FiveMinuteBars {
             }
         }
         Ok(Self {
-            aggregator: BarAggregator::restore_snapshot_checked(s.aggregator)?,
+            aggregator: BarAggregator::restore_intraday_snapshot_checked(s.aggregator)?,
             bars,
         })
     }

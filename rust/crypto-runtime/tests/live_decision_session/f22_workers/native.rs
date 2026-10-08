@@ -98,6 +98,7 @@ fn f22_quiet_optional_sources_preserve_original_cut_and_required_package_selecti
     Ok(())
 }
 
+#[allow(clippy::panic, reason = "fixture requires the actual receive task to panic and JoinError to identify its termination")]
 fn original_terminal_fact(worker: TransportWorker, panics: bool, at: Ts) -> Fallible<IngestInput> {
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     let cause = runtime.block_on(async {

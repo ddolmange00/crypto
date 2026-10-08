@@ -20,6 +20,7 @@ use super::error::{LakeError, RowRule};
 use super::rows::LakeRow;
 use super::schema::LakeSchema;
 use super::staging::{AvailableAtRule, StagingJob, StagingWindow};
+use crate::checkpoint::{CheckpointReadControl, ControlledReader};
 use crate::retention::durable::HashingReader;
 
 /// Read adapter recording whether the IPC stream reader ran into the end of the file: arrow-ipc
@@ -61,33 +62,47 @@ impl<R: Read> Read for EndOfStreamProbe<R> {
     }
 }
 
-type StagedInput = EndOfStreamProbe<HashingReader<BufReader<File>>>;
+type StagedInput = EndOfStreamProbe<HashingReader<BufReader<ControlledReader<File>>>>;
 
 /// Streams the rows of one staged Arrow IPC stream file.
 pub struct StagedFileReader<R> {
     path: PathBuf,
     reader: StreamReader<StagedInput>,
     rows: u64,
+    control: CheckpointReadControl,
     _row: PhantomData<R>,
 }
 
 impl<R: LakeRow> StagedFileReader<R> {
     /// Opens `path` and checks its IPC schema against the lake schema.
     pub fn open(path: &Path, schema: &LakeSchema) -> Result<Self, LakeError> {
+        Self::open_controlled(path, schema, &Default::default())
+    }
+
+    pub(crate) fn open_controlled(
+        path: &Path,
+        schema: &LakeSchema,
+        control: &CheckpointReadControl,
+    ) -> Result<Self, LakeError> {
+        control.check().map_err(LakeError::io(path))?;
         let file = File::open(path).map_err(LakeError::io(path))?;
-        let input = EndOfStreamProbe::new(HashingReader::new(BufReader::new(file)));
+        let input = EndOfStreamProbe::new(HashingReader::new(BufReader::new(
+            ControlledReader::new(file, control.clone()),
+        )));
         let reader = StreamReader::try_new(input, None).map_err(LakeError::arrow(path))?;
         validate_lake_arrow_schema(schema, &reader.schema(), path)?;
         Ok(Self {
             path: path.to_path_buf(),
             reader,
             rows: 0,
+            control: control.clone(),
             _row: PhantomData,
         })
     }
 
     /// Rows of the next record batch and the file row index of its first row; `None` at the end.
     pub fn read_next(&mut self) -> Result<Option<(u64, Vec<R>)>, LakeError> {
+        self.control.check().map_err(LakeError::io(&self.path))?;
         let Some(batch) = self.reader.next() else {
             return Ok(None);
         };
@@ -108,12 +123,14 @@ impl<R: LakeRow> StagedFileReader<R> {
                 },
             })?;
         self.rows += rows.len() as u64;
+        self.control.check().map_err(LakeError::io(&self.path))?;
         Ok(Some((first, rows)))
     }
 
     /// After the last batch: the stream ended with its end-of-stream marker exactly at the end
     /// of the file. Returns (sha256, bytes) of the whole file.
     pub fn finish(mut self) -> Result<(String, u64), LakeError> {
+        self.control.check().map_err(LakeError::io(&self.path))?;
         let input = self.reader.get_mut();
         let stream_bytes = input.inner.bytes_read();
         let ended_at_end_of_file = input.reached_end_of_file;
@@ -130,6 +147,7 @@ impl<R: LakeRow> StagedFileReader<R> {
                 },
             });
         }
+        self.control.check().map_err(LakeError::io(&self.path))?;
         Ok((encode_hex(&digest), bytes))
     }
 }

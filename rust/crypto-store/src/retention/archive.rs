@@ -62,6 +62,11 @@ pub(crate) trait ArchiveControl: Sync {
     }
     fn read(&self, bytes: u64, source: bool) -> std::io::Result<()>;
     fn write(&self, bytes: u64) -> std::io::Result<()>;
+    /// Only a native owner with a previously published immutable-source certificate may
+    /// authenticate EOF without EOS. Generic staging/export callers retain strict EOS.
+    fn authenticates_closed_source(&self, _path: &Path, _bytes: u64, _sha256: &str) -> bool {
+        false
+    }
 }
 #[derive(Clone, Copy)]
 pub(crate) enum ArchiveStage {
@@ -495,7 +500,8 @@ fn compute_seal_checked(
         let Some(rows) = hasher.as_mut() else {
             return Err(RetentionError::InvalidRequest("no schema".to_string()));
         };
-        for batch in reader.by_ref() {
+        let mut complete_bytes = reader.get_ref().inner.bytes_read();
+        while let Some(batch) = reader.next() {
             let batch = batch?;
             decoded_rows = decoded_rows
                 .checked_add(batch.num_rows() as u64)
@@ -508,6 +514,7 @@ fn compute_seal_checked(
                 ));
             }
             rows.update_batch(&batch)?;
+            complete_bytes = reader.get_ref().inner.bytes_read();
         }
         let input = reader.get_mut();
         let stream_bytes = input.inner.bytes_read();
@@ -525,7 +532,12 @@ fn compute_seal_checked(
                 file_bytes: bytes,
             });
         }
-        if ended_at_end_of_file {
+        if ended_at_end_of_file
+            && (stream_bytes != complete_bytes
+                || !control.is_some_and(|c| {
+                    c.authenticates_closed_source(source, bytes, &encode_hex(&digest))
+                }))
+        {
             return Err(RetentionError::MissingEndOfStream {
                 path: source.clone(),
             });

@@ -47,6 +47,16 @@ impl DecisionSession<'_, '_> {
         receipt: Ts,
     ) -> Result<(), LiveError> {
         self.check_failure()?;
+        if let EventPayload::RetentionAudit(fact) = &body {
+            let pending = self.inputs.has_pending_retention_audit(fact);
+            if let Err(error) = &pending {
+                self.failed = Some(error.to_string());
+                core.decision_failure = Some(error.to_string());
+            }
+            if pending? {
+                return Ok(());
+            }
+        }
         let sequence = core.reserve_input_sequence(1, receipt, sink)?;
         let result = self.inputs.append_control(body, receipt, sequence);
         if let Err(error) = &result {

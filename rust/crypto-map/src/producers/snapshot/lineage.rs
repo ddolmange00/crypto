@@ -19,6 +19,8 @@ use prefix::PrefixDelta;
 mod tests;
 
 const PREFIX_ENCODING_VERSION: u32 = 2;
+/// Retained contiguous suffix; the first record carries its original absolute revision number.
+const SUFFIX_ENCODING_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,9 +132,17 @@ pub(crate) struct LineageSnapshot {
 }
 
 impl LineageSnapshot {
+    pub fn has_complete_revision_history(&self) -> bool {
+        self.encoding == PREFIX_ENCODING_VERSION
+    }
+
     pub fn capture(l: &ZoneLineage) -> Self {
         Self {
-            encoding: PREFIX_ENCODING_VERSION,
+            encoding: if l.revisions.first().is_some_and(|r| r.zone.revision.0 != 0) {
+                SUFFIX_ENCODING_VERSION
+            } else {
+                PREFIX_ENCODING_VERSION
+            },
             level_id: l.level_id,
             producer: l.producer,
             revisions: l
@@ -186,7 +196,7 @@ impl LineageSnapshot {
         }
     }
     pub fn allocation_count(&self) -> Option<usize> {
-        if self.encoding != PREFIX_ENCODING_VERSION {
+        if ![PREFIX_ENCODING_VERSION, SUFFIX_ENCODING_VERSION].contains(&self.encoding) {
             return None;
         }
         let mut previous = [0; 3];
@@ -205,10 +215,23 @@ impl LineageSnapshot {
     }
     pub fn restore(self, symbol: Symbol, at: Ts) -> Result<ZoneLineage, ProducerError> {
         require(
-            self.encoding == PREFIX_ENCODING_VERSION
+            [PREFIX_ENCODING_VERSION, SUFFIX_ENCODING_VERSION].contains(&self.encoding)
                 && !self.revisions.is_empty()
                 && self.allocation_count().is_some(),
             "snapshot lineage encoding/revision/prefix differs",
+        )?;
+        let first = self
+            .revisions
+            .first()
+            .ok_or(ProducerError::Book {
+                rule: "snapshot lineage has no retained revision",
+            })?
+            .revision
+            .0;
+        require(
+            (self.encoding == PREFIX_ENCODING_VERSION && first == 0)
+                || (self.encoding == SUFFIX_ENCODING_VERSION && first > 0),
+            "snapshot lineage retained origin differs from encoding",
         )?;
         let mut revisions: Vec<ZoneRevision> = Vec::with_capacity(self.revisions.len());
         let mut previous: Option<(Ts, bool)> = None;
@@ -217,7 +240,7 @@ impl LineageSnapshot {
                 r.level_id == self.level_id
                     && r.producer == self.producer
                     && r.symbol == symbol
-                    && r.revision.0 == i as u64
+                    && first.checked_add(i as u64) == Some(r.revision.0)
                     && r.available_at <= at
                     && previous.is_none_or(|(last, dissolved)| last < r.available_at && !dissolved),
                 "snapshot lineage identity/revision/PIT differs",

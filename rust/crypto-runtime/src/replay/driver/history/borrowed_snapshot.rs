@@ -90,6 +90,7 @@ impl<'a> DriverHistory<'a> {
             book: HistoryBook::Borrowed(book),
             producer: ProducerState::Replay(memo.prepare_snapshot_checked(s.memo, at, limits)?),
             failed: None,
+            restoring: false,
         })
     }
 }

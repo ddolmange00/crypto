@@ -14,6 +14,12 @@ pub(crate) struct ZoneBookSnapshot {
 }
 mod artifact;
 impl ZoneBookSnapshot {
+    pub(crate) fn has_complete_revision_history(&self) -> bool {
+        self.lineages
+            .iter()
+            .all(LineageSnapshot::has_complete_revision_history)
+    }
+
     pub(crate) fn allocation_count(&self) -> Option<usize> {
         self.zones
             .iter()

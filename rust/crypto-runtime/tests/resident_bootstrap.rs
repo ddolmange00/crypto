@@ -1,6 +1,9 @@
 //! Isolated CORE5 boot plumbing; empty histories make no strategy acceptance claim.
 #![cfg(feature = "live")]
 mod kernel_fixture;
+mod checkpoint_retirement_fixture;
+#[path = "resident_bootstrap/checkpoint_retention.rs"]
+mod checkpoint_retention;
 
 use crypto_data::barrier::BarrierPolicy;
 use crypto_domain::authority::KillMode;
@@ -438,7 +441,8 @@ fn resident_artifact_suffix_case(with_companion: bool, sealed_only: bool) -> Fal
     let positions = decode_positioned_steps(&rows, Some((1, last)), false)?;
     let before = ledger.verify()?;
     let mut reopened = PreparedResident::prepare(&spec, seed()?, policy(), Some(&genesis))?;
-    let input = CheckpointRecovery {
+    let mut input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: dir.path(),
         checkpoint_seq,
@@ -447,6 +451,20 @@ fn resident_artifact_suffix_case(with_companion: bool, sealed_only: bool) -> Fal
         artifact_limits: artifact_limits(),
         kernel_limits: snapshot_limits(),
     };
+    input.read_control = crypto_store::checkpoint::CheckpointReadControl::new(|| {
+        Err(std::io::Error::other("fixture operator stop before native recovery"))
+    });
+    let mut cancelled = PreparedResident::prepare(&spec, seed()?, policy(), Some(&genesis))?;
+    let error = if with_companion {
+        cancelled.recover_kernel_with_companion::<(String, Ts, Vec<u64>)>(&input)
+            .err().ok_or("stopped companion recovery returned state")?.to_string()
+    } else {
+        cancelled.recover_kernel(&input)
+            .err().ok_or("stopped native recovery returned state")?.to_string()
+    };
+    assert!(error.contains("fixture operator stop before native recovery"), "{error}");
+    assert_eq!(ledger.verify()?, before, "interrupted recovery cannot change the original ledger");
+    input.read_control = Default::default();
     let mut recovered = if with_companion {
         let (kernel, returned) =
             reopened.recover_kernel_with_companion::<(String, Ts, Vec<u64>)>(&input)?;
@@ -811,9 +829,10 @@ mod original_seed_artifact {
         book: B,
         context: &'a LegacyContext,
     }
+    type OriginalTradeRow = (Ts, Ts, Option<(i128, i128, Option<(u64, u64)>)>);
     #[derive(Serialize)]
     struct LegacyContext {
-        trades: Vec<(Ts, Ts, Option<(i128, i128, Option<(u64, u64)>)>)>,
+        trades: Vec<OriginalTradeRow>,
         trade_coverage: Vec<(Ts, Ts)>,
         funding: Vec<(Ts, Ts, Dur, Rate)>,
         funding_coverage: Vec<(Ts, Ts)>,
@@ -979,7 +998,7 @@ mod original_seed_artifact {
         original_spec.registry_manifest = dir.path().join("unavailable/registry");
         original_spec.mmr_table = dir.path().join("unavailable/mmr");
         original_spec.strategies_root = dir.path().join("unavailable/packages");
-        for file in std::iter::once(&pointer).chain(old.as_ref().ok().into_iter()) {
+        for file in std::iter::once(&pointer).chain(old.as_ref().ok()) {
             let restored = ResidentSeed::read_artifact(
                 &original_spec,
                 dir.path(),
@@ -1090,7 +1109,11 @@ mod original_seed_artifact {
             )
             .err()
             .ok_or("nested owner allocation exceeded its aggregate budget")?;
-            assert!(error.to_string().contains("native history decode entry bound"));
+            assert!(
+                error
+                    .to_string()
+                    .contains("native history decode entry bound")
+            );
         }
         Ok(())
     }
@@ -1172,7 +1195,7 @@ mod checked_cold_fixture {
         })
     }
 
-    fn fixture_config(source: &KernelRunSpec) -> ResidentConfig {
+    pub(super) fn fixture_config(source: &KernelRunSpec) -> ResidentConfig {
         ResidentConfig {
             schema: "crypto.v3.resident.v1".into(),
             name: source.name.clone(),
@@ -1216,18 +1239,22 @@ mod checked_cold_fixture {
         directory: &Path,
         cold: &Path,
         receipt: &mut ColdReplicaReceipt,
+        omitted: &[String],
     ) -> Fallible<()> {
         for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
             let path = entry.path();
             if entry.file_type()?.is_dir() {
-                copy_tree(original, &path, cold, receipt)?;
+                copy_tree(original, &path, cold, receipt, omitted)?;
             } else {
                 assert!(
                     entry.file_type()?.is_file(),
                     "fixture has no symlink sources"
                 );
                 let relative = path.strip_prefix(original)?;
+                if omitted.iter().any(|value| Path::new(value) == relative) {
+                    continue;
+                }
                 let target = cold.join("kernel").join(relative);
                 std::fs::create_dir_all(target.parent().ok_or("replica parent")?)?;
                 let copied_bytes = std::fs::copy(&path, &target)?;
@@ -1282,6 +1309,15 @@ mod checked_cold_fixture {
     #[test]
     fn checked_cold_native_recorder_restores_absent_origin_and_refuses_missing_originals_and_budgets()
     -> Fallible<()> {
+        verify_checked_cold_native_recorder(false)
+    }
+
+    #[test]
+    fn checked_cold_native_recorder_restores_packed_owners_and_token_basis() -> Fallible<()> {
+        verify_checked_cold_native_recorder(true)
+    }
+
+    fn verify_checked_cold_native_recorder(packed: bool) -> Fallible<()> {
         let dir = tempfile::tempdir()?;
         let origin = dir.path().join("origin");
         std::fs::create_dir_all(&origin)?;
@@ -1317,6 +1353,7 @@ mod checked_cold_fixture {
         holdout_bytes.push(b'\n');
         std::fs::write(&config.holdout_ledger, holdout_bytes)?;
         let spec = config.spec();
+        assert!(PreparedResident::read_original(&config, &Default::default()).is_err());
         let mut original_seed = seed()?;
         let seed_file =
             original_seed.publish_artifact(&spec, &origin, "owners", artifact_limits())?;
@@ -1332,6 +1369,28 @@ mod checked_cold_fixture {
         genesis.publish(&config.genesis_path, 1 << 20)?;
         ResidentOrigin::create(genesis.clone(), seed_file.clone(), aux_file.clone())?
             .publish(&config.origin_path, 1 << 20)?;
+        if !packed {
+            let restored = PreparedResident::read_original(&config, &Default::default())?;
+            assert_eq!(restored.genesis(), &genesis);
+            drop(restored);
+            // A diagnostic never treats a missing original as permission for fresh genesis.
+            for missing in [
+                config.genesis_path.clone(),
+                config.origin_path.clone(),
+                config.checkpoint_root.join(&aux_file.path),
+                config.checkpoint_root.join(&seed_file.path),
+            ] {
+                let held = missing.with_extension("fixture-held");
+                std::fs::rename(&missing, &held)?;
+                let refused = PreparedResident::read_original(&config, &Default::default());
+                std::fs::rename(&held, &missing)?;
+                assert!(refused.is_err(), "missing {}", missing.display());
+            }
+            let stopped = crypto_store::checkpoint::CheckpointReadControl::new(|| {
+                Err(std::io::Error::other("fixture read-only bootstrap stop"))
+            });
+            assert!(PreparedResident::read_original(&config, &stopped).is_err());
+        }
         let writer = open_ledger_writer(&config.ledger_path, genesis.run_key())?;
         let ledger = LedgerReader::open(&config.ledger_path, &LedgerPolicy::default())?;
         let mut kernel = prepared.create_fresh_kernel(&ledger)?;
@@ -1398,6 +1457,7 @@ mod checked_cold_fixture {
             live: owner,
         };
         let checkpoint_seq;
+        let basis_file;
         {
             let mut session =
                 DecisionSession::new(&mut kernel, Ts(SYNTH_START), config.policy().inputs)?;
@@ -1416,7 +1476,26 @@ mod checked_cold_fixture {
             let at = Ts(SYNTH_START + 2 * MINUTE + Dur::SECOND.0);
             core.apply_input_observed(rest_bar(Symbol::BTC, 1, at)?, &mut sink, &mut session)?;
             assert_eq!(session.pending_count(), 2);
-            session.record_store_checkpoint(&mut core, &sink, &origin, "state", at, limits)?;
+            basis_file = session
+                .capture_store_checkpoint(&core, &sink, at, limits)?
+                .write_file(&origin, "state", limits.artifact)?;
+            let basis = crypto_store::checkpoint::CheckpointBasis::prepare(
+                &origin,
+                &basis_file,
+                limits.artifact,
+                2 << 20,
+            )?;
+            session.record_store_checkpoint(
+                &mut core,
+                &sink,
+                &origin,
+                "state",
+                at,
+                crypto_runtime::live::recorder::checkpoint::RecorderCheckpointPublication {
+                    limits,
+                    basis: Some(&basis),
+                },
+            )?;
             checkpoint_seq = ledger.verify()?.last_seq;
             for symbol in CORE_SYMBOLS.into_iter().skip(1) {
                 core.apply_input_observed(
@@ -1587,7 +1666,21 @@ mod checked_cold_fixture {
             }],
             files: vec![],
         };
-        copy_tree(&origin, &origin, &cold, &mut receipt)?;
+        let mut omitted = Vec::new();
+        if packed {
+            for file in [&aux_file, &basis_file] {
+                crypto_store::checkpoint::pack_checkpoint(
+                    &origin,
+                    file,
+                    &seed_file,
+                    limits.artifact,
+                    limits.artifact.max_file_bytes,
+                    2 << 20,
+                )?;
+                omitted.push(file.path.clone());
+            }
+        }
+        copy_tree(&origin, &origin, &cold, &mut receipt, &omitted)?;
         let checked = checked(&cold, &origin, &receipt, &config, &zone, &preflight)?;
         assert!(origin.starts_with(dir.path().canonicalize()?));
         std::fs::rename(&origin, dir.path().join("retained-original"))?;
@@ -1650,8 +1743,17 @@ mod checked_cold_fixture {
             &config.genesis_path,
             &config.origin_path,
             &config.checkpoint_root.join(seed_file.path),
-            &config.checkpoint_root.join(aux_file.path),
+            &config.checkpoint_root.join(if packed {
+                crypto_store::checkpoint::packed_checkpoint_path(&aux_file)
+            } else {
+                aux_file.path
+            }),
             &config.checkpoint_root.join(checkpoint_file.path),
+            &config.checkpoint_root.join(if packed {
+                crypto_store::checkpoint::packed_checkpoint_path(&basis_file)
+            } else {
+                basis_file.path
+            }),
         ] {
             let physical = checked.read_file(path)?;
             let retained = dir.path().join("temporarily-retained-file");
@@ -1673,7 +1775,9 @@ mod checked_cold_fixture {
                 .ok_or("caller budget unexpectedly allowed original owners")?
                 .to_string();
             // Native auxiliary owner bounds clamp each frame/scalar before aggregate budgets.
-            let expected_fence = if name == "entry-limit.toml" {
+            let expected_fence = if packed && name == "text-limit.toml" {
+                "basis path bytes"
+            } else if name == "entry-limit.toml" {
                 "frame rows"
             } else {
                 "scalar bytes"

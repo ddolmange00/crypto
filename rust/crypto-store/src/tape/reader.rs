@@ -21,6 +21,7 @@ use super::error::TapeError;
 use super::record::{StoredTapeRecord, TAPE_SCHEMA, decode_batch};
 use super::sealed::{HourSeal, SealedCursor, SealedTapeLimits};
 use super::segment::{SegmentId, list_segments};
+use crate::checkpoint::{CheckpointReadControl, ControlledReader};
 use crate::lake::staged_rows::EndOfStreamProbe;
 
 /// How a segment ended (module docs).
@@ -42,7 +43,7 @@ pub struct SegmentSummary {
     pub end: SegmentEnd,
 }
 
-type SegmentInput = EndOfStreamProbe<BufReader<File>>;
+type SegmentInput = EndOfStreamProbe<ControlledReader<BufReader<File>>>;
 
 /// Batch-at-a-time reader of one segment.
 struct SegmentCursor {
@@ -51,6 +52,7 @@ struct SegmentCursor {
     complete_bytes: u64,
     end: Option<SegmentEnd>,
     sealed: Option<SealedCursor>,
+    control: CheckpointReadControl,
 }
 
 impl SegmentCursor {
@@ -58,7 +60,9 @@ impl SegmentCursor {
         path: &Path,
         certificate: Option<&HourSeal>,
         limits: Option<&SealedTapeLimits>,
+        control: &CheckpointReadControl,
     ) -> Result<SegmentCursor, TapeError> {
+        control.check().map_err(TapeError::io(path))?;
         if let Some(certificate) = certificate {
             let limits =
                 limits.ok_or_else(|| TapeError::Policy("sealed reader has no bounds".into()))?;
@@ -67,12 +71,22 @@ impl SegmentCursor {
                 reader: None,
                 complete_bytes: 0,
                 end: None,
-                sealed: Some(SealedCursor::open(path, certificate, limits)?),
+                sealed: Some(SealedCursor::open_controlled(
+                    path,
+                    certificate,
+                    limits,
+                    control,
+                )?),
+                control: control.clone(),
             });
         }
         let file = File::open(path).map_err(TapeError::io(path))?;
-        let input = EndOfStreamProbe::new(BufReader::new(file));
-        match StreamReader::try_new(input, None) {
+        let input =
+            EndOfStreamProbe::new(ControlledReader::new(BufReader::new(file), control.clone()));
+        let decoded = StreamReader::try_new(input, None);
+        // A caller stop is not a torn IPC schema and cannot authorize a shorter reopened Tape.
+        control.check().map_err(TapeError::io(path))?;
+        match decoded {
             Ok(mut reader) => {
                 if reader.schema().fields() != TAPE_SCHEMA.fields() {
                     return Err(TapeError::corrupt(
@@ -87,6 +101,7 @@ impl SegmentCursor {
                     complete_bytes,
                     end: None,
                     sealed: None,
+                    control: control.clone(),
                 })
             }
             // A crash right after the segment was created: no complete schema message.
@@ -98,11 +113,13 @@ impl SegmentCursor {
                     detail: error.to_string(),
                 }),
                 sealed: None,
+                control: control.clone(),
             }),
         }
     }
 
     fn read_next(&mut self) -> Result<Option<Vec<StoredTapeRecord>>, TapeError> {
+        self.control.check().map_err(TapeError::io(&self.path))?;
         if let Some(sealed) = self.sealed.as_mut() {
             let batch = sealed.read_next()?;
             if batch.is_none() {
@@ -113,7 +130,9 @@ impl SegmentCursor {
         let Some(reader) = self.reader.as_mut() else {
             return Ok(None);
         };
-        match reader.next() {
+        let decoded = reader.next();
+        self.control.check().map_err(TapeError::io(&self.path))?;
+        match decoded {
             None => {
                 let input = reader.get_mut();
                 let consumed = input.bytes_read();
@@ -156,9 +175,16 @@ pub struct TapeReader {
     certificates: BTreeMap<PathBuf, HourSeal>,
     limits: Option<SealedTapeLimits>,
     last_complete_hour: Option<SegmentId>,
+    control: CheckpointReadControl,
 }
 
 impl TapeReader {
+    /// Bind a caller-owned probe to this read-only view, never to the future live writer.
+    /// A refusal is sticky so Arrow's torn-tail recovery cannot swallow an IO interruption.
+    pub fn with_read_control(mut self, control: &CheckpointReadControl) -> Self {
+        self.control = control.latch_refusal();
+        self
+    }
     /// A Tape with every segment present: its first record is tape_seq 1.
     pub fn open(root: &Path) -> Result<TapeReader, TapeError> {
         TapeReader::open_after(root, 0)
@@ -183,6 +209,7 @@ impl TapeReader {
             certificates: BTreeMap::new(),
             limits: None,
             last_complete_hour: None,
+            control: Default::default(),
         }
     }
 
@@ -249,6 +276,7 @@ impl TapeReader {
             certificates,
             limits: Some(limits.clone()),
             last_complete_hour,
+            control: Default::default(),
         }
     }
 
@@ -320,12 +348,18 @@ impl TapeReader {
         let scan =
             self.scan_observed_segments(Some(prefix), observe, |summary, before, after| {
                 if !self.certificates.contains_key(&summary.path)
-                    && summary.end == SegmentEnd::Terminated
+                    && matches!(
+                        summary.end,
+                        SegmentEnd::Terminated | SegmentEnd::Unterminated
+                    )
                     && let Some((first_seq, last_seq)) = summary.seqs
                 {
                     let (sha256, bytes) =
-                        crate::retention::durable::compute_file_sha256(&summary.path)
-                            .map_err(|e| TapeError::corrupt(&summary.path, e.to_string()))?;
+                        crate::retention::durable::compute_file_sha256_controlled(
+                            &summary.path,
+                            &self.control,
+                        )
+                        .map_err(|e| TapeError::corrupt(&summary.path, e.to_string()))?;
                     proofs.push(super::writer::closed_sources::ClosedSourceProof {
                         id: summary.id,
                         bytes,
@@ -333,6 +367,7 @@ impl TapeReader {
                         first_seq,
                         last_seq,
                         rows: summary.records,
+                        terminated: summary.end == SegmentEnd::Terminated,
                         prefix_before: before.ok_or_else(|| {
                             TapeError::Policy("closed source prefix missing".into())
                         })?,
@@ -358,10 +393,17 @@ impl TapeReader {
     ) -> Result<Vec<SegmentSummary>, TapeError> {
         let mut out = Vec::new();
         let mut last_seq = self.sealed_through;
+        self.control
+            .check()
+            .map_err(|e| TapeError::Policy(e.to_string()))?;
         for (id, path) in &self.segments {
             let before = prefix.as_deref().copied();
-            let mut cursor =
-                SegmentCursor::open(path, self.certificates.get(path), self.limits.as_ref())?;
+            let mut cursor = SegmentCursor::open(
+                path,
+                self.certificates.get(path),
+                self.limits.as_ref(),
+                &self.control,
+            )?;
             let mut summary = SegmentSummary {
                 id: *id,
                 path: path.clone(),
@@ -371,6 +413,7 @@ impl TapeReader {
             };
             while let Some(batch) = cursor.read_next()? {
                 for record in batch {
+                    self.control.check().map_err(TapeError::io(path))?;
                     validate_continuity(path, last_seq, record.tape_seq)?;
                     observe(&record)?;
                     if let Some(prefix) = prefix.as_deref_mut() {
@@ -391,6 +434,9 @@ impl TapeReader {
             segment(&summary, before, prefix.as_deref().copied())?;
             out.push(summary);
         }
+        self.control
+            .check()
+            .map_err(|e| TapeError::Policy(e.to_string()))?;
         Ok(out)
     }
 }
@@ -427,6 +473,7 @@ impl TapeRecords<'_> {
                     path,
                     self.tape.certificates.get(path),
                     self.tape.limits.as_ref(),
+                    &self.tape.control,
                 )?);
             }
             if let Some(cursor) = self.cursor.as_mut() {
@@ -448,6 +495,10 @@ impl Iterator for TapeRecords<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         if self.done {
             return None;
+        }
+        if let Err(error) = self.tape.control.check() {
+            self.done = true;
+            return Some(Err(TapeError::Policy(error.to_string())));
         }
         loop {
             if let Some(record) = self.pending.next() {

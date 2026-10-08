@@ -11,6 +11,11 @@ pub(in crate::live::recorder) struct TapeSealDispatch {
 }
 
 pub(in crate::live::recorder) trait RecorderLoopDriver {
+    /// Observe the operator's existing stop file at synchronous work boundaries too.
+    /// This cannot grant any authority or interrupt an atomic native cut.
+    fn read_stop_requested(&self) -> Result<bool, LiveError> {
+        Ok(false)
+    }
     fn read_tape_seal_watermark(&self) -> Option<watch::Receiver<Watermark>> {
         None
     }

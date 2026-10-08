@@ -31,7 +31,9 @@ def generate_schemas() -> None:
             "additionalProperties": False,
             "properties": properties,
         }
-        (destination / f"{axis}.v1.json").write_text(json.dumps(schema, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        (destination / f"{axis}.v1.json").write_text(
+            json.dumps(schema, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
 
 
 if __name__ == "__main__":

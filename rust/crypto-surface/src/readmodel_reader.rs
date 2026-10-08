@@ -264,7 +264,15 @@ fn read_snapshot(
     }
     let definition =
         columns(axis).ok_or_else(|| SurfaceError::new("AXIS_UNSUPPORTED", "axis unregistered"))?;
-    if schema.fields().len() != definition.len() {
+    // Original map.v1 and whynot.v1 files have these exact prefixes. Attributes
+    // that were not projected then remain null, never synthetic candidate evidence.
+    // No other truncated, reordered or partially upgraded schema is accepted.
+    let legacy_prefix = match (axis, schema.fields().len()) {
+        ("map", 8) => Some(8),
+        ("whynot", 22) => Some(22),
+        _ => None,
+    };
+    if schema.fields().len() != definition.len() && legacy_prefix.is_none() {
         return Err(SurfaceError::new(
             "SCHEMA_UNSUPPORTED",
             "projection columns differ from domain schema",
@@ -321,6 +329,20 @@ fn read_snapshot(
                     ));
                 }
                 record.insert(field.name().clone(), value);
+            }
+            if let Some(prefix) = legacy_prefix {
+                for column in &definition[prefix..] {
+                    text_bytes = text_bytes
+                        .checked_add(column.name.len())
+                        .ok_or_else(|| SurfaceError::new("DECODE_BUDGET", "row text overflow"))?;
+                    if text_bytes > limits.max_text_bytes {
+                        return Err(SurfaceError::new(
+                            "DECODE_BUDGET",
+                            "rows exceed text budget",
+                        ));
+                    }
+                    record.insert(column.name.to_string(), Value::Null);
+                }
             }
             let row_key = record
                 .get("key")

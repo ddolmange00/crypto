@@ -1,5 +1,21 @@
 //! Explicit resident assembly. Source authentication precedes writer attachment or public IO.
+mod bootstrap;
+mod checkpoint_cancellation;
+mod checkpoint_retention;
+mod checkpoint_retirement;
+mod packing;
 mod preparation;
+use bootstrap::BootstrapProgress;
+pub use checkpoint_cancellation::{
+    CheckpointCancelCommand, execute_checkpoint_retirement_cancellation,
+};
+pub use checkpoint_retention::{
+    CheckpointMaintenanceItem, CheckpointMaintenancePlan, build_checkpoint_maintenance_plan,
+};
+pub use checkpoint_retirement::{CheckpointRetireCommand, execute_approved_checkpoint_retirement};
+pub use packing::{
+    CheckpointPackCommand, PackedCheckpointPublication, publish_checkpoint_packed_copy,
+};
 use preparation::{checkpoint_limits, prepare, publish_original_inputs, read_pinned};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,6 +111,7 @@ pub struct ResidentRunReport {
     pub economics: crate::kernel::economics::EconomicReport,
     pub tape_maintenance: serde_json::Value,
     pub ledger_maintenance: serde_json::Value,
+    pub checkpoint_observation: serde_json::Value,
 }
 
 /// Read-only authenticated plan. No lock, file publication, control command or transport.
@@ -107,7 +124,7 @@ pub fn build_resident_plan(
     let storage = load_storage_policy(&config.storage_policy).map_err(fail)?;
     validate_storage_paths(&config, &storage, &repo_root)?;
     let pinned = read_pinned(&config)?;
-    let prepared = prepare(&config, pinned.as_ref())?;
+    let prepared = prepare(&config, pinned.as_ref(), &Default::default())?;
     let observed = SystemWallClock.read_now();
     let seed_readiness = prepared.read_seed_readiness().map_err(fail)?;
     let sample = read_watermark_sample(
@@ -185,6 +202,8 @@ pub async fn execute_resident_run(
             "resident duration invalid or stop file already exists",
         ));
     }
+    let mut progress = BootstrapProgress::new(&command.stop_file);
+    let read_control = progress.read_control();
     let config = ResidentConfig::read(&command.config_path, &command.repo_root).map_err(fail)?;
     let repo_root = command.repo_root.canonicalize().map_err(fail)?;
     let storage = load_storage_policy(&config.storage_policy).map_err(fail)?;
@@ -207,10 +226,12 @@ pub async fn execute_resident_run(
     if first.watermark.is_ledger_p0_p1_only() {
         return Err(fail("resident start refused by storage watermark"));
     }
+    progress.enter("original-input-authentication")?;
     let mut prepared = match &pinned {
-        Some(original) => prepare(&config, Some(original))?,
+        Some(original) => prepare(&config, Some(original), &read_control)?,
         None => publish_original_inputs(&config, &storage, &repo_root, &SystemFreeSpaceProbe)?,
     };
+    progress.enter("ledger-and-store-attachment")?;
     let genesis = prepared.genesis().clone();
     let policy = prepared.policy().clone();
     let capture_id = format!("resident-{}", genesis.run_key().0.to_hex());
@@ -232,11 +253,12 @@ pub async fn execute_resident_run(
         return Err(fail("resident source and recorder lake roots differ"));
     }
     let archive_owner = build_resident_archive_tape_owner(&storage, &repo_root, &sink_config)?;
-    let sink = StoreRollupSink::open_with_archive(
+    let sink = StoreRollupSink::open_with_archive_controlled(
         sink_config,
         &policy.recorder,
         Box::new(SystemFreeSpaceProbe),
         archive_owner,
+        &read_control,
     )?;
     let publisher = ProjectionPublisher::new(
         ReadModelWriter::open(
@@ -288,12 +310,14 @@ pub async fn execute_resident_run(
         ),
     );
     services.observe_storage(storage_observation_rx);
+    services.bind_stop_file(command.stop_file.clone());
     let initial_watermark = first.watermark;
     let mut latest_watermark = first;
     if tail.last_seq == 0 {
+        progress.enter("fresh-kernel")?;
         if sink
             .tape_writer()
-            .with_locked_reader(|tape| tape.records().next().transpose())
+            .with_locked_reader_controlled(&read_control, |tape| tape.records().next().transpose())
             .map_err(fail)?
             .map_err(fail)?
             .is_some()
@@ -303,6 +327,7 @@ pub async fn execute_resident_run(
             ));
         }
         let mut kernel = prepared.create_fresh_kernel(&reader).map_err(fail)?;
+        progress.enter("initial-checkpoint")?;
         kernel.replace_sink(Some(Box::new(writer)));
         let mut sink = sink;
         let mut core = RecorderCore::new(policy.live.clone(), policy.recorder.clone(), started);
@@ -310,16 +335,26 @@ pub async fn execute_resident_run(
         session.arm_closed_minute_catchup(&mut core, started)?;
         services.refresh_fresh_report(&core, &session)?;
         // Genuine zero-cut state is durable before any market/control intake or transport.
-        services.validate_checkpoint_publication()?;
-        session.record_store_checkpoint(
+        let publication_limits = services.checkpoint_publication_limits()?;
+        let checkpoint = session.record_store_checkpoint(
             &mut core,
             &sink,
             &config.checkpoint_root,
             &config.checkpoint_directory,
             started,
-            limits,
+            publication_limits,
         )?;
-        services.acknowledge_checkpoint(started)?;
+        services.acknowledge_checkpoint(started, checkpoint)?;
+        let initial_file = reader
+            .checkpoints()
+            .map_err(fail)?
+            .into_iter()
+            .rev()
+            .find_map(|(_, checkpoint)| checkpoint.state)
+            .ok_or_else(|| fail("initial checkpoint pointer missing after publication"))?;
+        progress.enter("checkpoint-basis-index")?;
+        services.bind_checkpoint_basis(&initial_file, &read_control)?;
+        progress.enter("public-market-loop")?;
         let (result, reason) = {
             let mut driver = ResidentFresh {
                 core: &mut core,
@@ -353,21 +388,22 @@ pub async fn execute_resident_run(
                 error = Some(fail(
                     "resident stopped without a fully confirmed checkpointable cut",
                 ));
-            } else if let Err(failure) = services.validate_checkpoint_publication() {
-                error = Some(failure);
-            } else if let Err(failure) = session.record_store_checkpoint(
-                &mut core,
-                &sink,
-                &config.checkpoint_root,
-                &config.checkpoint_directory,
-                clock.read_now(),
-                limits,
-            ) {
-                error = Some(failure);
-            } else if let Err(failure) = services.acknowledge_checkpoint(clock.read_now()) {
-                error = Some(failure);
-            } else if let Err(failure) = sink.close(clock.read_now()) {
-                error = Some(failure);
+            } else {
+                error = (|| -> Result<(), LiveError> {
+                    let publication_limits = services.checkpoint_publication_limits()?;
+                    let checkpoint = session.record_store_checkpoint(
+                        &mut core,
+                        &sink,
+                        &config.checkpoint_root,
+                        &config.checkpoint_directory,
+                        clock.read_now(),
+                        publication_limits,
+                    )?;
+                    services.acknowledge_checkpoint(clock.read_now(), checkpoint)?;
+                    sink.close(clock.read_now())?;
+                    Ok(())
+                })()
+                .err();
             }
         }
         let view = services.read_fresh_report()?;
@@ -383,7 +419,8 @@ pub async fn execute_resident_run(
             error,
         ))
     } else {
-        let (seq, _) = reader
+        progress.enter("checkpoint-and-tape-authentication")?;
+        let (seq, checkpoint) = reader
             .checkpoints()
             .map_err(fail)?
             .into_iter()
@@ -392,14 +429,16 @@ pub async fn execute_resident_run(
             .ok_or_else(|| fail("nonempty resident ledger has no full state checkpoint"))?;
         let mut recovery = sink
             .tape_writer()
-            .with_locked_reader(|tape| {
-                let end = tape
-                    .records()
-                    .try_fold(0, |_, row| row.map(|r| r.tape_seq))
-                    .map_err(fail)?;
+            .with_locked_reader_controlled(&read_control, |tape| {
+                let end = tape.records().try_fold(0, |_, row| {
+                    read_control.check().map_err(fail)?;
+                    row.map(|r| r.tape_seq).map_err(fail)
+                })?;
+                progress.enter("recorder-recovery")?;
                 prepared
                     .recover_recorder_guarded_observed(
                         &CheckpointRecovery {
+                            read_control: read_control.clone(),
                             ledger: &reader,
                             checkpoint_root: &config.checkpoint_root,
                             checkpoint_seq: seq,
@@ -415,6 +454,15 @@ pub async fn execute_resident_run(
                     .map_err(fail)
             })
             .map_err(fail)??;
+        progress.enter("checkpoint-basis-index")?;
+        services.bind_checkpoint_basis(
+            checkpoint
+                .state
+                .as_ref()
+                .ok_or_else(|| fail("recovered checkpoint state pointer missing"))?,
+            &read_control,
+        )?;
+        progress.enter("write-ahead-recovery")?;
         let writer = if recovery.inputs().write_ahead_cuts() > 0 {
             recovery = recovery
                 .apply_write_ahead_guarded(
@@ -427,6 +475,7 @@ pub async fn execute_resident_run(
         } else {
             writer
         };
+        progress.enter("publication-history")?;
         let origin = recovery
             .required_publication_start()
             .unwrap_or(genesis.seed_at());
@@ -434,7 +483,7 @@ pub async fn execute_resident_run(
         // earlier genesis of the same deterministic run key or to another run.
         let lineage_started = sink
             .tape_writer()
-            .with_locked_reader(|tape| {
+            .with_locked_reader_controlled(&read_control, |tape| {
                 tape.records()
                     .next()
                     .transpose()
@@ -442,7 +491,7 @@ pub async fn execute_resident_run(
             })
             .map_err(fail)?
             .map_err(fail)?;
-        let history = PublicationHistory::load_for_capture(
+        let history = PublicationHistory::load_for_capture_controlled(
             &PublicationRequest {
                 lake_root: &config.lake_root,
                 window: StagingWindow {
@@ -460,12 +509,21 @@ pub async fn execute_resident_run(
             &HoldoutLedger::load(&config.holdout_ledger).map_err(fail)?,
             &capture_id,
             lineage_started.0,
+            &read_control,
         )
         .map_err(fail)?;
+        progress.enter("market-reconciliation")?;
         let market = recovery
-            .begin_market_reconciliation(sink, history, started, limits.live)
+            .begin_market_reconciliation_controlled(
+                sink,
+                history,
+                started,
+                limits.live,
+                &read_control,
+            )
             .map_err(fail)?;
         let mut recovery = RecoveryDecisionRun::new(market, writer).map_err(fail)?;
+        progress.enter("public-market-loop")?;
         let (result, reason) = {
             let mut driver = ResidentRecovery {
                 recovery: &mut recovery,
@@ -487,22 +545,23 @@ pub async fn execute_resident_run(
         };
         let mut error = result.err();
         if error.is_none() {
-            if let Err(failure) = services.validate_checkpoint_publication() {
-                error = Some(failure);
-            } else if let Err(failure) = recovery.record_store_checkpoint(
-                &config.checkpoint_root,
-                &config.checkpoint_directory,
-                clock.read_now(),
-                limits,
-            ) {
-                error = Some(failure);
-            } else {
-                if let Err(failure) = services.acknowledge_checkpoint(clock.read_now()) {
-                    error = Some(failure);
-                } else if let Err(failure) = recovery.close(clock.read_now()) {
-                    error = Some(failure);
+            error = (|| -> Result<(), LiveError> {
+                // A stop observed immediately after a completed checkpoint changes no native
+                // owner. Reuse that exact pointer; all owner mutations invalidate this latch.
+                if recovery.requires_close_checkpoint()? {
+                    let publication_limits = services.checkpoint_publication_limits()?;
+                    let checkpoint = recovery.record_store_checkpoint(
+                        &config.checkpoint_root,
+                        &config.checkpoint_directory,
+                        clock.read_now(),
+                        publication_limits,
+                    )?;
+                    services.acknowledge_checkpoint(clock.read_now(), checkpoint)?;
                 }
-            }
+                recovery.close(clock.read_now())?;
+                Ok(())
+            })()
+            .err();
         }
         let view = recovery.report();
         Ok(ResidentRunReport {
@@ -531,6 +590,7 @@ pub async fn execute_resident_run(
             economics: view.economics,
             tape_maintenance: services.read_tape_maintenance_report(),
             ledger_maintenance: services.read_ledger_maintenance_report(),
+            checkpoint_observation: services.read_checkpoint_report(),
         })
     }
 }
@@ -600,6 +660,7 @@ fn build_report(
         economics: view.economics.clone(),
         tape_maintenance: services.read_tape_maintenance_report(),
         ledger_maintenance: services.read_ledger_maintenance_report(),
+        checkpoint_observation: services.read_checkpoint_report(),
     }
 }
 
@@ -635,6 +696,48 @@ async fn drive<D: RecorderLoopDriver>(
         channels.observations,
     );
     tokio::pin!(supervisor);
-    tokio::select! {result=&mut run=>(result,StopReason::RecorderEnded),reason=&mut supervisor=>{
-    stop_tx.send_replace(true);(run.await,reason)}}
+    tokio::select! {
+        biased;
+        reason = &mut supervisor => {
+            stop_tx.send_replace(true);
+            (run.await, reason)
+        }
+        result = &mut run => match conditions.stop_file.try_exists() {
+            Ok(true) => (result, StopReason::StopFile),
+            Ok(false) => (result, StopReason::RecorderEnded),
+            Err(error) => (Err(fail(error)), StopReason::RecorderEnded),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_arriving_during_bootstrap_prevents_next_owner_or_public_intake()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::Builder::new()
+            .prefix("framework-startup-stop-")
+            .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pipeline/scratch"))?;
+        let stop_file = root.path().join("operator-stop");
+        let original = root.path().join("original-state");
+        std::fs::write(&original, b"original")?;
+        let mut progress = BootstrapProgress::new(&stop_file);
+        progress.enter("recorder-recovery")?;
+        std::fs::write(&stop_file, b"stop")?;
+        let error = progress.enter("public-market-loop").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("bootstrap stopped after recorder-recovery")
+        );
+        assert_eq!(progress.phase, "recorder-recovery");
+        assert_eq!(std::fs::read(&original)?, b"original");
+        assert!(
+            stop_file.exists(),
+            "the engine does not clear the operator stop request"
+        );
+        Ok(())
+    }
 }

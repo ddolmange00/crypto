@@ -107,6 +107,7 @@ pub enum EventPayload {
     Operator(OperatorCommand),
     InboxAvailability(InboxAvailability),
     PackageActivation(crypto_domain::strategy_activation::PackageActivation),
+    RetentionAudit(crypto_store::retention::RetentionAuditFact),
     Capability(CapabilityFact),
     Bar(Bar),
     Mark(MarkFact),
@@ -126,6 +127,7 @@ impl EventPayload {
             | EventPayload::InboxAvailability(_)
             | EventPayload::PackageActivation(_) => EventClass::AuthorityChanged,
             EventPayload::Capability(_) => EventClass::Capability,
+            EventPayload::RetentionAudit(_) => EventClass::ClockTick,
             EventPayload::Bar(_) => EventClass::Bar,
             EventPayload::Mark(_) => EventClass::Mark,
             EventPayload::Book(_) | EventPayload::Trade(_) => EventClass::Book,
@@ -142,6 +144,7 @@ impl EventPayload {
             EventPayload::Operator(_)
             | EventPayload::InboxAvailability(_)
             | EventPayload::PackageActivation(_)
+            | EventPayload::RetentionAudit(_)
             | EventPayload::Capability(_) => "R11",
             EventPayload::Bar(_) => "R1",
             EventPayload::Mark(_) => "R3",
@@ -252,6 +255,7 @@ pub struct StepInputs {
     /// Original Tape order across commands and health, including the observation instant.
     pub authority: Vec<(Ts, EventPayload)>,
     pub package_activations: Vec<crypto_domain::strategy_activation::PackageActivation>,
+    pub retention_audits: Vec<crypto_store::retention::RetentionAuditFact>,
     pub capabilities: Vec<(Option<Symbol>, CapabilityFact)>,
     /// Confirmed 1m bars per symbol (open-time order) with their event ids.
     pub bars: BTreeMap<Symbol, Vec<(EventId, Bar)>>,
@@ -326,6 +330,16 @@ fn validate_point_in_time(
             }
         }
         EventPayload::Capability(_) => Ok(()),
+        EventPayload::RetentionAudit(fact) => {
+            if envelope.symbol.is_some()
+                || envelope.source_event_time != Some(fact.source_time()?)
+                || envelope.received_at != envelope.available_at
+            {
+                Err("retention audit source/scope differs")
+            } else {
+                fact.next_cursor(envelope.available_at).map(|_| ())
+            }
+        }
         EventPayload::Funding(fact) => fact.validate(envelope, decision_at),
         EventPayload::Positioning(fact) => fact.validate(envelope, decision_at),
         EventPayload::Liquidation(fact) => fact.validate(envelope, decision_at),
@@ -443,6 +457,10 @@ pub fn sort_step_events(
             }
             (EventPayload::PackageActivation(_), Some(_)) => {
                 return Err(refuse("package activation is process scoped".to_string()));
+            }
+            (EventPayload::RetentionAudit(fact), None) => inputs.retention_audits.push(fact.clone()),
+            (EventPayload::RetentionAudit(_), Some(_)) => {
+                return Err(refuse("retention audit is process scoped".into()));
             }
             (EventPayload::Capability(fact), symbol) => inputs.capabilities.push((symbol, *fact)),
             (EventPayload::Bar(bar), Some(symbol)) => inputs

@@ -152,6 +152,28 @@ fn is_archive_location(location: &str, prefix: &str) -> bool {
         .all(|expected| rest.next() == Some(*expected))
 }
 
+/// Resolve the same archive-tier declaration as the storage census, without scanning disk.
+pub(crate) fn read_archive_root(
+    stores: &[StoreSpec],
+    repo_root: &Path,
+) -> Result<PathBuf, StorageCommandError> {
+    let mut prefixes = BTreeSet::new();
+    for location in stores.iter().flat_map(|store| store.path.split(LOCATION_SEPARATOR)) {
+        if let LocationPrefix::Relative(prefix) = compute_location_prefix(location)
+            && is_archive_location(location, &prefix)
+        {
+            prefixes.insert(prefix);
+        }
+    }
+    if prefixes.len() != 1 {
+        return Err(StorageCommandError::ArchiveRootNotDeclared { count: prefixes.len() });
+    }
+    let prefix = prefixes.into_iter().next().ok_or(
+        StorageCommandError::ArchiveRootNotDeclared { count: 0 }
+    )?;
+    Ok(build_prefix_path(repo_root, &prefix))
+}
+
 struct OwnedLocation {
     prefix: String,
     owner: usize,

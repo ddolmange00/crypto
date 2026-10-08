@@ -6,11 +6,11 @@ use crate::decision_tape::{
 };
 use crate::kernel::OwnedSymbolSource;
 use crate::kernel::snapshot::artifact::{
-    LoadedKernelCheckpoint, read_kernel_checkpoint_bounded,
-    read_kernel_checkpoint_with_companion_bounded,
+    LoadedKernelCheckpoint, read_kernel_checkpoint_bounded_controlled,
+    read_kernel_checkpoint_with_companion_bounded_controlled,
 };
 use crate::kernel::snapshot::{CapturedKernelState, KernelSnapshotLimits};
-use crypto_store::checkpoint::CheckpointLimits;
+use crypto_store::checkpoint::{CheckpointLimits, CheckpointReadControl};
 use crypto_store::tape::{TapePrefix, TapeReader};
 use serde::de::DeserializeOwned;
 
@@ -24,6 +24,8 @@ pub struct CheckpointRecovery<'a> {
     pub tape_range: Option<(u64, u64)>,
     pub artifact_limits: CheckpointLimits,
     pub kernel_limits: KernelSnapshotLimits,
+    /// Shared caller-owned stop probe; errors discard this recovery candidate.
+    pub read_control: CheckpointReadControl,
 }
 
 pub struct FullRecovered<'a> {
@@ -34,6 +36,7 @@ pub struct FullRecovered<'a> {
     pub(crate) ledger_tail: LedgerTail,
     pub(crate) tape_prefix: TapePrefix,
     pub(crate) tape_range: Option<(u64, u64)>,
+    pub(crate) read_control: CheckpointReadControl,
 }
 
 impl FullRecovered<'_> {
@@ -58,13 +61,14 @@ pub fn recover_owned_kernel_from_checkpoint<'a>(
     input: &CheckpointRecovery<'_>,
 ) -> Result<FullRecovered<'a>, RecoveryError> {
     restore_with(config, input, |captured| {
-        Kernel::restore_captured_owned_state(
+        Kernel::restore_captured_owned_state_controlled(
             config,
             sources,
             captured,
             input.ledger,
             input.checkpoint_seq,
             input.kernel_limits,
+            &input.read_control,
         )
     })
 }
@@ -185,27 +189,37 @@ pub(crate) fn recover_owned_kernel_from_checkpoint_items_native_observed<
     observe_native: impl FnMut(&mut O, &PositionedTapeStep, &[DurableTransition], &Kernel<'a>),
 ) -> Result<(FullRecovered<'a>, O), RecoveryError> {
     validate_tape_start(input)?;
-    let loaded = read_kernel_checkpoint_with_companion_bounded::<C>(
+    let decode_started = std::time::Instant::now();
+    let loaded = read_kernel_checkpoint_with_companion_bounded_controlled::<C>(
         input.checkpoint_root,
         input.ledger,
         input.checkpoint_seq,
         config.run_key,
         input.artifact_limits,
         input.kernel_limits.owner,
+        &input.read_control,
     )?;
+    eprintln!(
+        "native recovery checkpoint={} phase=artifact-authentication-and-decode elapsed_ms={}",
+        input.checkpoint_seq,
+        decode_started.elapsed().as_millis()
+    );
     let (kernel, companion) = loaded.into_parts();
+    check_read_control(input)?;
     let owner = prepare(&kernel, companion)?;
+    check_read_control(input)?;
     restore_loaded_observed(
         input,
         kernel,
         |captured| {
-            Kernel::restore_captured_owned_state(
+            Kernel::restore_captured_owned_state_controlled(
                 config,
                 sources,
                 captured,
                 input.ledger,
                 input.checkpoint_seq,
                 input.kernel_limits,
+                &input.read_control,
             )
         },
         owner,
@@ -216,6 +230,7 @@ pub(crate) fn recover_owned_kernel_from_checkpoint_items_native_observed<
 }
 
 fn validate_tape_start(input: &CheckpointRecovery<'_>) -> Result<(), RecoveryError> {
+    check_read_control(input)?;
     if input.tape_range.is_some_and(|(first, _)| first != 1) {
         return Err(RecoveryError::Lineage(
             "original Tape prefix proof is required".into(),
@@ -224,19 +239,27 @@ fn validate_tape_start(input: &CheckpointRecovery<'_>) -> Result<(), RecoveryErr
     Ok(())
 }
 
+fn check_read_control(input: &CheckpointRecovery<'_>) -> Result<(), RecoveryError> {
+    input
+        .read_control
+        .check()
+        .map_err(|error| RecoveryError::Lineage(error.to_string()))
+}
+
 fn restore_with<'a>(
     config: &'a KernelConfig,
     input: &CheckpointRecovery<'_>,
     create: impl FnOnce(CapturedKernelState) -> Result<Kernel<'a>, crate::kernel::KernelError>,
 ) -> Result<FullRecovered<'a>, RecoveryError> {
     validate_tape_start(input)?;
-    let loaded = read_kernel_checkpoint_bounded(
+    let loaded = read_kernel_checkpoint_bounded_controlled(
         input.checkpoint_root,
         input.ledger,
         input.checkpoint_seq,
         config.run_key,
         input.artifact_limits,
         input.kernel_limits.owner,
+        &input.read_control,
     )?;
     restore_loaded(input, loaded, create)
 }
@@ -292,6 +315,7 @@ fn restore_loaded_observed<'a, O>(
     let mut heads = Vec::new();
     let mut last_row_at = None;
     for row in input.ledger.rows_after(input.checkpoint_seq) {
+        check_read_control(input)?;
         let row = row?;
         if row.is_chained() {
             heads.push(row.chain_head);
@@ -301,7 +325,15 @@ fn restore_loaded_observed<'a, O>(
     }
     let total = heads.len();
     let matched = Rc::new(Cell::new(0));
+    let restore_started = std::time::Instant::now();
+    check_read_control(input)?;
     let mut kernel = create(loaded.into_captured())?;
+    check_read_control(input)?;
+    eprintln!(
+        "native recovery checkpoint={} phase=owner-restoration elapsed_ms={}",
+        input.checkpoint_seq,
+        restore_started.elapsed().as_millis()
+    );
     let base = kernel.chain().count();
     let sink = LedgerReplaySink::resume(*kernel.chain(), heads, matched.clone());
     kernel.replace_sink(Some(Box::new(sink)));
@@ -312,9 +344,11 @@ fn restore_loaded_observed<'a, O>(
     let mut last_cut = saved_cut.clone();
     let mut anchored = saved_steps == 0 && saved_cut.is_none();
     let mut previous_physical_cut = None;
+    let tape_started = std::time::Instant::now();
     // Drain the stream even after all durable effects matched: EOF verifies the caller's
     // exact physical range. Later write-ahead cuts are validated but are not applied here.
     while let Some(item) = cuts.next_item() {
+        check_read_control(input)?;
         let item = item.map_err(|e| RecoveryError::Lineage(e.to_string()))?;
         let next_step = observed
             .checked_add(1)
@@ -372,6 +406,7 @@ fn restore_loaded_observed<'a, O>(
     let tape_prefix = cuts
         .verified_prefix()
         .ok_or_else(|| RecoveryError::Lineage("Tape EOF was not authenticated".into()))?;
+    check_read_control(input)?;
     if !anchored
         || matched.get() != total
         || kernel.chain().count() != tail.chain.last_seq
@@ -387,6 +422,13 @@ fn restore_loaded_observed<'a, O>(
         ));
     }
     kernel.replace_sink(None);
+    eprintln!(
+        "native recovery checkpoint={} phase=tape-and-durable-suffix elapsed_ms={} observed_cuts={} applied_suffix_rows={}",
+        input.checkpoint_seq,
+        tape_started.elapsed().as_millis(),
+        observed,
+        matched.get()
+    );
     Ok((
         FullRecovered {
             kernel,
@@ -396,6 +438,7 @@ fn restore_loaded_observed<'a, O>(
             ledger_tail: tail,
             tape_prefix,
             tape_range: input.tape_range,
+            read_control: input.read_control.clone(),
         },
         owner,
     ))

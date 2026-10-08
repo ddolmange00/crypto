@@ -40,6 +40,7 @@ use crate::replay::lines::{ErrorLine, FunnelLine, RevisionLine, view_ref};
 /// Collects the driver's lines of one stage.
 #[derive(Debug, Default)]
 pub struct LineSink {
+    pub scenario_evaluations: Vec<super::scenario_observation::ScenarioEvaluation>,
     pub package_decisions: Vec<crypto_scenario::book::PackageDecisionRecord>,
     pub package_reviews: Vec<crypto_scenario::book::PackageReviewRecord>,
     pub revisions: Vec<RevisionLine>,
@@ -48,6 +49,32 @@ pub struct LineSink {
 }
 
 impl ReplaySink for LineSink {
+    fn observe_scenario_unavailable(
+        &mut self,
+        at: Ts,
+        symbol: Symbol,
+        late: bool,
+        input: &crate::replay::driver::UnavailableScenarioInput,
+    ) {
+        super::scenario_observation::record_latest(
+            &mut self.scenario_evaluations,
+            super::scenario_observation::ScenarioEvaluation::unavailable(at, symbol, late, input),
+        );
+    }
+    fn observe_scenario_creation(
+        &mut self,
+        at: Ts,
+        symbol: Symbol,
+        stfs: &[crypto_scenario::book::StfStep<'_>],
+        out: &StepOutput,
+    ) {
+        for step in stfs {
+            super::scenario_observation::record_latest(
+                &mut self.scenario_evaluations,
+                super::scenario_observation::ScenarioEvaluation::capture(at, symbol, step, out),
+            );
+        }
+    }
     fn write_package_decision(
         &mut self,
         line: &crypto_scenario::book::PackageDecisionRecord,
@@ -83,6 +110,7 @@ impl ReplaySink for LineSink {
 /// What a symbol's ④ ⑤ ⑦ produced in one step.
 #[derive(Debug, Default)]
 pub struct SymbolStepOut {
+    pub scenario_evaluations: Vec<super::scenario_observation::ScenarioEvaluation>,
     pub symbol: Option<Symbol>,
     pub frozen: bool,
     pub transitions: Vec<DurableTransition>,
@@ -177,6 +205,22 @@ impl<'a> SymbolLane<'a> {
             settings,
             source.last_close,
             &[],
+            source.limits,
+        )?;
+        Self::create_with_driver(config, source.symbol, driver)
+    }
+
+    /// Available only to the kernel's checked full-state restore. No original producer replay.
+    pub(super) fn create_owned_restore_base(
+        config: &'a KernelConfig,
+        source: OwnedSymbolSource<'a>,
+    ) -> Result<Self, KernelError> {
+        let settings =
+            Self::build_settings(config, source.symbol, source.history_start, source.context);
+        let driver = ScenarioDriver::create_owned_restore_base(
+            source.book,
+            settings,
+            source.last_close,
             source.limits,
         )?;
         Self::create_with_driver(config, source.symbol, driver)
@@ -525,6 +569,8 @@ impl<'a> SymbolLane<'a> {
             )?);
         }
         out.revisions.extend(std::mem::take(&mut sink.revisions));
+        out.scenario_evaluations
+            .extend(std::mem::take(&mut sink.scenario_evaluations));
         out.funnel.extend(std::mem::take(&mut sink.funnel));
         let events = self.driver.take_fresh();
         for event in &events {
@@ -728,6 +774,7 @@ impl<'a> SymbolLane<'a> {
             )?);
         }
         out.revisions.extend(sink.revisions);
+        out.scenario_evaluations.extend(sink.scenario_evaluations);
         out.funnel.extend(sink.funnel);
         out.errors.extend(sink.errors);
         Ok(())

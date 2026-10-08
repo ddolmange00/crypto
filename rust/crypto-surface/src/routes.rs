@@ -172,8 +172,29 @@ async fn read_feed(State(state): State<SurfaceState>, Path(name): Path<String>) 
 
 /// Desire file `ctl bot start --backend native` writes and `stop` removes.
 const DESIRE_FILE: &str = "autotrade_enabled";
-/// A runtime heartbeat older than this is not live (resident publishes every completed cut).
+/// A runtime heartbeat older than this is not live (independent of the decision cut).
 const LIVE_AGE_US: i64 = 180_000_000;
+
+fn runtime_heartbeat(rows: &[serde_json::Value]) -> Option<i64> {
+    rows.iter()
+        .find(|row| row["kind"] == "RUNTIME")?
+        .get("heartbeat_us")?
+        .as_i64()
+}
+
+fn runtime_ages(
+    rows: &[serde_json::Value],
+    decision_at: i64,
+    now: i64,
+) -> (Option<i64>, Option<i64>, bool) {
+    let age = runtime_heartbeat(rows).and_then(|at| now.checked_sub(at));
+    let live = age.is_some_and(|age| (0..LIVE_AGE_US).contains(&age));
+    (
+        age.map(|age| age / 1_000_000),
+        now.checked_sub(decision_at).map(|age| age / 1_000_000),
+        live,
+    )
+}
 
 fn read_control_document(state: &SurfaceState) -> serde_json::Value {
     let desired = state
@@ -192,12 +213,18 @@ fn read_control_document(state: &SurfaceState) -> serde_json::Value {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
         .unwrap_or(0);
-    let age_us = health.as_ref().map(|s| now_us.saturating_sub(s.as_of));
-    let live = age_us.is_some_and(|age| (0..LIVE_AGE_US).contains(&age));
+    let heartbeat = health.as_ref().and_then(|s| runtime_heartbeat(&s.rows));
+    let (heartbeat_age, decision_age, live) = health.as_ref().map_or((None, None, false), |s| {
+        runtime_ages(&s.rows, s.as_of, now_us)
+    });
     let normalized = mode.as_deref().map(|m| m.to_ascii_uppercase());
     let clear = normalized.as_deref().is_some_and(|m| m == "CLEAR");
-    let flatten = normalized.as_deref().is_some_and(|m| m == "FLATTEN" || m == "KILL_FLATTEN");
-    json!({"bot_desired": desired, "runtime_live": live, "heartbeat_age_s": age_us.map(|a| a / 1_000_000),
+    let flatten = normalized
+        .as_deref()
+        .is_some_and(|m| m == "FLATTEN" || m == "KILL_FLATTEN");
+    json!({"bot_desired": desired, "runtime_live": live, "heartbeat_age_s": heartbeat_age,
+        "heartbeat_us":heartbeat,"decision_at_us":health.as_ref().map(|s|s.as_of),
+        "decision_age_s":decision_age,
         "authority_mode": mode, "autotrade_on": clear, "kill_flatten": flatten})
 }
 
@@ -240,6 +267,8 @@ async fn read_control_probe(
 pub struct PageQuery {
     pub page: Option<usize>,
     pub size: Option<usize>,
+    #[serde(rename = "gen")]
+    pub generation: Option<u64>,
 }
 
 async fn read_axis(
@@ -267,6 +296,15 @@ async fn read_axis(
             ));
         }
     };
+    if query
+        .generation
+        .is_some_and(|generation| generation != snapshot.generation)
+    {
+        return error_response(SurfaceError::new(
+            "GENERATION_CHANGED",
+            "restart the axis read at page zero",
+        ));
+    }
     let Some(start) = page.checked_mul(size) else {
         return error_response(SurfaceError::new("PAGE_REFUSED", "page overflow"));
     };
@@ -321,6 +359,7 @@ pub fn error_response(error: SurfaceError) -> Response {
         "AXIS_UNSUPPORTED" => StatusCode::NOT_FOUND,
         "PAGE_REFUSED" | "PATH_REFUSED" => StatusCode::BAD_REQUEST,
         "SCHEMA_UNSUPPORTED" => StatusCode::UNPROCESSABLE_ENTITY,
+        "GENERATION_CHANGED" => StatusCode::CONFLICT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
     (
@@ -403,5 +442,27 @@ async fn read_static(State(state): State<SurfaceState>, uri: Uri) -> Response {
             response
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn live_heartbeat_does_not_freshen_a_stalled_decision_or_accept_a_future_clock() {
+        let now = 4_000_000_000_i64;
+        let cut = now - 1_800_000_000;
+        let rows = vec![
+            json!({"kind":"WORKER","heartbeat_us":now}),
+            json!({"kind":"RUNTIME","heartbeat_us":now-10_000_000}),
+        ];
+        assert_eq!(runtime_ages(&rows, cut, now), (Some(10), Some(1800), true));
+        assert_eq!(
+            runtime_ages(&rows[..1], cut, now),
+            (None, Some(1800), false)
+        );
+        let future = vec![json!({"kind":"RUNTIME","heartbeat_us":now+1})];
+        assert!(!runtime_ages(&future, cut, now).2);
     }
 }

@@ -27,7 +27,19 @@ impl Fixture {
         quantity: &str,
         schema_name: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let definition = columns("campaigns").ok_or("missing domain schema")?;
+        self.publish_axis("campaigns", generation, quantity, schema_name, None)
+    }
+    fn publish_axis(
+        &self,
+        axis: &str,
+        generation: u64,
+        quantity: &str,
+        schema_name: &str,
+        column_count: Option<usize>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let definition = columns(axis).ok_or("missing domain schema")?;
+        let definition = &definition[..column_count.unwrap_or(definition.len())];
+        fs::create_dir_all(self.root.join(axis))?;
         let fields: Vec<_> = definition
             .iter()
             .map(|column| {
@@ -42,7 +54,7 @@ impl Fixture {
             .collect();
         let metadata = HashMap::from([
             ("readmodel_schema".to_owned(), schema_name.to_owned()),
-            ("readmodel_axis".to_owned(), "campaigns".to_owned()),
+            ("readmodel_axis".to_owned(), axis.to_owned()),
             ("generation".to_owned(), generation.to_string()),
             ("as_of_us".to_owned(), "1000000".to_owned()),
             ("state".to_owned(), "READY".to_owned()),
@@ -67,15 +79,63 @@ impl Fixture {
             })
             .collect();
         let batch = RecordBatch::try_new(Arc::clone(&schema), arrays)?;
-        let path = self
-            .root
-            .join("campaigns")
-            .join(format!("gen-{generation}.arrow"));
+        let path = self.root.join(axis).join(format!("gen-{generation}.arrow"));
         let mut writer = FileWriter::try_new(fs::File::create(path)?, &schema)?;
         writer.write(&batch)?;
         writer.finish()?;
         Ok(())
     }
+}
+
+#[test]
+fn original_map_attributes_are_unknown_and_partial_upgrade_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("original-map")?;
+    fixture.publish_axis("map", 1, "1", "readmodel.map.v1", Some(8))?;
+    let reader = ReadmodelReader::new(&fixture.root, ReaderLimits::default());
+    let original = reader.load("map")?;
+    for name in ["grade", "blocking", "relative_position"] {
+        assert!(
+            original.rows[0]
+                .get(name)
+                .is_some_and(serde_json::Value::is_null)
+        );
+    }
+    fixture.publish_axis("map", 2, "1", "readmodel.map.v1", None)?;
+    assert_eq!(reader.load("map")?.generation, 2);
+    fixture.publish_axis("map", 3, "1", "readmodel.map.v1", Some(9))?;
+    assert_eq!(
+        reader
+            .load("map")
+            .err()
+            .ok_or("partial upgrade accepted")?
+            .code,
+        "SCHEMA_UNSUPPORTED"
+    );
+    Ok(())
+}
+#[test]
+fn original_whynot_has_unknown_candidate_fields_and_partial_upgrade_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("original-whynot")?;
+    fixture.publish_axis("whynot", 1, "1", "readmodel.whynot.v1", Some(22))?;
+    let reader = ReadmodelReader::new(&fixture.root, ReaderLimits::default());
+    let old = reader.load("whynot")?;
+    for column in &columns("whynot").ok_or("schema")?[22..] {
+        assert!(old.rows[0][column.name].is_null());
+    }
+    fixture.publish_axis("whynot", 2, "1", "readmodel.whynot.v1", None)?;
+    assert_eq!(reader.load("whynot")?.rows[0]["package_version"], "0.39.0");
+    fixture.publish_axis("whynot", 3, "1", "readmodel.whynot.v1", Some(23))?;
+    assert_eq!(
+        reader
+            .load("whynot")
+            .err()
+            .ok_or("partial upgrade accepted")?
+            .code,
+        "SCHEMA_UNSUPPORTED"
+    );
+    Ok(())
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -207,6 +267,15 @@ async fn http_snapshot_keeps_headers_and_rejects_mutation_and_unknown_api()
     assert!(snapshot.contains("x-rm-gen: 1"));
     assert!(snapshot.contains("123456789012345678901"));
     assert!(snapshot.contains("0.39.0"));
+    assert!(
+        request(address, "GET", "/api/v1/rm/campaigns?gen=1")
+            .await?
+            .starts_with("HTTP/1.1 200")
+    );
+    fixture.publish(2, "2", "readmodel.campaigns.v1")?;
+    let changed = request(address, "GET", "/api/v1/rm/campaigns?gen=1").await?;
+    assert!(changed.starts_with("HTTP/1.1 409"));
+    assert!(changed.contains("GENERATION_CHANGED"));
     assert!(
         request(address, "POST", "/api/v1/rm/campaigns")
             .await?

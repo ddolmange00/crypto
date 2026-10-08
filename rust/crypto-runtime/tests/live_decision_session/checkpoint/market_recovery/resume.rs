@@ -171,6 +171,7 @@ fn continuation(mode: Mode) -> Fallible<Option<Vec<u8>>> {
         .ok_or("physical end")?
         .tape_seq;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq,

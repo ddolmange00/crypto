@@ -31,12 +31,24 @@ impl<'a> RecorderRecovery<'a> {
     /// original selection/ID state and interrupted transport generations. No network is started.
     /// Consumes owners on failure: an uncertain attempt requires fresh cold recovery.
     pub fn begin_market_reconciliation(
+        self,
+        sink: StoreRollupSink,
+        history: PublicationHistory,
+        at: Ts,
+        limits: SnapshotLimits,
+    ) -> Result<RecorderMarketRecovery<'a>, RecoveryError> {
+        self.begin_market_reconciliation_controlled(sink, history, at, limits, &Default::default())
+    }
+
+    pub fn begin_market_reconciliation_controlled(
         mut self,
         mut sink: StoreRollupSink,
         history: PublicationHistory,
         at: Ts,
         limits: SnapshotLimits,
+        control: &crypto_store::checkpoint::CheckpointReadControl,
     ) -> Result<RecorderMarketRecovery<'a>, RecoveryError> {
+        control.check().map_err(lineage)?;
         self.validate_market_entry(at)?;
         sink.validate_recovery_tape(self.recovered.tape_prefix, self.recovered.tape_range)
             .map_err(lineage)?;
@@ -51,12 +63,14 @@ impl<'a> RecorderRecovery<'a> {
                 .map_err(lineage)?;
         }
         let buffers = sink
-            .prepare_checkpoint_buffers(checkpoint_buffers, &history, at)
+            .prepare_checkpoint_buffers_controlled(checkpoint_buffers, &history, at, control)
             .map_err(lineage)?;
+        control.check().map_err(lineage)?;
         let mut publications = self
             .checkpoint_core
             .prepare_publication_reconciliation(&history, at, limits)
             .map_err(lineage)?;
+        control.check().map_err(lineage)?;
         if let Some(saved) = &mut saved_reconciliation
             && let Some(replay) = saved.replay.take()
         {
@@ -78,12 +92,14 @@ impl<'a> RecorderRecovery<'a> {
             .validate_guard_budget(guard.entry_count().map_err(lineage)?, limits)
             .map_err(lineage)?;
         let input_restart = self.durable_pending.prepare_restart(at).map_err(lineage)?;
+        control.check().map_err(lineage)?;
         // This last fallible operation prepares all its minute owners before mutation. Every
         // remaining operation is an infallible assignment under these exclusively owned values.
         let epoch_seeds = self
             .checkpoint_core
             .prepare_transport_restart(at)
             .map_err(lineage)?;
+        control.check().map_err(lineage)?;
         let replay = self
             .checkpoint_core
             .apply_publication_reconciliation(publications);

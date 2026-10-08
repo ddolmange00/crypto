@@ -190,10 +190,13 @@ impl ZoneState {
         (symbol, policy): (Symbol, &MapPolicy),
         revisions: &mut Vec<ZoneRevision>,
     ) -> Result<(), ProducerError> {
+        // A resident may release historical revisions after all readers have their own pinned
+        // snapshot. Identity follows the last published revision, never the retained Vec length.
+        let revision = next_revision(revisions)?;
         let zone = if self.dissolved {
-            build_dissolved_zone(revisions, at)?
+            build_dissolved_zone(revisions, at, revision)?
         } else {
-            self.build_live_zone(at, symbol, policy, revisions.len())?
+            self.build_live_zone(at, symbol, policy, revision)?
         };
         let member_reactions = if self.dissolved {
             Vec::new()
@@ -235,7 +238,7 @@ impl ZoneState {
         at: Ts,
         symbol: Symbol,
         policy: &MapPolicy,
-        revision: usize,
+        revision: Revision,
     ) -> Result<LevelZone, ProducerError> {
         let (lo, hi) = self.band;
         let reactions = self
@@ -252,7 +255,7 @@ impl ZoneState {
             .collect();
         let fields = LevelZoneFields {
             level_id: self.level_id,
-            revision: Revision(revision as u64),
+            revision,
             symbol,
             producer: self.producer,
             tf: self.rep_tf,
@@ -358,12 +361,32 @@ impl ZoneState {
 }
 
 /// The last live geometry of `revisions`, re-dated to the dissolving close.
-fn build_dissolved_zone(revisions: &[ZoneRevision], at: Ts) -> Result<LevelZone, ProducerError> {
+fn next_revision(revisions: &[ZoneRevision]) -> Result<Revision, ProducerError> {
+    match revisions.last() {
+        None => Ok(Revision(0)),
+        Some(last) => {
+            last.zone
+                .revision
+                .0
+                .checked_add(1)
+                .map(Revision)
+                .ok_or(ProducerError::Book {
+                    rule: "zone revision identity exhausted",
+                })
+        }
+    }
+}
+
+fn build_dissolved_zone(
+    revisions: &[ZoneRevision],
+    at: Ts,
+    revision: Revision,
+) -> Result<LevelZone, ProducerError> {
     let last = revisions.last().ok_or(ProducerError::Book {
         rule: "a zone dissolves only after a live revision",
     })?;
     let mut fields = last.zone.clone().into_fields();
-    fields.revision = Revision(revisions.len() as u64);
+    fields.revision = revision;
     fields.available_at = at;
     Ok(LevelZone::try_from(fields)?)
 }

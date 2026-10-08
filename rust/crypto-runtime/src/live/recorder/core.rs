@@ -34,6 +34,7 @@ mod transport_resume;
 mod worker_health;
 pub(super) use backfill::MinuteSourcePrefix;
 pub(in crate::live::recorder) use backfill::NativeMarkBoundary;
+pub(in crate::live::recorder) use backfill::PreparedRecordedCoreSources;
 pub use snapshot::RecorderCoreSnapshot;
 use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::live::recorder) use worker_health::PreparedWorkerFault;

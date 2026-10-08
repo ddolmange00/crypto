@@ -87,6 +87,8 @@ pub struct StoreRollupSink {
     tape: TapeWriter,
     archive_policy: Option<String>,
     last_decision_receipt: Option<crypto_store::tape::TapeReceipt>,
+    /// Scoped to this exclusive writer and the exact authenticated physical EOF.
+    checkpoint_cut: std::cell::RefCell<Option<restore::ValidatedCheckpointCut>>,
     free_space: Box<dyn FreeSpaceProbe + Send>,
     watermark: Watermark,
     bars: Windows<BarRow>,
@@ -115,7 +117,7 @@ impl StoreRollupSink {
         policy: &RecorderPolicy,
         free_space: Box<dyn FreeSpaceProbe + Send>,
     ) -> Result<StoreRollupSink, LiveError> {
-        Self::open_composed(config, policy, free_space, None, None)
+        Self::open_composed(config, policy, free_space, None, None, &Default::default())
     }
 
     /// Resident composition of row h+i. The sealed owner is fixed below the same lake root
@@ -138,6 +140,7 @@ impl StoreRollupSink {
             free_space,
             Some((sealed_root, limits)),
             None,
+            &Default::default(),
         )
     }
 
@@ -149,6 +152,17 @@ impl StoreRollupSink {
         free_space: Box<dyn FreeSpaceProbe + Send>,
         owner: super::start::ResidentTapeArchive,
     ) -> Result<StoreRollupSink, LiveError> {
+        Self::open_with_archive_controlled(config, policy, free_space, owner, &Default::default())
+    }
+
+    pub fn open_with_archive_controlled(
+        config: StoreSinkConfig,
+        policy: &RecorderPolicy,
+        free_space: Box<dyn FreeSpaceProbe + Send>,
+        owner: super::start::ResidentTapeArchive,
+        control: &crypto_store::checkpoint::CheckpointReadControl,
+    ) -> Result<StoreRollupSink, LiveError> {
+        control.check().map_err(sink_error)?;
         if owner.sealed_root != config.lake_root.join("tape") || owner.policy_id.trim().is_empty() {
             return Err(sink_error(
                 "archive Tape assembly differs from its original sealed/policy owner",
@@ -161,6 +175,7 @@ impl StoreRollupSink {
             free_space,
             sealed,
             Some((owner.archive, owner.admission, owner.policy_id)),
+            control,
         )
     }
 
@@ -174,7 +189,9 @@ impl StoreRollupSink {
             crypto_store::tape::sealed::TapeArchiveAdmission,
             String,
         )>,
+        control: &crypto_store::checkpoint::CheckpointReadControl,
     ) -> Result<StoreRollupSink, LiveError> {
+        control.check().map_err(sink_error)?;
         if config.window.0 <= 0 {
             return Err(LiveError::Policy {
                 detail: "staging window must be positive".to_string(),
@@ -192,13 +209,14 @@ impl StoreRollupSink {
         let archive_policy = archive.as_ref().map(|(_, _, id)| id.clone());
         let tape = match (sealed, archive) {
             (Some((root, limits)), Some((owner, admission, _))) => {
-                TapeWriter::open_with_archive_admission(
+                TapeWriter::open_with_archive_admission_controlled(
                     &config.tape_root,
                     root,
                     options,
                     limits,
                     owner,
                     admission,
+                    control,
                 )
             }
             (Some((root, limits)), None) => {
@@ -210,6 +228,7 @@ impl StoreRollupSink {
             }
         }
         .map_err(sink_error)?;
+        control.check().map_err(sink_error)?;
         tape.validate_ingest_origin().map_err(sink_error)?;
         Ok(StoreRollupSink {
             config,
@@ -217,6 +236,7 @@ impl StoreRollupSink {
             tape,
             archive_policy,
             last_decision_receipt: None,
+            checkpoint_cut: std::cell::RefCell::new(None),
             free_space,
             watermark: Watermark::W0,
             bars: BTreeMap::new(),

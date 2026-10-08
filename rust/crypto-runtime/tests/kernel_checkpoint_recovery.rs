@@ -225,6 +225,7 @@ fn checkpoint_then_committed_p0_and_queued_funding_recovers_and_flushes_once() -
         .ok_or("Tape end")?
         .tape_seq;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &reader,
         checkpoint_root: dir.path(),
         checkpoint_seq,
@@ -261,6 +262,7 @@ fn checkpoint_then_committed_p0_and_queued_funding_recovers_and_flushes_once() -
     drop(wrong_writer);
     let wrong_tape = TapeReader::open(&wrong_root)?;
     let wrong_input = CheckpointRecovery {
+        read_control: input.read_control.clone(),
         tape: &wrong_tape,
         ..input
     };
@@ -271,6 +273,7 @@ fn checkpoint_then_committed_p0_and_queued_funding_recovers_and_flushes_once() -
         "wrong original prefix cannot mutate durable evidence"
     );
     let missing_input = CheckpointRecovery {
+        read_control: input.read_control.clone(),
         tape_range: Some((1, end + 1)),
         ..input
     };

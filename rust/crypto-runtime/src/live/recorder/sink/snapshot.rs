@@ -5,7 +5,7 @@ use std::path::{Component, Path};
 use crypto_domain::snapshot::SnapshotLimits;
 use crypto_domain::symbol::CORE_SYMBOLS;
 use crypto_domain::time::{EpochUnit, MARKET_DATA_EPOCH_WINDOW, parse_epoch};
-use crypto_store::lake::load_lake_schema;
+use crypto_store::lake::{LakeStream, load_lake_schema};
 use crypto_store::tape::TapePrefix;
 use serde::{Deserialize, Serialize};
 
@@ -54,11 +54,68 @@ pub struct StoreSinkSnapshot {
 }
 
 /// Only the authenticated recorder artifact loader may mint this adoption handle.
+#[derive(Clone)]
 pub struct PreparedStoreBuffers {
     snapshot: StoreSinkSnapshot,
 }
 
 impl PreparedStoreBuffers {
+    /// Only guarded cold/WAL recovery calls this after authenticating a complete original
+    /// page and matching native cut. Keep exact selected rows as storage obligations: a cut
+    /// proves original selection, not that the pre-crash buffer reached the lake.
+    pub(in crate::live::recorder) fn prepare_recorded_marks(
+        &self,
+        rows: &[(Symbol, MarkRow)],
+        at: Ts,
+        limits: SnapshotLimits,
+    ) -> Result<Self, LiveError> {
+        let mut prepared = self.clone();
+        let saved = &mut prepared.snapshot;
+        for (symbol, row) in rows {
+            let start = row.open_time_us.div_euclid(saved.window.0) * saved.window.0;
+            let index = match saved
+                .marks
+                .binary_search_by_key(&(*symbol, start), |w| (w.symbol, w.window.t0_us))
+            {
+                Ok(index) => index,
+                Err(index) => {
+                    saved.marks.insert(
+                        index,
+                        StoreWindowSnapshot {
+                            schema: MarkRow::STREAM.schema_id().into(),
+                            venue: Venue::BinanceUm,
+                            symbol: *symbol,
+                            window: StagingWindow {
+                                t0_us: start,
+                                t1_us: start
+                                    .checked_add(saved.window.0)
+                                    .ok_or_else(|| sink_error("recorded mark window overflow"))?,
+                            },
+                            rows: Vec::new(),
+                        },
+                    );
+                    index
+                }
+            };
+            let held = &mut saved.marks[index].rows;
+            match held.binary_search_by_key(&row.key(), LakeRow::key) {
+                Ok(index) if held[index] == *row => {}
+                Ok(_) => return Err(sink_error("recorded mark differs from checkpoint buffer")),
+                Err(index) => held.insert(index, row.clone()),
+            }
+        }
+        if let Some(recovery) = saved
+            .reconciliation
+            .as_mut()
+            .and_then(|r| r.recovery.as_mut())
+        {
+            recovery.acknowledge_recorded_marks(rows);
+        }
+        validate_windows(&saved.marks, saved.window, at)?;
+        validate_budget(saved.budget_usage()?, limits)?;
+        Ok(prepared)
+    }
+
     pub(in crate::live::recorder) fn take_reconciliation(
         &mut self,
     ) -> Option<StoreReconciliationSnapshot> {
@@ -306,6 +363,17 @@ fn validate_windows<R: LakeRow>(
         for row in &held.rows {
             let open = row.open_time_us();
             let received = row.available_at_us();
+            // R12 snapshots and funding settlements are known on receipt, but the lake labels
+            // them with a conservative minute-close availability (context::available). A held
+            // row can therefore be known now and become usable at the next close. This is not
+            // a future receipt: only these instantaneous streams, an already observed minute,
+            // and exactly its close may be deferred. Closed OHLC/sample rows retain the strict
+            // cutoff. Consumers still gate on available_at; restoring never makes a row usable.
+            let deferred_context = matches!(
+                R::STREAM,
+                LakeStream::OpenInterestHist1m | LakeStream::Positioning1m | LakeStream::Funding1m
+            ) && open <= at.0
+                && open.checked_add(Dur::MINUTE.0) == Some(received);
             if row.revision() != 0
                 || open.rem_euclid(Dur::MINUTE.0) != 0
                 || open < start
@@ -313,7 +381,7 @@ fn validate_windows<R: LakeRow>(
                 || open
                     .checked_add(Dur::MINUTE.0)
                     .is_none_or(|close| close > received)
-                || received > at.0
+                || received > at.0 && !deferred_context
                 || previous_row.is_some_and(|previous| previous >= row.key())
             {
                 return Err(sink_error(format!(

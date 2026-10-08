@@ -13,6 +13,7 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use super::{
     FileEntry, LakeError, LakeRow, LakeSchema, WRITE_BATCH_ROWS, validate_lake_arrow_schema,
 };
+use crate::checkpoint::{CheckpointReadControl, ControlledReader};
 use crate::lake::error::RowRule;
 use crate::lake::paths::{PartPath, resolve_lake_path};
 use crate::retention::LOGICAL_ROWS_HASH_TAG;
@@ -35,7 +36,9 @@ pub(crate) fn read_publication_rows<R: LakeRow>(
     t0_us: i64,
     t1_us: i64,
     max_rows: usize,
+    control: &CheckpointReadControl,
 ) -> Result<Vec<R>, LakeError> {
+    control.check().map_err(LakeError::io(lake_root))?;
     let part = PartPath::parse(&entry.path).map_err(|reason| refuse(lake_root, reason))?;
     let path = resolve_lake_path(lake_root, &entry.path);
     if t0_us >= t1_us
@@ -92,14 +95,18 @@ pub(crate) fn read_publication_rows<R: LakeRow>(
     }
     // A concurrently enlarged file cannot make authentication exceed the admitted bytes.
     let admitted_bytes = entry.bytes as u64;
-    let (digest, bytes) = HashingReader::new((&mut file).take(admitted_bytes + 1))
-        .finish()
-        .map_err(LakeError::io(&path))?;
+    let (digest, bytes) = HashingReader::new(ControlledReader::new(
+        (&mut file).take(admitted_bytes + 1),
+        control.clone(),
+    ))
+    .finish()
+    .map_err(LakeError::io(&path))?;
     if i64::try_from(bytes).ok() != Some(entry.bytes) || encode_hex(&digest) != entry.sha256 {
         return Err(refuse(&path, "publication part bytes or sha256 differ"));
     }
     file.seek(SeekFrom::Start(0))
         .map_err(LakeError::io(&path))?;
+    control.check().map_err(LakeError::io(&path))?;
     let builder =
         ParquetRecordBatchReaderBuilder::try_new(file.try_clone().map_err(LakeError::io(&path))?)
             .map_err(LakeError::parquet(&path))?;
@@ -128,18 +135,21 @@ pub(crate) fn read_publication_rows<R: LakeRow>(
             ));
         }
     }
-    let reader = builder
+    let mut reader = builder
         .with_batch_size(WRITE_BATCH_ROWS)
         .build()
         .map_err(LakeError::parquet(&path))?;
     let mut logical = LogicalHasher::try_new(&schema.arrow_schema)?;
     let mut bounds = RowBounds::default();
     let mut selected = Vec::new();
-    for batch in reader {
+    loop {
+        control.check().map_err(LakeError::io(&path))?;
+        let Some(batch) = reader.next() else { break };
         let batch = batch.map_err(LakeError::arrow(&path))?;
         validate_lake_arrow_schema(schema, batch.schema().as_ref(), &path)?;
         let rows = R::decode_batch(&batch).map_err(|failure| refuse(&path, failure.to_string()))?;
         for row in &rows {
+            control.check().map_err(LakeError::io(&path))?;
             bounds.validate(row, schema, partition, &path)?;
             if bounds.rows > entry.rows {
                 return Err(refuse(
@@ -162,6 +172,7 @@ pub(crate) fn read_publication_rows<R: LakeRow>(
             }
         }
     }
+    control.check().map_err(LakeError::io(&path))?;
     let (hashed_rows, content_hash) = logical.finalize();
     if bounds.rows != entry.rows
         || i64::try_from(hashed_rows).ok() != Some(entry.rows)
@@ -176,6 +187,7 @@ pub(crate) fn read_publication_rows<R: LakeRow>(
             "publication logical hash, row count, ranges or byte length differ",
         ));
     }
+    control.check().map_err(LakeError::io(&path))?;
     Ok(selected)
 }
 

@@ -312,3 +312,27 @@ fn import_allocation_counts_expanded_history_not_small_delta_tails() -> TestResu
     assert!(saved.allocation_count().is_some_and(|count| count > stored));
     Ok(())
 }
+
+#[test]
+fn retained_suffix_keeps_absolute_revisions_and_rejects_origin_gap_and_wrap() -> TestResult {
+    let mut native = native_lineage()?;
+    native.revisions.drain(..4);
+    let good = LineageSnapshot::capture(&native);
+    assert_eq!(good.encoding, SUFFIX_ENCODING_VERSION);
+    assert_native_equal(&native, &good.clone().restore(Symbol::BTC, Ts(70))?);
+    let mut downgrade = good.clone();
+    downgrade.encoding = PREFIX_ENCODING_VERSION;
+    let mut zero = good.clone();
+    zero.revisions[0].revision = Revision(0);
+    let mut gap = good.clone();
+    gap.revisions[1].revision = Revision(6);
+    let mut overflow = good.clone();
+    overflow.revisions[0].revision = Revision(u64::MAX);
+    overflow.revisions[1].revision = Revision(0);
+    let mut invented_suffix = LineageSnapshot::capture(&native_lineage()?);
+    invented_suffix.encoding = SUFFIX_ENCODING_VERSION;
+    for bad in [downgrade, zero, gap, overflow, invented_suffix] {
+        assert!(bad.restore(Symbol::BTC, Ts(70)).is_err());
+    }
+    Ok(())
+}

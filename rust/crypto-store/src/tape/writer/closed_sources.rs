@@ -14,6 +14,9 @@ pub(crate) struct ClosedSourceProof {
     pub(crate) rows: u64,
     pub(crate) prefix_before: TapePrefix,
     pub(crate) prefix_after: TapePrefix,
+    // Cold reopen owns the writer lease: clean message-boundary EOF is closed to further
+    // appends just like EOS. Preserve its exact disposition as well as its full file hash.
+    pub(crate) terminated: bool,
 }
 
 pub(super) struct ClosedSources(VecDeque<ClosedSourceProof>);

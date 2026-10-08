@@ -12,13 +12,42 @@ async function json(url) {
 export async function axis(name) {
   const rows = [];
   let meta = null;
-  for (let page = 0; page < 40; page++) {
-    const d = await json(`/api/v1/rm/${name}?page=${page}&size=200`);
-    meta = meta || { as_of: d.as_of, state: d.state, gen: d.gen, total: d.total };
+  // Matches the surface's declared row budget; exceeding it is an explicit refusal.
+  for (let page = 0; page < 250; page++) {
+    const d = await json(`/api/v1/rm/${name}?page=${page}&size=200${meta ? `&gen=${meta.gen}` : ''}`);
+    if (!Array.isArray(d.rows) || !Number.isSafeInteger(d.total) || d.total < 0 || d.total > 50000
+        || d.page !== page || d.size !== 200 || !Number.isSafeInteger(d.gen)
+        || !Number.isSafeInteger(d.as_of) || !d.ledger_ref || !d.policy_fingerprint) throw new Error(`${name}: invalid page contract`);
+    if (meta && ['gen', 'as_of', 'total', 'ledger_ref', 'policy_fingerprint', 'state'].some(k => d[k] !== meta[k])) throw new Error(`${name}: generation changed`);
+    meta ||= { as_of: d.as_of, state: d.state, gen: d.gen, total: d.total,
+      ledger_ref: d.ledger_ref, policy_fingerprint: d.policy_fingerprint, reason_codes: d.reason_codes };
     rows.push(...d.rows);
-    if (!d.rows.length || rows.length >= d.total) break;
+    if (rows.length > d.total || (rows.length < d.total && d.rows.length !== 200)) throw new Error(`${name}: incomplete page`);
+    if (rows.length === d.total) {
+      if (new Set(rows.map(r => r.key)).size !== rows.length || rows.some(r => typeof r.key !== 'string')) throw new Error(`${name}: duplicate/missing row identity`);
+      return { ...meta, rows };
+    }
   }
-  return { ...meta, rows };
+  throw new Error(`${name}: row budget exceeded`);
+}
+
+const NAMES = ['assets', 'map', 'derivs', 'interpretation', 'capital', 'campaigns', 'orders', 'cardbook', 'whynot', 'health', 'capability'];
+export async function readDecisionBundle() {
+  let failure;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      // Drain the entire attempt before retrying; failed pages must not leave
+      // overlapping requests from earlier attempts consuming the surface budget.
+      const settled = await Promise.allSettled(NAMES.map(axis));
+      const failed = settled.find(r => r.status === 'rejected');
+      if (failed) throw failed.reason;
+      const got = settled.map(r => r.value);
+      const economic = got.filter((_, i) => NAMES[i] !== 'health');
+      if (economic.some(a => ['as_of', 'ledger_ref', 'policy_fingerprint'].some(k => a[k] !== economic[0][k]))) throw new Error('engine axes changed during read');
+      return Object.fromEntries(NAMES.map((n, i) => [n, got[i]]));
+    } catch (error) { failure = error; }
+  }
+  throw failure;
 }
 
 async function loadFeed(D) {
@@ -36,17 +65,13 @@ async function loadFeed(D) {
   });
 }
 
-// 엔진 지도 뷰를 레벨 단위로 합친다(같은 level_id의 하위 뷰 = 한 구역). readmodel 지도에는 등급·차단 표시가 없어 grade = null.
-function engineLevels(rows, s) {
-  const out = new Map();
-  rows.filter((r) => r.symbol === s && r.lo_e8 && r.hi_e8).forEach((r) => {
-    let id = r.key;
-    try { id = JSON.parse(r.view_id).level_id; } catch { /* key 그대로 */ }
-    const lo = e8(r.lo_e8), hi = e8(r.hi_e8), z = out.get(id);
-    if (!z) out.set(id, { tf: r.tf, lo, hi, grade: null, blocking: true, phase: r.phase });
-    else { z.lo = Math.min(z.lo, lo); z.hi = Math.max(z.hi, hi); if (z.tf !== r.tf) z.tf = 'H1+H4'; }
-  });
-  return [...out.values()].sort((a, b) => a.lo - b.lo);
+// TF-specific views carry distinct geometry and lifecycle even when their level_id matches.
+export function engineLevels(rows, s) {
+  return rows.filter(r => r.symbol === s && r.lo_e8 != null && r.hi_e8 != null)
+    .map(r => ({ key: r.key, view_id: r.view_id, tf: r.tf, lo: e8(r.lo_e8), hi: e8(r.hi_e8),
+      grade: r.grade ?? null, blocking: r.blocking ?? null, phase: r.phase,
+      relative_position: r.relative_position ?? null, source_ref: r.source_ref }))
+    .sort((a, b) => a.lo - b.lo || a.key.localeCompare(b.key));
 }
 
 function liveFromDerivs(rows, s) {
@@ -67,9 +92,15 @@ function liveFromDerivs(rows, s) {
 }
 
 export async function refreshLive(D) {
-  const names = ['assets', 'map', 'derivs', 'interpretation', 'capital', 'campaigns', 'orders', 'cardbook', 'whynot', 'health', 'capability'];
-  const got = await Promise.all(names.map((n) => axis(n).catch((e) => ({ error: String(e), rows: [] }))));
-  const A = Object.fromEntries(names.map((n, i) => [n, got[i]]));
+  let A;
+  try {
+    A = await readDecisionBundle();
+    D.liveError = null;
+    D.liveAt = Date.now();
+  } catch (error) {
+    D.liveError = String(error);
+    A = Object.fromEntries(NAMES.map(n => [n, { ...(D.rm[n] || { rows: [], state: 'UNAVAILABLE' }), error: D.liveError }]));
+  }
   D.rm = A;
   D.control = await json('/api/v1/control').catch(() => null);
   for (const s of SYMS) {
@@ -81,11 +112,12 @@ export async function refreshLive(D) {
     S.m1 = [...m.values()].sort((a, b) => a[0] - b[0]);
     const sum = A.assets.rows.find((r) => r.symbol === s && r.kind === 'SUMMARY');
     S.price = sum && sum.price_e8 ? e8(sum.price_e8) : S.m1.length ? S.m1[S.m1.length - 1][4] : null;
+    S.priceBasis = sum?.price_basis ?? 'DESK_FEED';
+    S.priceAt = sum?.price_as_of_us ?? null;
     S.levels = engineLevels(A.map.rows, s);
     Object.assign(S, liveFromDerivs(A.derivs.rows, s));
     if (S.hier) S.hier.n_engine_near = S.levels.filter((z) => S.price && z.lo < S.price * 1.03 && z.hi > S.price * 0.97).length;
   }
-  D.liveAt = Date.now();
   return D;
 }
 

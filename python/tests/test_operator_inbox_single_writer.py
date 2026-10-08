@@ -29,10 +29,17 @@ INBOX_READERS: frozenset[PurePosixPath] = frozenset(map(PurePosixPath, (
     "rust/crypto-runtime/src/lib.rs",
     "rust/crypto-runtime/src/control.rs",
     "rust/crypto-runtime/src/projection/operator.rs",
+    "rust/crypto-runtime/src/projection/activation.rs",
+    "rust/crypto-runtime/src/live/recorder/checkpoint/recovery.rs",
+    "rust/crypto-runtime/src/live/recorder/resident.rs",
+    "rust/crypto-runtime/src/live/recorder/resident/cold_recovery.rs",
+    "rust/crypto-runtime/src/live/recorder/resident/services/activation.rs",
     "rust/crypto-runtime/src/live/recorder/resident/config.rs",
     "rust/crypto-runtime/src/live/recorder/resident/command.rs",
     "rust/crypto-runtime/src/live/recorder/resident/run.rs",
     "scripts/ops/crypto_ctl.py",
+    "scripts/ops/native_cold_bundle/native_closure.py",
+    "scripts/ops/publish_native_cold_bundle.py",
 )))
 #: kill.py "2곳": operator_command is called only inside this bridge, the bridge only from these two.
 KILL_BRIDGE = "_record_operator_command"
@@ -43,8 +50,14 @@ CODE_SUFFIXES = frozenset(
      ".bat", ".cmd"}
 )
 INBOX_FILE_MARKER = b"control_inbox"
-TEST_MODULE = PurePosixPath("rust/crypto-runtime/src/live/recorder/session/operator_tests.rs")
-TEST_MODULE_PARENT = PurePosixPath("rust/crypto-runtime/src/live/recorder/session.rs")
+TEST_MODULES = {
+    PurePosixPath("rust/crypto-runtime/src/live/recorder/session/operator_tests.rs"):
+        ("rust/crypto-runtime/src/live/recorder/session.rs", "operator_tests"),
+    PurePosixPath("rust/crypto-runtime/src/live/recorder/session/activation_tests.rs"):
+        ("rust/crypto-runtime/src/live/recorder/session.rs", "activation_tests"),
+    PurePosixPath("rust/crypto-store/src/control_inbox/activation/tests.rs"):
+        ("rust/crypto-store/src/control_inbox/activation.rs", "tests"),
+}
 #: SQL write forms only (``UPDATE … SET``), so prose such as "update `operator_command`" is not a hit.
 TABLE_WRITE = re.compile(
     rb"\b(?:(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO|DELETE\s+FROM)\s+[\"'`\[]?(?:operator_command|package_activation)\b"
@@ -76,9 +89,10 @@ def sources() -> dict[PurePosixPath, bytes]:
             continue
         rel = PurePosixPath(raw.decode("utf-8"))
         path = REPO_ROOT / rel
-        if rel == TEST_MODULE:
-            parent = (REPO_ROOT / TEST_MODULE_PARENT).read_bytes()
-            assert re.search(rb"#\[cfg\(test\)\]\s*mod operator_tests;", parent), "receipt fixture became production"
+        if rel in TEST_MODULES:
+            parent_path, module = TEST_MODULES[rel]
+            parent = (REPO_ROOT / parent_path).read_bytes()
+            assert re.search(rb"#\[cfg\(test\)\]\s*mod " + module.encode() + rb";", parent), "receipt fixture became production"
             continue
         if "tests" in rel.parts[:-1] or not path.is_file() or not _is_code(path, rel):
             continue
@@ -198,6 +212,8 @@ def test_native_cli_reaches_the_writer_from_one_explicit_wrapper_only(sources) -
     assert _call_sites(tree, "queue_native_operator") == ["dispatch_native"]
     assert _call_sites(tree, "package_activation") == ["queue_native_activation"]
     assert _call_sites(tree, "queue_native_activation") == ["dispatch_native"]
+    assert _call_sites(tree, "initialize_operator_inbox") == ["prepare_native_inbox"]
+    assert _call_sites(tree, "prepare_native_inbox") == ["dispatch_native"]
     top_level_imports = [
         ast.unparse(node) for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
     ]
@@ -207,7 +223,9 @@ def test_native_cli_reaches_the_writer_from_one_explicit_wrapper_only(sources) -
 def test_both_tables_share_one_private_connection_owner_and_are_append_only(sources) -> None:
     tree = ast.parse(sources[WRITER], filename=str(WRITER))
     assert _call_sites(tree, "connect") == ["_write_connection"]
-    assert sorted(_call_sites(tree, "_write_connection")) == ["operator_command", "package_activation"]
+    assert sorted(_call_sites(tree, "_write_connection")) == [
+        "initialize_operator_inbox", "operator_command", "package_activation",
+    ]
     assert not re.search(
         rb"\b(?:DELETE\s+FROM|UPDATE)\s+(?:operator_command|package_activation)\b",
         sources[WRITER], re.IGNORECASE,

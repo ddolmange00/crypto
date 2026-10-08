@@ -23,8 +23,10 @@ from native_cold_bundle.receipt_inventory import (
 from native_cold_bundle.sqlite_snapshot import (
     open_immutable_sqlite, read_ledger, sqlite_backup, validate_standalone_sqlite,
 )
+from native_cold_bundle.sqlite_source import add_sqlite_source
 from native_cold_bundle.native_closure import (
     add_original_inputs, read_closure, read_tape_closure, validate_pinned_source_files,
+    validate_closed_ledger,
 )
 
 
@@ -56,6 +58,9 @@ def build_expected_native_report(args, closure: Closure, metadata: dict, pins: d
             "selected_replica_admission_group_bytes": actual_owners,
             "writer_zone_tier_admission": "NOT_ASSESSED",
             "source_rechecked": True, "sqlite_consistent_backup": True, "native_recovery_verified": False,
+            "sqlite_source_wal": [{"path": source.wal.relative, "sha256": source.wal.sha256,
+                                    "bytes": source.wal.bytes}
+                                  for source in closure.sqlite_sources.values() if source.wal],
             "retirement_authorized": False,
             "control_authority": {key: getattr(args, key) for key in (
                 "policy_root", "policy", "arch", "budget_config", "policy_sha256", "arch_sha256", "budget_config_sha256")}}
@@ -71,7 +76,8 @@ def publish_files(args, closure: Closure, ledger_metadata: dict, pins: dict, tap
         if entry.sqlite:
             cap = closure.bounds.stores[entry.role]["cap"]
             maximum = min(closure.bounds.file, byte_size(cap["bytes"])) if cap.get("bytes") else closure.bounds.file
-            sqlite_backup(closure.read_file(entry.relative), target, maximum, wal=entry.role == "a")
+            sqlite_backup(closure.read_file(entry.relative), target, maximum, wal=entry.role == "a",
+                          source_observation=closure.sqlite_sources.get(entry.relative), closure=closure)
             if entry.role == "a":
                 with closing(open_immutable_sqlite(target)) as snapshot:
                     require(read_ledger(snapshot, args.expected_run_key,
@@ -87,7 +93,7 @@ def publish_files(args, closure: Closure, ledger_metadata: dict, pins: dict, tap
     validate_pinned_source_files(closure, pins)
     for entry in closure.files.values():
         if entry.sqlite:
-            validate_standalone_sqlite(closure.read_file(entry.relative), wal=entry.role == "a")
+            closure.sqlite_sources[entry.relative].recheck(closure)
     receipt, receipt_bytes, total = build_receipt(args, closure, files)
     report = build_expected_native_report(args, closure, ledger_metadata, pins, tape, receipt,
                                          destination, receipt_bytes, total, owners, actual_owners)
@@ -100,7 +106,7 @@ def publish_files(args, closure: Closure, ledger_metadata: dict, pins: dict, tap
 
 def publish_native_cold_bundle(args) -> dict:
     resources, policy, bounds = read_authority(args)
-    closure, paths, pins, _ = read_closure(args, resources, policy, bounds)
+    closure, paths, pins, closed_report = read_closure(args, resources, policy, bounds)
     with ExitStack() as leases:
         leases.enter_context(read_shared_writer_lease(closure.read_file(paths["ledger_path"] + ".lock")))
         active = origin_relative(closure.origin, pins["active_tape_origin"])
@@ -111,15 +117,14 @@ def publish_native_cold_bundle(args) -> dict:
             leases.enter_context(read_shared_writer_lease(closure.read_file(archive + "/.writer.lock")))
         add_original_inputs(closure, paths, args)
         tape = read_tape_closure(closure, pins)
-        ledger = closure.add(paths["ledger_path"], "a", sqlite=True)
-        validate_standalone_sqlite(ledger, wal=True)
-        with closing(open_immutable_sqlite(ledger)) as original:
+        ledger = add_sqlite_source(closure, paths["ledger_path"], "a", wal=True)
+        with closing(ledger.open_reader(closure)) as original:
             metadata = read_ledger(original, args.expected_run_key, paths["checkpoint_root"], closure, paths["ledger_path"])
+        validate_closed_ledger(closed_report, metadata)
         inbox = closure.root / paths["control_inbox"]
         if inbox.exists():
-            validate_standalone_sqlite(inbox, wal=False)
-            closure.add(paths["control_inbox"], "e", sqlite=True,
-                        maximum=byte_size(bounds.stores["e"]["cap"]["bytes"]))
+            add_sqlite_source(closure, paths["control_inbox"], "e", wal=False,
+                              maximum=byte_size(bounds.stores["e"]["cap"]["bytes"]))
         validate_pinned_source_files(closure, pins)
         return publish_files(args, closure, metadata, pins, tape)
 

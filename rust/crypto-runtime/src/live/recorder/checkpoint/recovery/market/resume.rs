@@ -229,13 +229,13 @@ impl RecoveredDecisionRecorder<'_> {
         self.latch(result)
     }
     /// Same native joint artifact and pointer path, including retained reconciliation guards.
-    pub fn record_store_checkpoint(
+    pub fn record_store_checkpoint<'a>(
         &mut self,
         root: &std::path::Path,
         relative_dir: &str,
         observation_at: Ts,
-        limits: crate::live::recorder::checkpoint::RecorderCheckpointLimits,
-    ) -> Result<(), LiveError> {
+        publication: impl Into<crate::live::recorder::checkpoint::RecorderCheckpointPublication<'a>>,
+    ) -> Result<crypto_store::ledger::CheckpointFile, LiveError> {
         self.check_health()?;
         let result = self.session.record_store_checkpoint(
             &mut self.kernel,
@@ -244,7 +244,7 @@ impl RecoveredDecisionRecorder<'_> {
             root,
             relative_dir,
             observation_at,
-            limits,
+            publication,
         );
         self.latch(result)
     }

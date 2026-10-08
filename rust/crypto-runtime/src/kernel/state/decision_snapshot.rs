@@ -54,6 +54,8 @@ pub struct DecisionStateSnapshot {
     pub authority: AuthorityState,
     pub package_registry: RegistryOwnerSnapshot,
     pub last_inbox_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "crypto_store::retention::RetentionAuditCursor::is_origin")]
+    pub retention_audit: crypto_store::retention::RetentionAuditCursor,
     pub capabilities: Vec<((Option<Symbol>, Capability), CapabilityState)>,
     pub campaigns: Vec<CampaignStateSnapshot>,
     pub orders: Vec<(Digest32, StageOrderSnapshot)>,
@@ -99,6 +101,7 @@ impl DecisionState {
                 .capture_owner_snapshot(at)
                 .map_err(refused)?,
             last_inbox_seq: self.last_inbox_seq,
+            retention_audit: self.retention_audit,
             capabilities: self.capabilities.iter().map(|(k, v)| (*k, *v)).collect(),
             campaigns: self
                 .campaigns
@@ -230,6 +233,7 @@ impl DecisionState {
             authority: s.authority,
             package_registry,
             last_inbox_seq: s.last_inbox_seq,
+            retention_audit: s.retention_audit,
             capabilities: ordered_map(s.capabilities)?,
             campaigns,
             orders,

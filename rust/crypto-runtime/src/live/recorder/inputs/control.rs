@@ -6,6 +6,21 @@ use super::*;
 mod tests;
 
 impl DecisionInputs {
+    pub(in crate::live::recorder) fn has_pending_retention_audit(
+        &self,
+        fact: &crypto_store::retention::RetentionAuditFact,
+    ) -> Result<bool, LiveError> {
+        self.check_failure()?;
+        match self.pending.iter().find_map(|pending| match &pending.body {
+            EventPayload::RetentionAudit(old) if old.previous.line == fact.previous.line => Some(old),
+            _ => None,
+        }) {
+            Some(old) if old == fact => Ok(true),
+            Some(_) => Err(LiveError::frame("pending retention audit identity changed")),
+            None => Ok(false),
+        }
+    }
+
     /// Separate original package body; the kill payload allowlist and its cursor stay unchanged.
     pub(in crate::live::recorder) fn append_package_activation(
         &mut self,
@@ -89,6 +104,13 @@ impl DecisionInputs {
             ));
         }
         let source = match &body {
+            EventPayload::RetentionAudit(fact) => {
+                fact.next_cursor(receipt).map_err(LiveError::frame)?;
+                if self.has_pending_retention_audit(fact)? {
+                    return Ok(false);
+                }
+                Some(fact.source_time().map_err(LiveError::frame)?)
+            }
             EventPayload::Operator(command) => {
                 if command.requested_at_us > receipt {
                     return Err(LiveError::frame("future operator command"));

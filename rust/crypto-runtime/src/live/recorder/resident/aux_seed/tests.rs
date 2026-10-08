@@ -229,7 +229,7 @@ fn selected_provider_flags_restore_from_original_without_current_registry_and_qu
     spec.mmr_table = root.path().join("absent-mmr");
     DataAxisSwitches::default().apply(&mut spec.policies.context);
     let restored = OriginalAuxiliaryInputs::read_artifact_selected(
-        &mut spec, root.path(), &pointer, &genesis, codec(), owners(),
+        &mut spec, root.path(), &pointer, &genesis, codec(), owners(), &CheckpointReadControl::default(),
     )?;
     let switches = spec.policies.context;
     assert!(switches.sentiment && switches.liquidity && switches.cot && switches.oi_aggregate);
@@ -239,7 +239,7 @@ fn selected_provider_flags_restore_from_original_without_current_registry_and_qu
 
     spec.policies.margin_source_limit += 1;
     let refused = OriginalAuxiliaryInputs::read_artifact_selected(
-        &mut spec, root.path(), &pointer, &genesis, codec(), owners(),
+        &mut spec, root.path(), &pointer, &genesis, codec(), owners(), &CheckpointReadControl::default(),
     ).err().ok_or("changed native source quota must reject original artifact")?;
     assert!(refused.to_string().contains("margin_source_limit"), "{refused}");
     Ok(())

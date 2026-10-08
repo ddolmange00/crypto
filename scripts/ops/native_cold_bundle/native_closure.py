@@ -14,11 +14,17 @@ from .receipt_inventory import (
     origin_relative, read_canonical_physical, read_json, read_native_relative,
     read_toml, require, tagged_digest, validate_physical, byte_size,
 )
+from .checkpoint_closure import add_checkpoint
 
 def read_tape_closure(closure: Closure, pins: dict) -> dict:
     active = origin_relative(closure.origin, pins["active_tape_origin"])
     sealed = origin_relative(closure.origin, pins["sealed_tape_origin"])
     archive = origin_relative(closure.origin, pins["archive_origin"])
+    # Native audit cursors refer to this source even when Tape has no archive binding yet.
+    # The publisher holds this existing archive writer lease throughout inventory and copy.
+    if (closure.root / archive / "retention_log.jsonl").exists():
+        closure.add(archive + "/.writer.lock", "s", maximum=CONFIG_BYTES)
+        closure.add(archive + "/retention_log.jsonl", "s")
     catalog_relative = sealed + "/_catalog.json"
     catalog_path = closure.add(catalog_relative, "i", maximum=CATALOG_BYTES)
     catalog = read_json(catalog_path, CATALOG_BYTES, closure.files[catalog_relative].sha256)
@@ -148,9 +154,6 @@ def read_archive_closure(closure: Closure, binding: dict, archive: str, active: 
                 "original archive job ID differs")
         closure.add(archive + "/" + expected, "h", expected={"sha256": job["dst_sha256"],
                     "bytes": job["dst_bytes"]}, maximum=PARQUET_BYTES)
-    log = closure.root / archive / "retention_log.jsonl"
-    if log.exists():
-        closure.add(archive + "/retention_log.jsonl", "s")
     held = sum(entry.bytes for entry in closure.files.values() if entry.relative.startswith(archive + "/"))
     require(held <= byte_size(closure.bounds.stores["s"]["cap"]["bytes"]),
             "selected archive tier exceeds original cap")
@@ -174,9 +177,11 @@ def validate_native_pins(pins: dict, args, config_sha: str) -> None:
 
 def validate_closed_report(report: dict, run_key: str) -> None:
     require(report["schema"] == "crypto.v3.resident_run.v1" and report["run_key"] == run_key
-            and report["runtime_error"] is None and report["phase"] != "FAILED"
-            and report["confirmed_phase"] in ("DECISION", "Decision") and report["committed_cuts"] > 0
-            and report["checkpoint_writes"] > 0 and report["stop_reason"] == "DurationElapsed"
+            and report["runtime_error"] is None and report["phase"] in ("CLOSED", "Closed")
+            and report["confirmed_phase"] in ("DECISION", "Decision")
+            and integer(report["committed_cuts"], "resident committed cuts", 1) > 0
+            and integer(report["checkpoint_writes"], "resident checkpoint writes", 1) > 0
+            and report["stop_reason"] == "DurationElapsed"
             and integer(report["ended_at_us"], "resident end")
             - integer(report["started_at_us"], "resident start") >= APPROVED_DURATION_US,
             "approved 2h normally closed resident report required")
@@ -184,6 +189,44 @@ def validate_closed_report(report: dict, run_key: str) -> None:
     require(tape["observed"] is True and tape["in_flight"] is False
             and tape["completion_ready"] is False and tape["error"] is None,
             "resident Tape maintenance has outstanding/error state")
+
+
+def validate_closed_ledger(report: dict, metadata: dict) -> None:
+    """Bind the successful run to this stopped source, before creating any replica files.
+
+    SQL metadata remains pending native authentication; this is not DecisionHash recomputation.
+    A same-RunKey report from an earlier run cannot certify a different final CP or chain.
+    """
+    validate_closed_report(report, metadata["genesis_run_key"])
+    observation, economics = report.get("checkpoint_observation"), report.get("economics")
+    require(isinstance(observation, dict) and isinstance(economics, dict),
+            "closed report lacks checkpoint/economic final-state binding")
+    checkpoint, tail = metadata["checkpoint"], metadata["tail"]
+    head = digest(report["decision_hash"])
+    require(observation.get("file") == checkpoint["file"]
+            and integer(observation.get("writes"), "observed checkpoint writes", 1)
+            == report["checkpoint_writes"],
+            "closed report checkpoint differs from current original ledger")
+    require(checkpoint["chain_head"] == tail["chain_head"] == head
+            and economics.get("chain_head") == head
+            and integer(economics.get("chain_seq"), "closed economic chain ordinal")
+            == checkpoint["chain_ordinal"] == tail["chain_ordinal"],
+            "closed report chain differs from current original ledger")
+    started = integer(report["started_at_us"], "resident start")
+    ended = integer(report["ended_at_us"], "resident end")
+    decision = integer(report.get("decision_at_us"), "closed decision time")
+    observed = integer(observation.get("observed_at_us"), "observed checkpoint time")
+    checkpoint_at = integer(checkpoint["available_at_us"], "original checkpoint time")
+    tail_at = integer(tail["available_at_us"], "original ledger tail time")
+    require(started <= decision <= checkpoint_at <= observed <= ended
+            and started <= tail_at <= ended,
+            "closed report does not cover original final checkpoint/ledger time")
+    require(integer(economics.get("as_of_us"), "closed economic time") == decision
+            and economics.get("prefix_confirmed") is True
+            and "writer_failure" in economics and economics["writer_failure"] is None
+            and integer(economics.get("queued_rows"), "closed queued rows") == 0
+            and integer(economics.get("pending_boundaries"), "closed pending boundaries") == 0,
+            "closed report native prefix is not completely confirmed")
 
 
 def read_closure(args, resources: dict, policy: dict, bounds: Bounds):
@@ -254,14 +297,7 @@ def add_original_inputs(closure: Closure, paths: dict, args) -> None:
             and original["schema"] == "crypto.v3.ResidentOriginalInputs.v1"
             and original["genesis"] == genesis, "original seed/aux/genesis identity differs")
     for key in ("seed", "auxiliary"):
-        pointer = original[key]
-        relative = "/".join(part for part in (paths["checkpoint_root"], normal_relative(pointer["path"])) if part)
-        owned = "/".join(part for part in (paths["checkpoint_root"],
-                         normal_relative(closure.config["checkpoint_directory"])) if part)
-        require(PurePosixPath(relative).is_relative_to(PurePosixPath(owned)),
-                "original seed/aux pointer outside descriptor owner")
-        closure.add(relative, "b", expected=pointer, maximum=closure.config["max_checkpoint_file_bytes"],
-                    artifact=True)
+        add_checkpoint(closure, paths["checkpoint_root"], original[key])
     closure.add(paths["holdout_ledger"], "d", maximum=byte_size(closure.bounds.stores["d"]["cap"]["bytes"]))
     closure.add(paths["storage_policy"], "metadata", expected={"sha256": args.policy_sha256,
                 "bytes": (Path(args.policy_root) / args.policy).stat().st_size}, maximum=closure.bounds.text)

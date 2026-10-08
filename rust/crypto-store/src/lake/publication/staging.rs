@@ -11,6 +11,7 @@ impl PublicationHistory {
         lineage: Option<(&str, i64)>,
     ) -> Result<(), LakeError> {
         let directory = self.root.join(super::super::STAGING_DIR);
+        budget.check(&directory)?;
         match fs::symlink_metadata(&directory) {
             Ok(metadata) if !metadata.file_type().is_dir() => {
                 return Err(refuse(
@@ -28,6 +29,7 @@ impl PublicationHistory {
             Err(e) => return Err(LakeError::io(&directory)(e)),
         };
         for entry in entries {
+            budget.check(&directory)?;
             let entry = entry.map_err(LakeError::io(&directory))?;
             budget.jobs = budget
                 .jobs
@@ -56,6 +58,7 @@ impl PublicationHistory {
             }
             budget.file(&path.join(super::super::JOB_FILE), None)?;
             let staged = load_staging_job(&path)?;
+            budget.check(&path)?;
             let job = &staged.job;
             // Still authenticated above (job file, bounded enumeration); its rows are simply not
             // this lineage's publication evidence (`PublicationHistory::load_for_capture`).
@@ -146,7 +149,8 @@ fn read_job<R: LakeRow>(
         {
             return Err(refuse(&path, "publication staging row budget exceeded"));
         }
-        let mut reader = StagedFileReader::<R>::open(&path, &staged.schema)?;
+        let mut reader =
+            StagedFileReader::<R>::open_controlled(&path, &staged.schema, &budget.control)?;
         let mut count = 0u64;
         let mut first = None;
         let mut last = None;
@@ -158,6 +162,7 @@ fn read_job<R: LakeRow>(
                 return Err(refuse(&path, "staging declared row count differs"));
             }
             for (index, row) in rows.into_iter().enumerate() {
+                budget.check(&path)?;
                 check.validate(&path, offset + index as u64, &row)?;
                 first.get_or_insert(row.open_time_us());
                 last = Some(row.open_time_us());
@@ -170,6 +175,7 @@ fn read_job<R: LakeRow>(
             }
         }
         let (sha256, bytes) = reader.finish()?;
+        budget.check(&path)?;
         if sha256 != file.sha256
             || i64::try_from(bytes).ok() != Some(file.bytes)
             || i64::try_from(count).ok() != Some(file.rows)

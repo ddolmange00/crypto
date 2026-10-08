@@ -114,6 +114,11 @@ impl FunnelLedger {
         &self.stage_reasons
     }
 
+    /// Original creation refusals, separately counted from attempts on existing cards.
+    pub fn creation_refusals(&self) -> &BTreeMap<String, u64> {
+        &self.dropped
+    }
+
     /// The identity report; `open_cards` = the books' open cards now (cross-check).
     pub fn build_report(&self, open_cards: Option<u64>) -> FunnelReport {
         let dropped_total: u64 = self.dropped.values().sum();

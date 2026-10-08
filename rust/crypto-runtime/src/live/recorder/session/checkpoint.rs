@@ -1,7 +1,8 @@
 //! Capture under the same exclusive native owner borrow, then fsync before pointer publication.
 use super::*;
 use crate::live::recorder::checkpoint::{
-    CapturedRecorderCheckpoint, RecorderCheckpointLimits, refuse, session_budget,
+    CapturedRecorderCheckpoint, RecorderCheckpointLimits, RecorderCheckpointPublication, refuse,
+    session_budget,
 };
 use crate::live::recorder::sink::{StoreRollupSink, StoreSinkSnapshot};
 use std::path::Path;
@@ -64,20 +65,31 @@ impl DecisionSession<'_, '_> {
         limits: RecorderCheckpointLimits,
     ) -> Result<(), LiveError> {
         let captured = self.capture_recorder_checkpoint(core, observation_at, limits)?;
-        self.publish_checkpoint(core, captured, root, relative_dir, limits)
+        self.publish_checkpoint(core, captured, root, relative_dir, limits.into())
+            .map(|_| ())
     }
 
-    pub fn record_store_checkpoint(
+    pub fn record_store_checkpoint<'a>(
         &mut self,
         core: &mut RecorderCore,
         sink: &StoreRollupSink,
         root: &Path,
         relative_dir: &str,
         observation_at: Ts,
-        limits: RecorderCheckpointLimits,
-    ) -> Result<(), LiveError> {
+        publication: impl Into<RecorderCheckpointPublication<'a>>,
+    ) -> Result<crypto_store::ledger::CheckpointFile, LiveError> {
+        let publication = publication.into();
+        let limits = publication.limits;
+        let began = std::time::Instant::now();
         let captured = self.capture_store_checkpoint(core, sink, observation_at, limits)?;
-        self.publish_checkpoint(core, captured, root, relative_dir, limits)
+        let capture_ms = began.elapsed().as_millis();
+        let file = self.publish_checkpoint(core, captured, root, relative_dir, publication)?;
+        eprintln!(
+            "recorder decision checkpoint committed capture_validate_ms={} total_ms={}",
+            capture_ms,
+            began.elapsed().as_millis()
+        );
+        Ok(file)
     }
 
     fn publish_checkpoint(
@@ -86,15 +98,23 @@ impl DecisionSession<'_, '_> {
         captured: CapturedRecorderCheckpoint,
         root: &Path,
         relative_dir: &str,
-        limits: RecorderCheckpointLimits,
-    ) -> Result<(), LiveError> {
-        let file = captured.write_file(root, relative_dir, limits.artifact)?;
-        if let Err(error) = self.kernel.record_checkpoint(file, captured.reference_at()) {
+        publication: RecorderCheckpointPublication<'_>,
+    ) -> Result<crypto_store::ledger::CheckpointFile, LiveError> {
+        let file = captured.write_file_with_basis(
+            root,
+            relative_dir,
+            publication.limits.artifact,
+            publication.basis,
+        )?;
+        if let Err(error) = self
+            .kernel
+            .record_checkpoint(file.clone(), captured.reference_at())
+        {
             let detail = error.to_string();
             self.failed = Some(detail.clone());
             core.decision_failure = Some(detail);
             return Err(refuse(error));
         }
-        Ok(())
+        Ok(file)
     }
 }

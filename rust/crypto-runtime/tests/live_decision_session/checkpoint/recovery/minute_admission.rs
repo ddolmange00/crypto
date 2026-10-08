@@ -14,6 +14,9 @@ use crypto_runtime::live::ingest::{
 use crypto_runtime::live::recorder::checkpoint::recovery::recover_recorder_from_checkpoint_guarded;
 use crypto_runtime::live::recorder::decision_sink::IngestSequenceSink;
 use crypto_store::holdout::HoldoutLedger;
+use crypto_store::lake::{
+    PublicationBudget, PublicationHistory, PublicationRequest, StagingWindow,
+};
 
 fn history() -> Fallible<Vec<OwnedSymbolSource<'static>>> {
     let mut seeds = sources()?;
@@ -417,6 +420,19 @@ fn guarded_original_pages_cold_and_wal_match_native_owner_once_including_covered
         )?;
         assert_eq!(recovered.completed_steps(), 3);
         assert_eq!(recovered.inputs().write_ahead_cuts(), 0);
+        // Recovery used to advance only the backfill proof. A fresh core snapshot then
+        // refused a finished proof whose actual mark selector still stopped a minute short.
+        let restored_core = recovered
+            .checkpoint_core()
+            .capture_snapshot_checked(original.at, limits().live)?;
+        for (_, selector) in &restored_core.selectors {
+            let proof = selector.backfill.as_ref().ok_or("restored source proof")?;
+            assert!(proof.finished);
+            assert_eq!(
+                selector.last_emitted.map(|open| open.0 + MINUTE),
+                Some(proof.through.0)
+            );
+        }
         assert_eq!(
             serde_json::to_vec(
                 recovered
@@ -457,6 +473,82 @@ fn guarded_original_pages_cold_and_wal_match_native_owner_once_including_covered
         )?;
         assert_eq!(recovered.completed_steps(), 3);
         assert_eq!(ledger.verify()?, before);
+        drop(tape_writer);
+        // A real replacement owner must adopt the WAL-selected rows, checkpoint again,
+        // and survive another cold load. A proof-only repair failed before this boundary.
+        let published = || -> Fallible<_> {
+            Ok(PublicationHistory::load(
+                &PublicationRequest {
+                    lake_root: &original.root.path().join("lake"),
+                    window: StagingWindow {
+                        t0_us: SYNTH_START.div_euclid(Dur::HOUR.0) * Dur::HOUR.0,
+                        t1_us: original.at.0.div_euclid(MINUTE) * MINUTE,
+                    },
+                    cutoff_us: original.at.0,
+                    budget: PublicationBudget {
+                        max_rows: 1000,
+                        max_files: 100,
+                        max_jobs: 100,
+                        max_bytes: 64 << 20,
+                    },
+                },
+                &guard()?,
+            )?)
+        };
+        let open_sink = || {
+            StoreRollupSink::open(
+                store_config(original.root.path()),
+                &RecorderPolicy::initial(),
+                Box::new(PlentyOfSpace),
+            )
+        };
+        let mut market = recovered.begin_market_reconciliation(
+            open_sink()?,
+            published()?,
+            original.at,
+            limits().live,
+        )?;
+        market.record_store_checkpoint(
+            *writer(&path, &config)?,
+            original.root.path(),
+            "recovered",
+            original.at,
+            limits(),
+        )?;
+        let pointer = ledger.verify()?.last_seq;
+        assert_eq!(ledger.verify()?.chain, before.chain);
+        drop(market);
+        let tape = TapeReader::open(&original.root.path().join("tape"))?;
+        let input = recovery_input(
+            original.root.path(),
+            &ledger,
+            pointer,
+            &tape,
+            physical_end(&tape)?,
+        );
+        let recovered = recover_recorder_from_checkpoint_guarded(
+            &config,
+            history()?,
+            &input,
+            Ts(SYNTH_START),
+            &resident_policy(),
+            limits().live,
+            &guard()?,
+        )?;
+        let mut market = recovered.begin_market_reconciliation(
+            open_sink()?,
+            published()?,
+            original.at,
+            limits().live,
+        )?;
+        market.record_store_checkpoint(
+            *writer(&path, &config)?,
+            original.root.path(),
+            "recovered",
+            original.at,
+            limits(),
+        )?;
+        assert_eq!(ledger.verify()?.chain, before.chain);
     }
     Ok(())
 }

@@ -17,6 +17,9 @@ pub struct KernelInputSnapshot {
     pub btc_states: Vec<BtcZoneState>,
     pub quarantine: QuarantineBookSnapshot,
     pub funnel: FunnelLedgerSnapshot,
+    /// Older artifacts have no current-candidate evidence; empty means unobserved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scenario_evaluations: Vec<super::scenario_observation::ScenarioEvaluation>,
 }
 
 fn refuse(error: impl std::fmt::Display) -> KernelError {
@@ -38,6 +41,7 @@ impl Kernel<'_> {
             btc_states: self.btc_states.clone(),
             quarantine: self.quarantine.capture_snapshot(),
             funnel: self.funnel.capture_snapshot(),
+            scenario_evaluations: self.scenario_evaluations.clone(),
         })
     }
 
@@ -71,6 +75,17 @@ impl Kernel<'_> {
             return Err(refuse("BTC state time/TF/order differs"));
         }
         let quarantine = s.quarantine.restore_checked(limits).map_err(refuse)?;
+        super::scenario_observation::validate_snapshot(
+            &s.scenario_evaluations,
+            at,
+            limits,
+            &self
+                .lanes
+                .iter()
+                .map(|lane| lane.symbol())
+                .collect::<Vec<_>>(),
+        )
+        .map_err(refuse)?;
         let funnel = s.funnel.restore_checked(limits).map_err(refuse)?;
         let mut symbols = Vec::with_capacity(s.symbols.len());
         for (saved, lane) in s.symbols.into_iter().zip(&self.lanes) {
@@ -93,6 +108,7 @@ impl Kernel<'_> {
         self.btc_states = s.btc_states;
         self.quarantine = quarantine;
         self.funnel = funnel;
+        self.scenario_evaluations = s.scenario_evaluations;
         Ok(())
     }
 }

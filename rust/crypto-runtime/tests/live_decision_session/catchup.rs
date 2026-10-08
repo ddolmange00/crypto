@@ -338,7 +338,7 @@ fn full_original_partial_checkpoint_preserves_rows_and_reports_capacity_failure(
     session.arm_closed_minute_catchup(&mut core, now)?;
     let error = session
         .prepare_closed_minute_command(&mut core, &guard()?, 1500, now)
-        .unwrap_err();
+        .err().ok_or("invalid catchup unexpectedly admitted")?;
     assert!(
         error
             .to_string()
@@ -382,7 +382,7 @@ fn original_scalar_internal_hole_and_incomplete_window_fail_before_consumption()
     )?;
     let denied = session
         .prepare_closed_minute_command(&mut core, &locked, 1500, now)
-        .unwrap_err();
+        .err().ok_or("locked catchup unexpectedly admitted")?;
     assert!(denied.to_string().contains("FINAL_LOCK"));
     assert!(session.read_pending_closed_minute_admission()?.is_none());
     assert_eq!(session.committed_cuts(), 0);

@@ -23,8 +23,8 @@ use super::{
 };
 use crate::lake::live_staging::compute_tree_bytes;
 use crate::retention::budget::validate_storage_budget;
-use crate::retention::compute_seal;
 use crate::retention::durable::{HashingWriter, sync_parent_dir, temp_path_of};
+use crate::retention::rows::LogicalHasher;
 use crate::tape::record::encode_record;
 use crate::tape::{SegmentEnd, TAPE_SCHEMA, TapeError, TapePrefix, TapeReader, physical_row_bytes};
 
@@ -118,11 +118,15 @@ pub(super) fn seal_hour(
             "hour sources exceed their byte bound".into(),
         ));
     }
-    let scan = TapeReader::from_active_segments(hour_segments, previous_seq).scan()?;
+    let mut selected_prefix = previous_prefix;
+    let (scan, proofs) = TapeReader::from_active_segments(hour_segments, previous_seq)
+        .scan_closed_sources(&mut selected_prefix, |_| Ok(()))?;
     let selected: Vec<_> = scan.iter().filter(|s| s.id.is_same_hour(&id)).collect();
     if selected.is_empty()
         || selected.len() > limits.max_sources_per_hour
-        || selected.iter().any(|s| s.end != SegmentEnd::Terminated)
+        || selected
+            .iter()
+            .any(|s| matches!(s.end, SegmentEnd::TornTail { .. }))
     {
         return Err(TapeError::Policy(
             "hour has no sources, too many sources, or an unclosed/torn segment".into(),
@@ -196,21 +200,38 @@ pub(super) fn seal_hour(
             "physical Tape prefix changed before seal".into(),
         ));
     }
-    let seal = compute_seal(&paths).map_err(|e| TapeError::Policy(e.to_string()))?;
-    if seal.schema.fields() != TAPE_SCHEMA.fields() || seal.row_count != rows {
+    // Reuse the same original-writer source verifier as bounded parts. General lake
+    // retention still requires EOS; only a Tape source authenticated under this lease
+    // may end at a complete-message EOF after a writer crash.
+    let mut logical =
+        LogicalHasher::try_new(&TAPE_SCHEMA).map_err(|e| TapeError::Policy(e.to_string()))?;
+    for proof in &proofs {
+        super::part::inspect_source(
+            &proof.id.path(&catalog.active_root)?,
+            proof,
+            &mut logical,
+            job,
+            control,
+        )?;
+    }
+    let (logical_rows, logical_hash) = logical.finalize();
+    if logical_rows != rows {
         return Err(TapeError::Policy(
             "sealed source schema or row count changed".into(),
         ));
     }
     let originals = selected
         .iter()
-        .zip(&seal.sources)
-        .map(|(summary, source)| {
+        .map(|summary| {
+            let bound = fs::metadata(&summary.path)
+                .map_err(TapeError::io(&summary.path))?
+                .len();
+            let (sha256, bytes) =
+                hash_file(&summary.path, job.io.clone(), ReadKind::Source, bound)?;
             Ok(SealedTapeSource {
                 segment: summary.id.seg,
-                bytes: u64::try_from(source.bytes)
-                    .map_err(|_| TapeError::Policy("negative source size".into()))?,
-                sha256: source.sha256.clone(),
+                bytes,
+                sha256,
             })
         })
         .collect::<Result<Vec<_>, TapeError>>()?;
@@ -222,7 +243,7 @@ pub(super) fn seal_hour(
         last_seq,
         rows,
         sources: originals,
-        logical_hash: seal.logical_hash.clone(),
+        logical_hash,
         parquet_sha256: "0".repeat(64),
         parquet_bytes: limits.max_parquet_bytes_per_hour,
         prefix_before: prefix_before

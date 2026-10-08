@@ -22,6 +22,7 @@ fn input<'a>(
         .ok_or("Tape end")?
         .tape_seq;
     Ok(CheckpointRecovery {
+        read_control: Default::default(),
         ledger,
         checkpoint_root: root,
         checkpoint_seq: seq,

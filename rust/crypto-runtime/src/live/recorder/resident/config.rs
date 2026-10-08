@@ -16,6 +16,8 @@ use crate::live::recorder::{RecorderPolicy, inputs::DecisionInputPolicy};
 use crate::replay::{ReplayError, kernel_run::KernelRunSpec};
 
 const MAX_CONFIG_BYTES: u64 = 128 << 10;
+/// # unverified initial: fixed-capacity storage indices only, never native trading/history state.
+pub(super) const CHECKPOINT_REUSE_INDEX_BYTES: usize = 16 << 20;
 
 fn initial_margin_source_limit() -> usize {
     crate::kernel::INITIAL_MARGIN_SOURCE_LIMIT

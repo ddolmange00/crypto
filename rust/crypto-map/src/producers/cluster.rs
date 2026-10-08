@@ -263,4 +263,18 @@ impl<'a> ZoneBook<'a> {
             live_members: live.map(|zone| zone.members.len()).sum(),
         }
     }
+
+    /// Current-cut readers need only the final revision. Immutable snapshots already handed to
+    /// other readers stay intact through COW; original seed/Tape remains the historical source.
+    pub(crate) fn retain_current_revisions(&mut self) {
+        let lineages = Arc::make_mut(&mut self.lineages);
+        for lineage in lineages {
+            if lineage.revisions.len() > 1
+                && let Some(last) = lineage.revisions.pop()
+            {
+                // Release both the prefix's nested allocations and the old Vec capacity.
+                lineage.revisions = vec![last];
+            }
+        }
+    }
 }

@@ -7,12 +7,11 @@ use crypto_domain::num::{Dur, Ts};
 use crypto_domain::time::Tf;
 use serde::{Deserialize, Serialize};
 
-use super::{BarAggregator, SEALING_TFS, find_sealed_overlap, validate_derived_tf};
+use super::{AggregationScope, BarAggregator, find_sealed_overlap};
 use crate::bars::aggregate::compute_interval;
-use crate::bars::{
-    BarError, BarStatus, Coverage, DERIVED_TFS, DerivedInterval, EmptyIntervalSemantics,
-};
+use crate::bars::{BarError, BarStatus, Coverage, DerivedInterval, EmptyIntervalSemantics};
 
+/// Full-history scope stays v1. Intraday-only owners emit v2 and need their explicit reader.
 pub const BAR_AGGREGATOR_SNAPSHOT_VERSION: u32 = 1;
 
 fn identity_value<T: Serialize>(hash: &mut TaggedHasher, value: &T) -> Result<(), ContractError> {
@@ -52,13 +51,13 @@ impl BarAggregator {
         identity_value(
             &mut hash,
             &(
-                BAR_AGGREGATOR_SNAPSHOT_VERSION,
+                self.scope.snapshot_version(),
                 self.source,
                 Tf::M1,
                 self.target.series_id,
                 self.target.semantics,
-                DERIVED_TFS,
-                SEALING_TFS,
+                self.scope.derived(),
+                self.scope.sealing(),
                 self.first_minute,
                 self.boundary,
             ),
@@ -83,6 +82,7 @@ pub struct BarIntervalKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// Legacy wire name: D1-aligned for v1; M15-aligned for intraday v2.
 pub struct SealedDayRange {
     pub start: Ts,
     pub end: Ts,
@@ -142,12 +142,12 @@ fn validate_order<T: Ord>(previous: &mut Option<T>, next: T) -> Result<(), BarEr
 impl BarAggregator {
     pub fn capture_snapshot(&self) -> BarAggregatorSnapshot {
         BarAggregatorSnapshot {
-            schema_version: BAR_AGGREGATOR_SNAPSHOT_VERSION,
+            schema_version: self.scope.snapshot_version(),
             source: self.source,
             source_tf: Tf::M1,
             derived_series: self.target.series_id,
             semantics: self.target.semantics,
-            derived_tfs: DERIVED_TFS.to_vec(),
+            derived_tfs: self.scope.derived().to_vec(),
             minutes: self
                 .minutes
                 .values()
@@ -175,14 +175,35 @@ impl BarAggregator {
 
     /// Builds a fresh aggregator atomically; malformed snapshots never alter an existing instance.
     pub fn restore_snapshot_checked(snapshot: BarAggregatorSnapshot) -> Result<Self, BarError> {
-        let mut restored = Self::new(snapshot.source)?;
+        Self::restore_scoped_snapshot(snapshot, false)
+    }
+
+    /// Only an intraday consumer can accept v2; v1 is restored unchanged for an explicit
+    /// one-way migration on its next input. Full bar/history owners continue to require v1.
+    pub fn restore_intraday_snapshot_checked(
+        snapshot: BarAggregatorSnapshot,
+    ) -> Result<Self, BarError> {
+        Self::restore_scoped_snapshot(snapshot, true)
+    }
+
+    fn restore_scoped_snapshot(
+        snapshot: BarAggregatorSnapshot,
+        intraday: bool,
+    ) -> Result<Self, BarError> {
         require(
-            snapshot.schema_version == BAR_AGGREGATOR_SNAPSHOT_VERSION,
+            snapshot.schema_version == BAR_AGGREGATOR_SNAPSHOT_VERSION
+                || (intraday
+                    && snapshot.schema_version == AggregationScope::Intraday.snapshot_version()),
             "unsupported schema version",
         )?;
+        let mut restored = if snapshot.schema_version == BAR_AGGREGATOR_SNAPSHOT_VERSION {
+            Self::new(snapshot.source)?
+        } else {
+            Self::new_intraday(snapshot.source)?
+        };
         require(
             snapshot.source_tf == Tf::M1
-                && snapshot.derived_tfs.as_slice() == DERIVED_TFS.as_slice(),
+                && snapshot.derived_tfs.as_slice() == restored.scope.derived(),
             "timeframe contract differs",
         )?;
         require(
@@ -219,9 +240,9 @@ impl BarAggregator {
         for range in ranges {
             require(
                 range.start < range.end
-                    && Tf::D1.is_bar_open(range.start)?
-                    && Tf::D1.is_bar_open(range.end)?,
-                "sealed ranges must contain whole UTC days",
+                    && self.scope.seal_unit().is_bar_open(range.start)?
+                    && self.scope.seal_unit().is_bar_open(range.end)?,
+                "sealed ranges must contain whole source intervals",
             )?;
             require(
                 previous_end.is_none_or(|end| end < range.start),
@@ -230,8 +251,11 @@ impl BarAggregator {
             let boundary = self.boundary.ok_or(BarError::InvalidSnapshot {
                 reason: "sealed state requires a boundary",
             })?;
-            let last_day = range.end.checked_sub(Dur::DAY)?;
-            for tf in SEALING_TFS {
+            let last_day = self
+                .scope
+                .seal_unit()
+                .bar_open(range.end.checked_sub(Dur::MINUTE)?)?;
+            for &tf in self.scope.sealing() {
                 require(
                     tf.bar_close(tf.bar_open(last_day)?)? <= boundary,
                     "sealed day has an open sealing interval",
@@ -250,7 +274,7 @@ impl BarAggregator {
     fn restore_pending(&mut self, pending: Vec<BarIntervalKey>) -> Result<(), BarError> {
         let mut previous = None;
         for key in pending {
-            validate_derived_tf(key.tf)?;
+            self.validate_derived_tf(key.tf)?;
             let close = key.tf.bar_close(key.open_time)?;
             validate_order(&mut previous, (key.tf, key.open_time))?;
             require(
@@ -300,6 +324,8 @@ impl BarAggregator {
                             .is_some(),
                     "first minute is neither retained nor sealed",
                 )?;
+                // A migrated v1 owner may already have sealed the initial partial UTC day
+                // under NO_TRADE. Preserve that original witness in the narrower scope.
                 let first_day = Tf::D1.bar_open(first)?;
                 require(
                     self.minutes.keys().all(|&open| open >= first)
@@ -310,7 +336,7 @@ impl BarAggregator {
         }
         // Every retained source interval is either dirty, materialized, or frozen by retention.
         for &minute in self.minutes.keys() {
-            for tf in DERIVED_TFS {
+            for &tf in self.scope.derived() {
                 let open = tf.bar_open(minute)?;
                 let close = tf.bar_close(open)?;
                 if find_sealed_overlap(&self.sealed, open, close).is_none() {
@@ -380,7 +406,7 @@ impl DerivedIntervalSnapshot {
     }
 
     fn restore(self, aggregator: &BarAggregator) -> Result<DerivedInterval, BarError> {
-        validate_derived_tf(self.tf)?;
+        aggregator.validate_derived_tf(self.tf)?;
         let close = self.tf.bar_close(self.open_time)?;
         let boundary = aggregator.boundary.ok_or(BarError::InvalidSnapshot {
             reason: "materialized state requires a boundary",

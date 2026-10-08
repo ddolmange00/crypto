@@ -29,6 +29,7 @@ use super::sealed::{
 };
 use super::segment::{MAX_SEGMENT_INDEX, SegmentId, TAPE_WRITER_LOCK};
 use super::{TapePrefix, physical_row_bytes};
+use crate::checkpoint::CheckpointReadControl;
 use crate::lake::ZoneCap;
 use crate::lake::live_staging::compute_tree_bytes;
 use crate::ledger::LedgerError;
@@ -110,7 +111,15 @@ impl TapeWriter {
     /// Takes `<root>/.writer.lock`, scans the existing segments (continuity checked) and
     /// continues after the last complete record. No segment is opened until the first append.
     pub fn open(root: &Path, options: TapeOptions) -> Result<TapeWriter, TapeError> {
-        Self::open_composed(root, options, None, None, None)
+        Self::open_controlled(root, options, &Default::default())
+    }
+
+    pub fn open_controlled(
+        root: &Path,
+        options: TapeOptions,
+        control: &CheckpointReadControl,
+    ) -> Result<TapeWriter, TapeError> {
+        Self::open_composed(root, options, None, None, None, control)
     }
 
     /// Reopen the complete physical origin, with certified hourly files and active segments
@@ -140,6 +149,7 @@ impl TapeWriter {
             Some((sealed_root.to_path_buf(), limits)),
             None,
             None,
+            &Default::default(),
         )
     }
 
@@ -152,7 +162,15 @@ impl TapeWriter {
         limits: SealedTapeLimits,
         archive: super::sealed::TapeArchiveOwner,
     ) -> Result<TapeWriter, TapeError> {
-        Self::open_archive(root, sealed_root, options, limits, archive, None)
+        Self::open_archive(
+            root,
+            sealed_root,
+            options,
+            limits,
+            archive,
+            None,
+            &Default::default(),
+        )
     }
 
     /// Production admission additionally owns the entire declared row-s archive tier cap.
@@ -165,8 +183,38 @@ impl TapeWriter {
         archive: super::sealed::TapeArchiveOwner,
         admission: super::sealed::TapeArchiveAdmission,
     ) -> Result<TapeWriter, TapeError> {
+        Self::open_with_archive_admission_controlled(
+            root,
+            sealed_root,
+            options,
+            limits,
+            archive,
+            admission,
+            &Default::default(),
+        )
+    }
+
+    /// Same physical owner and guards. The startup probe is discarded before returning a writer.
+    pub fn open_with_archive_admission_controlled(
+        root: &Path,
+        sealed_root: &Path,
+        options: TapeOptions,
+        limits: SealedTapeLimits,
+        archive: super::sealed::TapeArchiveOwner,
+        admission: super::sealed::TapeArchiveAdmission,
+        control: &CheckpointReadControl,
+    ) -> Result<TapeWriter, TapeError> {
+        control.check().map_err(TapeError::io(root))?;
         admission.validate(&archive)?;
-        Self::open_archive(root, sealed_root, options, limits, archive, Some(admission))
+        Self::open_archive(
+            root,
+            sealed_root,
+            options,
+            limits,
+            archive,
+            Some(admission),
+            control,
+        )
     }
 
     fn open_archive(
@@ -176,7 +224,9 @@ impl TapeWriter {
         limits: SealedTapeLimits,
         archive: super::sealed::TapeArchiveOwner,
         admission: Option<super::sealed::TapeArchiveAdmission>,
+        control: &CheckpointReadControl,
     ) -> Result<TapeWriter, TapeError> {
+        control.check().map_err(TapeError::io(root))?;
         if options.sealed_through != 0 || options.zone.zone != HOURLY_TAPE_ZONE {
             return Err(TapeError::Policy(
                 "archive composition requires the full original shared Z2 owner".into(),
@@ -192,6 +242,7 @@ impl TapeWriter {
             Some((sealed_root.to_path_buf(), limits)),
             Some(archive),
             admission,
+            control,
         )
     }
 
@@ -201,7 +252,9 @@ impl TapeWriter {
         sealed: Option<(PathBuf, SealedTapeLimits)>,
         archive: Option<super::sealed::TapeArchiveOwner>,
         archive_admission: Option<super::sealed::TapeArchiveAdmission>,
+        control: &CheckpointReadControl,
     ) -> Result<TapeWriter, TapeError> {
+        control.check().map_err(TapeError::io(root))?;
         options.policy.validate()?;
         if let Some((_, limits)) = &sealed {
             limits.validate()?;
@@ -233,7 +286,8 @@ impl TapeWriter {
             }
         } else {
             TapeReader::open_after(root, options.sealed_through)?
-        };
+        }
+        .with_read_control(control);
         let last_sealed_hour = reader.last_sealed_hour();
         let last_certified_hour = reader.last_certified_hour();
         let (scan, proofs) =
@@ -247,6 +301,7 @@ impl TapeWriter {
             .unwrap_or(options.sealed_through);
         let active_bytes =
             compute_tree_bytes(root).map_err(|error| TapeError::Policy(error.to_string()))?;
+        control.check().map_err(TapeError::io(root))?;
         let sealed_bytes = sealed
             .as_ref()
             .map(|(root, _)| {
@@ -293,6 +348,7 @@ impl TapeWriter {
         if archive.is_some() {
             space.ensure_segment(0)?;
         }
+        control.check().map_err(TapeError::io(root))?;
         Ok(TapeWriter {
             root: root.to_path_buf(),
             policy: options.policy,
@@ -326,7 +382,7 @@ impl TapeWriter {
     }
 
     /// Earliest actual unsealed hour, only after every source closed and close+2m.
-    /// This checks cached native metadata only. An interrupted original blocks later hours;
+    /// This checks cached native metadata only. A torn original blocks later hours;
     /// an active source, grace wait, or in-flight job has no dispatchable candidate yet.
     pub fn next_closed_unsealed_hour(&self, now: Ts) -> Result<Option<SegmentId>, TapeError> {
         if self.prefix()?.first_seq != 1 {
@@ -350,7 +406,7 @@ impl TapeWriter {
         }
         if candidate.interrupted_source {
             return Err(TapeError::Policy(
-                "earliest unsealed Tape hour has an unclosed/torn original source".into(),
+                "earliest unsealed Tape hour has a torn original source".into(),
             ));
         }
         Ok(Some(candidate.hour))
@@ -405,6 +461,16 @@ impl TapeWriter {
         &self,
         read: impl FnOnce(&TapeReader) -> T,
     ) -> Result<T, TapeError> {
+        self.with_locked_reader_controlled(&Default::default(), read)
+    }
+
+    /// Lend the same immutable prefix with cancellation while retaining exclusive writer ownership.
+    pub fn with_locked_reader_controlled<T>(
+        &self,
+        control: &CheckpointReadControl,
+        read: impl FnOnce(&TapeReader) -> T,
+    ) -> Result<T, TapeError> {
+        control.check().map_err(TapeError::io(&self.root))?;
         let prefix = self.prefix()?;
         let reader = if let Some((sealed_root, limits)) = &self.sealed {
             if let Some(owner) = &self.archive {
@@ -415,7 +481,8 @@ impl TapeWriter {
         } else {
             TapeReader::open_after(&self.root, prefix.first_seq - 1)?
         };
-        Ok(read(&reader))
+        control.check().map_err(TapeError::io(&self.root))?;
+        Ok(read(&reader.with_read_control(control)))
     }
 
     /// Publish-only under this original writer's exclusive ownership. Runtime scheduling is
@@ -1212,6 +1279,7 @@ fn close_segment(mut segment: OpenSegment) -> Result<Option<ClosedSourceProof>, 
         rows: segment.rows,
         prefix_before: segment.prefix_before,
         prefix_after: segment.prefix_after,
+        terminated: true,
     }))
 }
 

@@ -203,7 +203,7 @@ impl TriggerSeries {
                 )?;
             }
         }
-        let aggregator = BarAggregator::restore_snapshot_checked(snapshot.aggregator)
+        let aggregator = BarAggregator::restore_intraday_snapshot_checked(snapshot.aggregator)
             .map_err(|error| KernelError::Batch(error.to_string()))?;
         Ok(Self {
             aggregator,

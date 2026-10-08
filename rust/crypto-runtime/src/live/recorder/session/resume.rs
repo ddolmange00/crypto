@@ -90,7 +90,7 @@ impl RecoveredDecisionSession {
     }
 
     #[allow(clippy::too_many_arguments)] // Forward the native joint-checkpoint owner contract.
-    pub(in crate::live::recorder) fn record_store_checkpoint(
+    pub(in crate::live::recorder) fn record_store_checkpoint<'a>(
         &mut self,
         kernel: &mut Kernel<'_>,
         core: &mut RecorderCore,
@@ -98,10 +98,18 @@ impl RecoveredDecisionSession {
         root: &std::path::Path,
         relative_dir: &str,
         observation_at: Ts,
-        limits: crate::live::recorder::checkpoint::RecorderCheckpointLimits,
-    ) -> Result<(), LiveError> {
+        publication: impl Into<crate::live::recorder::checkpoint::RecorderCheckpointPublication<'a>>,
+    ) -> Result<crypto_store::ledger::CheckpointFile, LiveError> {
+        let publication = publication.into();
         self.with_session(kernel, |session| {
-            session.record_store_checkpoint(core, sink, root, relative_dir, observation_at, limits)
+            session.record_store_checkpoint(
+                core,
+                sink,
+                root,
+                relative_dir,
+                observation_at,
+                publication,
+            )
         })
     }
 

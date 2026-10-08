@@ -79,6 +79,7 @@ fn phase_case(failure: Option<&str>) -> Fallible<()> {
         .ok_or("physical end")?
         .tape_seq;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: before.last_seq,

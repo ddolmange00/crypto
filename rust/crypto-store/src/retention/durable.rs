@@ -13,8 +13,20 @@ const READ_BUFFER_BYTES: usize = 1 << 20;
 
 /// Plain SHA-256 (hex) and byte length of the exact whole file, read as a stream.
 pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), RetentionError> {
+    compute_file_sha256_controlled(path, &Default::default())
+}
+
+pub(crate) fn compute_file_sha256_controlled(
+    path: &Path,
+    control: &crate::checkpoint::CheckpointReadControl,
+) -> Result<(String, u64), RetentionError> {
+    use crate::checkpoint::ControlledReader;
+    control.check().map_err(RetentionError::io(path))?;
     let file = File::open(path).map_err(RetentionError::io(path))?;
-    let mut reader = HashingReader::new(BufReader::with_capacity(READ_BUFFER_BYTES, file));
+    let mut reader = HashingReader::new(ControlledReader::new(
+        BufReader::with_capacity(READ_BUFFER_BYTES, file),
+        control.clone(),
+    ));
     let (digest, bytes) = reader.finish().map_err(RetentionError::io(path))?;
     Ok((encode_hex(&digest), bytes))
 }

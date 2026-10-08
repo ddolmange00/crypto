@@ -138,6 +138,147 @@
         "string",
         "null"
       ]
+    },
+    "tf": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evaluation_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "candidate_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evaluation_state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "track_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "view_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "candidate_kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ir_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "registry_generation": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "package_pin": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "omitted": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "created_count": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "late": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "gapped": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "entry_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "emergency_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "t1_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "risk_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cost_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "net_room_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "room_verdict": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }

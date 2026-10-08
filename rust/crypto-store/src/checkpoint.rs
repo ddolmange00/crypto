@@ -6,14 +6,42 @@ mod decode;
 mod encode;
 mod encoding_observation;
 mod framing;
+mod packed;
+mod read_control;
+mod retention;
+mod retirement;
+mod reuse;
 mod token;
 
 pub use artifact::{
-    read_checkpoint, read_checkpoint_with_seed, write_checkpoint, write_checkpoint_observed,
+    read_checkpoint, read_checkpoint_controlled, read_checkpoint_with_seed,
+    read_checkpoint_with_seed_controlled, write_checkpoint, write_checkpoint_observed,
+    write_checkpoint_with_basis,
 };
 pub use encoding_observation::{
     CheckpointEncodingObservation, EncodingFailureLocation, EncodingPhaseUsage,
     EncodingStructUsage, EncodingTokenUsage,
+};
+pub use packed::{
+    PACKED_CATALOG_FILE, PackedCheckpoint, PackedCheckpointReceipt, checkpoint_physical_files,
+    pack_checkpoint, packed_checkpoint_path, read_packed_checkpoint_receipts,
+    record_packed_checkpoint_verification, verify_packed_checkpoint_receipt,
+};
+pub use read_control::CheckpointReadControl;
+pub(crate) use read_control::ControlledReader;
+pub use retention::{
+    CheckpointRetentionPolicy, CheckpointRetentionSelection, DatedCheckpoint,
+    select_checkpoint_retention,
+};
+pub use retirement::{
+    CheckpointRetirementBinding, CheckpointRetirementCancellationOutcome,
+    CheckpointRetirementCancellationRequest, CheckpointRetirementOutcome,
+    CheckpointRetirementRequest, cancel_checkpoint_retirement, execute_checkpoint_retirement,
+    read_checkpoint_retirement_cancellation,
+};
+pub use reuse::{
+    CheckpointBasis, CheckpointReuseMeasurement, checkpoint_dependencies,
+    checkpoint_dependencies_controlled,
 };
 
 pub const SNAPSHOT_TAG: &str = "crypto.v3.KernelStateArtifact.v1";

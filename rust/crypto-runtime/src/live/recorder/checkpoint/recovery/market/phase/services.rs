@@ -2,7 +2,6 @@
 use super::*;
 use crate::kernel::event::EventPayload;
 use crate::kernel::ledger::{LedgerSink, LedgerSinkError, LedgerWalAttempt};
-use crate::live::recorder::checkpoint::RecorderCheckpointLimits;
 use crypto_store::ledger::Watermark;
 use std::path::Path;
 
@@ -116,6 +115,8 @@ impl RecoveryDecisionRun<'_> {
         at: Ts,
     ) -> Result<bool, LiveError> {
         self.check_health()?;
+        // Handoff and arming may change checkpoint owners without taking a new decision.
+        self.close_checkpointed = false;
         let result = (|| {
             if !self.prepare_decision_handoff(at)? {
                 return Ok(false);
@@ -156,6 +157,7 @@ impl RecoveryDecisionRun<'_> {
         at: Ts,
     ) -> Result<crate::live::ingest::ClosedMinutePollCommand, LiveError> {
         self.check_health()?;
+        self.close_checkpointed = false;
         if matches!(self.phase, Some(Phase::Market(_))) {
             return Ok(crate::live::ingest::ClosedMinutePollCommand::Waiting);
         }
@@ -279,7 +281,12 @@ impl RecoveryDecisionRun<'_> {
         self.check_health()?;
         self.close_checkpointed = false;
         let result = match self.phase.as_mut().ok_or_else(missing)? {
-            Phase::Market(owner) => {
+            Phase::Market(owner) => (|| {
+                if let EventPayload::RetentionAudit(fact) = &body
+                    && owner.recovery.durable_pending.has_pending_retention_audit(fact)?
+                {
+                    return Ok(());
+                }
                 let sequence = owner.recovery.checkpoint_core.reserve_input_sequence(
                     1,
                     at,
@@ -290,7 +297,7 @@ impl RecoveryDecisionRun<'_> {
                     .durable_pending
                     .append_control(body, at, sequence)
                     .map(|_| ())
-            }
+            })(),
             Phase::Decision(owner) => owner.append_control(body, at),
         };
         self.latch(result)
@@ -328,13 +335,14 @@ impl RecoveryDecisionRun<'_> {
         self.latch(result)
     }
 
-    pub fn record_store_checkpoint(
+    pub fn record_store_checkpoint<'a>(
         &mut self,
         root: &Path,
         directory: &str,
         at: Ts,
-        limits: RecorderCheckpointLimits,
-    ) -> Result<(), LiveError> {
+        publication: impl Into<crate::live::recorder::checkpoint::RecorderCheckpointPublication<'a>>,
+    ) -> Result<crypto_store::ledger::CheckpointFile, LiveError> {
+        let publication = publication.into();
         self.check_health()?;
         let result = match self.phase.as_mut().ok_or_else(missing)? {
             Phase::Market(owner) => owner
@@ -343,14 +351,21 @@ impl RecoveryDecisionRun<'_> {
                     root,
                     directory,
                     at,
-                    limits,
+                    publication,
                 )
                 .map_err(|e| LiveError::frame(e.to_string())),
-            Phase::Decision(owner) => owner.record_store_checkpoint(root, directory, at, limits),
+            Phase::Decision(owner) => {
+                owner.record_store_checkpoint(root, directory, at, publication)
+            }
         };
         let result = self.latch(result);
         self.close_checkpointed = result.is_ok();
         result
+    }
+
+    pub(in crate::live::recorder) fn requires_close_checkpoint(&self) -> Result<bool, LiveError> {
+        self.check_health()?;
+        Ok(!self.close_checkpointed)
     }
 
     /// Ordinary termination commits the latest joint state first, then releases accepted current

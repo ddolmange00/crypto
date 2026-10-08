@@ -3,6 +3,66 @@ use super::*;
 use crypto_runtime::kernel::ledger::{LedgerSink, LedgerSinkError};
 use crypto_store::ledger::{CheckpointFile, TransitionRecord};
 use std::{cell::Cell, rc::Rc};
+
+#[test]
+fn reopened_checkpoint_validation_rejects_changed_tape_after_a_cached_cut() -> Fallible<()> {
+    let root = tempfile::tempdir()?;
+    std::fs::create_dir(root.path().join("lake"))?;
+    let config = kernel_config()?;
+    let mut kernel = Kernel::create_owned(
+        &config,
+        sources()?,
+        Some(writer(&root.path().join("ledger.sqlite3"), &config)?),
+    )?;
+    let mut core = core();
+    let mut sink = StoreRollupSink::open(
+        store_config(root.path()),
+        &RecorderPolicy::initial(),
+        Box::new(PlentyOfSpace),
+    )?;
+    let at = Ts(SYNTH_START + 63 * Dur::SECOND.0);
+    let mut session = DecisionSession::new(&mut kernel, Ts(SYNTH_START), policy())?;
+    for symbol in CORE_SYMBOLS {
+        core.apply_input_observed(
+            rest_bar(symbol, Ts(SYNTH_START), Ts(at.0 - Dur::SECOND.0), "101")?,
+            &mut sink,
+            &mut session,
+        )?;
+    }
+    assert!(session.execute_ready(&mut core, &mut sink, at)?);
+    sink.close(at)?;
+    let tape = TapeReader::open(&root.path().join("tape"))?;
+    let rows = tape.records().collect::<Result<Vec<_>, _>>()?;
+    let mut reopened = StoreRollupSink::open(
+        store_config(root.path()),
+        &RecorderPolicy::initial(),
+        Box::new(PlentyOfSpace),
+    )?;
+    // First scan authenticates the actual cold writer; the unchanged physical EOF can be reused.
+    session.capture_store_checkpoint(&core, &reopened, at, limits())?;
+    session.capture_store_checkpoint(&core, &reopened, at, limits())?;
+    // A separate append path must not inherit the previous EOF's successful validation.
+    for row in rows {
+        if crypto_store::tape::decode_ingest_lease(&row.record)?.is_none() {
+            reopened.write_ahead(&row.record)?;
+        }
+    }
+    assert!(
+        session
+            .capture_store_checkpoint(&core, &reopened, at, limits())
+            .is_err()
+    );
+    assert!(
+        LedgerReader::open(
+            &root.path().join("ledger.sqlite3"),
+            &LedgerPolicy::default()
+        )?
+        .checkpoints()?
+        .is_empty()
+    );
+    Ok(())
+}
+
 #[test]
 fn file_budget_refuses_before_pointer_publication_and_healthy_retry_succeeds() -> Fallible<()> {
     let config = kernel_config()?;

@@ -83,8 +83,8 @@ impl TriggerSeries {
             symbol,
             origin: SeriesOrigin::Native,
         };
-        let aggregator =
-            BarAggregator::new(source).map_err(|error| KernelError::Batch(error.to_string()))?;
+        let aggregator = BarAggregator::new_intraday(source)
+            .map_err(|error| KernelError::Batch(error.to_string()))?;
         Ok(TriggerSeries {
             aggregator,
             m1: Series::new(),
@@ -97,6 +97,7 @@ impl TriggerSeries {
     pub fn apply_minute(&mut self, bar: &Bar) -> Result<(), KernelError> {
         let bar_error = |error: crypto_data::bars::BarError| KernelError::Batch(error.to_string());
         let close = bar.close_time()?;
+        self.aggregator.retain_intraday_inputs();
         self.aggregator
             .apply_minute(bar.clone())
             .map_err(bar_error)?;

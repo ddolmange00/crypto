@@ -1,7 +1,7 @@
 //! Bounded IPC frames. Compressed-buffer sizes are checked before Arrow allocation.
 #[cfg(test)]
 mod tests;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use arrow::ipc::reader::StreamReader;
 use arrow::ipc::writer::{IpcWriteOptions, StreamWriter};
@@ -49,15 +49,7 @@ impl<W: Write> FrameSink<W> {
             return Ok(());
         }
         let batch = self.columns.finish()?;
-        let options =
-            IpcWriteOptions::default().try_with_compression(Some(CompressionType::ZSTD))?;
-        let mut writer = StreamWriter::try_new_with_options(Vec::new(), &columns::SCHEMA, options)?;
-        writer.write(&batch)?;
-        let bytes = writer.into_inner()?;
-        if bytes.len() as u64 > self.limits.max_frame_bytes {
-            return Err(CheckpointError::Limit("frame bytes"));
-        }
-        preflight(&bytes, self.limits)?;
+        let bytes = encode_batch(&batch, self.limits)?;
         self.output.write_all(&(bytes.len() as u64).to_le_bytes())?;
         self.output.write_all(&bytes)?;
         self.rows = 0;
@@ -137,6 +129,8 @@ pub(super) struct FrameSource<R> {
     ended: bool,
     tokens: u64,
     text: u64,
+    frame_offset: u64,
+    next_frame_offset: u64,
 }
 impl<R: Read> FrameSource<R> {
     pub(super) fn new(mut input: R, limits: CheckpointLimits) -> Result<Self> {
@@ -145,7 +139,11 @@ impl<R: Read> FrameSource<R> {
         if &magic != MAGIC {
             return Err(invalid("artifact magic/version differs"));
         }
-        Ok(Self {
+        Ok(Self::at_frame(input, limits, MAGIC.len() as u64))
+    }
+    /// Private range reads begin at an already authenticated/indexed legacy frame header.
+    pub(super) fn at_frame(input: R, limits: CheckpointLimits, offset: u64) -> Self {
+        Self {
             input,
             limits,
             batch: None,
@@ -153,6 +151,17 @@ impl<R: Read> FrameSource<R> {
             ended: false,
             tokens: 0,
             text: 0,
+            frame_offset: offset,
+            next_frame_offset: offset,
+        }
+    }
+    pub(super) fn frame_location(&self) -> Option<(u64, u64, usize)> {
+        self.batch.as_ref().map(|batch| {
+            (
+                self.frame_offset,
+                self.tokens - batch.num_rows() as u64,
+                batch.num_rows(),
+            )
         })
     }
     fn load(&mut self) -> Result<bool> {
@@ -166,6 +175,8 @@ impl<R: Read> FrameSource<R> {
         let mut length = [0u8; 8];
         self.input.read_exact(&mut length)?;
         let length = u64::from_le_bytes(length);
+        self.frame_offset = self.next_frame_offset;
+        self.next_frame_offset = add(add(self.next_frame_offset, 8)?, length)?;
         if length == 0 {
             let mut extra = [0u8; 1];
             if self.input.read(&mut extra)? != 0 {
@@ -180,41 +191,10 @@ impl<R: Read> FrameSource<R> {
         let length = usize::try_from(length).map_err(|_| CheckpointError::Limit("frame bytes"))?;
         let mut bytes = vec![0; length];
         self.input.read_exact(&mut bytes)?;
-        preflight(&bytes, self.limits)?;
-        let mut reader = StreamReader::try_new(Cursor::new(bytes), None)?;
-        if reader.schema().as_ref() != columns::SCHEMA.as_ref() {
-            return Err(invalid("token schema differs"));
-        }
-        let batch = reader
-            .next()
-            .ok_or_else(|| invalid("missing token batch"))??;
-        if reader.next().is_some() {
-            return Err(invalid("extra token batch"));
-        }
-        if batch.num_rows() == 0 {
-            return Err(invalid("empty token frame"));
-        }
+        let (batch, frame_text) = decode_batch(bytes, self.limits)?;
         self.tokens = add(self.tokens, batch.num_rows() as u64)?;
         if self.tokens > self.limits.max_tokens {
             return Err(CheckpointError::Limit("tokens"));
-        }
-        let mut frame_text = 0usize;
-        for row in 0..batch.num_rows() {
-            let size = match columns::token(&batch, row)? {
-                Token::Text(v) => v.len(),
-                Token::Bytes(v) => v.len(),
-                Token::I128(_) | Token::U128(_) => 16,
-                _ => 0,
-            };
-            if size > self.limits.max_scalar_bytes {
-                return Err(CheckpointError::Limit("scalar bytes"));
-            }
-            frame_text = frame_text
-                .checked_add(size)
-                .ok_or(CheckpointError::Limit("frame text bytes"))?;
-        }
-        if frame_text > self.limits.frame_text_bytes {
-            return Err(CheckpointError::Limit("frame text bytes"));
         }
         self.text = add(self.text, frame_text as u64)?;
         if self.text > self.limits.max_text_bytes {
@@ -230,6 +210,94 @@ impl<R: Read> FrameSource<R> {
         }
         Ok(self.input)
     }
+    pub(super) fn into_inner(self) -> R {
+        self.input
+    }
+}
+
+impl<R: Read + Seek> FrameSource<R> {
+    /// Reuse may revisit a frame. Keep only the last decoded batch, never a history-sized cache.
+    /// The caller authenticates the immutable basis and bounds the expanded reference stream.
+    pub(super) fn seek_frame(&mut self, offset: u64, skip: usize) -> Result<()> {
+        if self.frame_offset != offset || self.batch.is_none() {
+            self.input.seek(SeekFrom::Start(offset))?;
+            self.batch = None;
+            self.row = 0;
+            self.ended = false;
+            self.tokens = 0;
+            self.text = 0;
+            self.next_frame_offset = offset;
+            if !self.load()? {
+                return Err(invalid("reference begins at the end of the basis"));
+            }
+        }
+        if self
+            .batch
+            .as_ref()
+            .is_none_or(|batch| skip >= batch.num_rows())
+        {
+            return Err(invalid("reference row is outside its basis frame"));
+        }
+        self.row = skip;
+        // Subsequent cross-frame reads are bounded by the reference reader, not past requests.
+        self.tokens = self
+            .batch
+            .as_ref()
+            .map_or(0, |batch| batch.num_rows() as u64);
+        self.text = 0;
+        Ok(())
+    }
+}
+
+pub(super) fn encode_batch(batch: &RecordBatch, limits: CheckpointLimits) -> Result<Vec<u8>> {
+    let options = IpcWriteOptions::default().try_with_compression(Some(CompressionType::ZSTD))?;
+    let mut writer = StreamWriter::try_new_with_options(Vec::new(), &columns::SCHEMA, options)?;
+    writer.write(batch)?;
+    let bytes = writer.into_inner()?;
+    if bytes.len() as u64 > limits.max_frame_bytes {
+        return Err(CheckpointError::Limit("frame bytes"));
+    }
+    preflight(&bytes, limits)?;
+    Ok(bytes)
+}
+
+pub(super) fn decode_batch(
+    bytes: Vec<u8>,
+    limits: CheckpointLimits,
+) -> Result<(RecordBatch, usize)> {
+    if bytes.len() as u64 > limits.max_frame_bytes {
+        return Err(CheckpointError::Limit("frame bytes"));
+    }
+    preflight(&bytes, limits)?;
+    let mut reader = StreamReader::try_new(Cursor::new(bytes), None)?;
+    if reader.schema().as_ref() != columns::SCHEMA.as_ref() {
+        return Err(invalid("token schema differs"));
+    }
+    let batch = reader
+        .next()
+        .ok_or_else(|| invalid("missing token batch"))??;
+    if reader.next().is_some() || batch.num_rows() == 0 {
+        return Err(invalid("empty or extra token batch"));
+    }
+    let mut text = 0usize;
+    for row in 0..batch.num_rows() {
+        let size = match columns::token(&batch, row)? {
+            Token::Text(v) => v.len(),
+            Token::Bytes(v) => v.len(),
+            Token::I128(_) | Token::U128(_) => 16,
+            _ => 0,
+        };
+        if size > limits.max_scalar_bytes {
+            return Err(CheckpointError::Limit("scalar bytes"));
+        }
+        text = text
+            .checked_add(size)
+            .ok_or(CheckpointError::Limit("frame text bytes"))?;
+    }
+    if text > limits.frame_text_bytes {
+        return Err(CheckpointError::Limit("frame text bytes"));
+    }
+    Ok((batch, text))
 }
 impl<R: Read> TokenSource for FrameSource<R> {
     fn peek(&mut self) -> Result<Option<TokenKind>> {

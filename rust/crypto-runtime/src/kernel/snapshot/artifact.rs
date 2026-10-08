@@ -6,14 +6,15 @@ use super::*;
 use crate::decision_tape::DecisionTapePosition;
 use crate::kernel::ledger::snapshot::VerifiedLedgerCheckpoint;
 use crypto_store::checkpoint::{
-    CheckpointEncodingObservation, CheckpointLimits, read_checkpoint, read_checkpoint_with_seed,
-    write_checkpoint, write_checkpoint_observed,
+    CheckpointEncodingObservation, CheckpointLimits, read_checkpoint, write_checkpoint,
+    write_checkpoint_observed,
 };
 use crypto_store::ledger::{CheckpointFile, LedgerReader};
 mod compact;
 mod companion;
 use crate::dump::book::artifact::Ref;
 use compact::read_file;
+pub(crate) use companion::read_kernel_checkpoint_with_companion_bounded_controlled;
 pub use companion::{
     LoadedKernelCheckpointWithCompanion, read_kernel_checkpoint_with_companion,
     read_kernel_checkpoint_with_companion_bounded,
@@ -173,8 +174,29 @@ pub fn read_kernel_checkpoint_bounded(
     limits: CheckpointLimits,
     owner_limits: crypto_domain::snapshot::SnapshotLimits,
 ) -> Result<LoadedKernelCheckpoint, KernelError> {
+    read_kernel_checkpoint_bounded_controlled(
+        root,
+        original_ledger,
+        checkpoint_seq,
+        run_key,
+        limits,
+        owner_limits,
+        &crypto_store::checkpoint::CheckpointReadControl::default(),
+    )
+}
+
+pub(crate) fn read_kernel_checkpoint_bounded_controlled(
+    root: &Path,
+    original_ledger: &LedgerReader,
+    checkpoint_seq: u64,
+    run_key: RunKey,
+    limits: CheckpointLimits,
+    owner_limits: crypto_domain::snapshot::SnapshotLimits,
+    control: &crypto_store::checkpoint::CheckpointReadControl,
+) -> Result<LoadedKernelCheckpoint, KernelError> {
+    control.check().map_err(refuse)?;
     let anchor = VerifiedLedgerCheckpoint::read(original_ledger, checkpoint_seq, run_key)?;
-    let file = read_checkpoint_with_seed(
+    let file = crypto_store::checkpoint::read_checkpoint_with_seed_controlled(
         root,
         anchor.file(),
         limits,
@@ -183,6 +205,7 @@ pub fn read_kernel_checkpoint_bounded(
             owner_limits,
             marker: std::marker::PhantomData,
         },
+        control,
     )
     .map_err(refuse)?;
     validate_loaded_sections(

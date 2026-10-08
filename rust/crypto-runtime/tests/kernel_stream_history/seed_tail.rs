@@ -197,6 +197,7 @@ fn exact_late_seed_tail_and_delta_suffix_recover_from_original_zero_cut() -> Fal
         &config,
         vec![source(1)?],
         &CheckpointRecovery {
+            read_control: Default::default(),
             ledger: &reader,
             checkpoint_root: root.path(),
             checkpoint_seq,

@@ -75,6 +75,16 @@ fn recovered_run<'a>(
     at: Ts,
     probe: Box<dyn FreeSpaceProbe + Send>,
 ) -> Fallible<RecoveryDecisionRun<'a>> {
+    recovered_run_controlled(root, config, at, probe, &Default::default())
+}
+
+fn recovered_run_controlled<'a>(
+    root: &Path,
+    config: &'a KernelConfig,
+    at: Ts,
+    probe: Box<dyn FreeSpaceProbe + Send>,
+    control: &crypto_store::checkpoint::CheckpointReadControl,
+) -> Fallible<RecoveryDecisionRun<'a>> {
     let ledger = LedgerReader::open(&root.join("ledger.sqlite3"), &LedgerPolicy::default())?;
     let tape = TapeReader::open(&root.join("tape"))?;
     let end = tape
@@ -84,6 +94,7 @@ fn recovered_run<'a>(
         config,
         sources()?,
         &CheckpointRecovery {
+            read_control: Default::default(),
             ledger: &ledger,
             checkpoint_root: root,
             checkpoint_seq: ledger.verify()?.last_seq,
@@ -97,12 +108,82 @@ fn recovered_run<'a>(
         limits().live,
     )?;
     let sink = StoreRollupSink::open(store_config(root), &RecorderPolicy::initial(), probe)?;
-    let market =
-        recovered.begin_market_reconciliation(sink, history(root, at)?, at, limits().live)?;
+    let market = recovered.begin_market_reconciliation_controlled(
+        sink,
+        history(root, at)?,
+        at,
+        limits().live,
+        control,
+    )?;
     Ok(RecoveryDecisionRun::new(
         market,
         *writer(&root.join("ledger.sqlite3"), config)?,
     )?)
+}
+
+#[test]
+fn cancelled_market_assembly_never_exposes_partial_owners_or_changes_original_ledger()
+-> Fallible<()> {
+    use crypto_store::checkpoint::CheckpointReadControl;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let root = tempfile::tempdir()?;
+    let config = kernel_config()?;
+    seed_checkpoint(root.path(), &config)?;
+    let ledger = LedgerReader::open(
+        &root.path().join("ledger.sqlite3"),
+        &LedgerPolicy::default(),
+    )?;
+    let before = ledger.verify()?;
+    let originals: Vec<_> = crypto_store::tape::list_segments(&root.path().join("tape"))?
+        .into_iter()
+        .map(|(_, path)| Ok((path.clone(), std::fs::read(path)?)))
+        .collect::<Result<_, std::io::Error>>()?;
+    let at = Ts(SYNTH_START + 140 * Dur::SECOND.0);
+    let make_probe = |stop: usize| {
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        (
+            CheckpointReadControl::new(move || {
+                if calls.fetch_add(1, Ordering::Relaxed) == stop {
+                    Err(std::io::Error::other("stop before market owner adoption"))
+                } else {
+                    Ok(())
+                }
+            }),
+            count,
+        )
+    };
+    let (control, calls) = make_probe(usize::MAX);
+    let expected =
+        recovered_run_controlled(root.path(), &config, at, Box::new(PlentyOfSpace), &control)?;
+    let report = expected.report();
+    let pending = expected.pending_count()?;
+    drop(expected);
+    for stop in 0..calls.load(Ordering::Relaxed) {
+        assert!(
+            recovered_run_controlled(
+                root.path(),
+                &config,
+                at,
+                Box::new(PlentyOfSpace),
+                &make_probe(stop).0
+            )
+            .is_err()
+        );
+        assert_eq!(ledger.verify()?, before);
+        assert!(staging_bytes(root.path())?.is_empty());
+        for (path, bytes) in &originals {
+            assert_eq!(std::fs::read(path)?, *bytes);
+        }
+    }
+    let recovered = recovered_run(root.path(), &config, at, Box::new(PlentyOfSpace))?;
+    assert_eq!(recovered.report(), report);
+    assert_eq!(recovered.pending_count()?, pending);
+    assert_eq!(ledger.verify()?, before);
+    Ok(())
 }
 
 fn staging_bytes(root: &Path) -> Fallible<BTreeMap<PathBuf, Vec<u8>>> {

@@ -165,6 +165,7 @@ fn market_case(case: Case) -> Fallible<()> {
         .ok_or("physical end")?
         .tape_seq;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: before.last_seq,

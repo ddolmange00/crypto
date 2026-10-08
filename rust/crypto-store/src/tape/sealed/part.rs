@@ -153,7 +153,7 @@ pub(super) fn seal_part(
     })
 }
 
-fn inspect_source(
+pub(super) fn inspect_source(
     path: &std::path::Path,
     source: &ClosedSourceProof,
     logical: &mut LogicalHasher,
@@ -173,7 +173,8 @@ fn inspect_source(
     }
     let mut prefix: TapePrefix = source.prefix_before;
     let mut rows = 0_u64;
-    for batch in reader.by_ref() {
+    let mut complete_bytes = reader.get_mut().bytes_read();
+    while let Some(batch) = reader.next() {
         let batch = batch.map_err(TapeError::arrow(path))?;
         for offset in (0..batch.num_rows()).step_by(job.limits.read_batch_rows) {
             job.token.check(TapeSealStage::InspectOrigin, control)?;
@@ -199,12 +200,14 @@ fn inspect_source(
                 .update_batch(&slice)
                 .map_err(|e| TapeError::corrupt(path, e.to_string()))?;
         }
+        complete_bytes = reader.get_mut().bytes_read();
     }
     let input = reader.get_mut();
     let stream_bytes = input.inner.bytes_read();
     let ended_at_eof = input.reached_end_of_file;
     let (hash, bytes) = input.inner.finish().map_err(TapeError::io(path))?;
-    if ended_at_eof
+    if ended_at_eof == source.terminated
+        || ended_at_eof && stream_bytes != complete_bytes
         || bytes != stream_bytes
         || bytes != source.bytes
         || encode_hex(&hash) != source.sha256

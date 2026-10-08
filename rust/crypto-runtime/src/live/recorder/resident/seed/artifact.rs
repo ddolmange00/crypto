@@ -11,8 +11,8 @@ use crypto_domain::symbol::{CORE_SYMBOLS, Symbol, Venue};
 use crypto_map::liquidation::{LiqInputs, LiqMinute, LiqOiPoint, LiqTopPoint, LiqVenuePoint};
 use crypto_scenario::micro::{AggIdRange, TapeMinute, TradeMinuteStats, TradeRollup1m};
 use crypto_store::checkpoint::{
-    CheckpointEncodingObservation, CheckpointLimits, read_checkpoint_with_seed, write_checkpoint,
-    write_checkpoint_observed,
+    CheckpointEncodingObservation, CheckpointLimits, CheckpointReadControl,
+    read_checkpoint_with_seed_controlled, write_checkpoint, write_checkpoint_observed,
 };
 use crypto_store::ledger::CheckpointFile;
 use serde::ser::SerializeSeq;
@@ -189,6 +189,27 @@ impl ResidentSeed {
         codec_limits: CheckpointLimits,
         owner_limits: SnapshotLimits,
     ) -> Result<Self, ReplayError> {
+        Self::read_artifact_controlled(
+            spec,
+            root,
+            pointer,
+            genesis,
+            codec_limits,
+            owner_limits,
+            &CheckpointReadControl::default(),
+        )
+    }
+
+    pub(crate) fn read_artifact_controlled(
+        spec: &KernelRunSpec,
+        root: &Path,
+        pointer: &CheckpointFile,
+        genesis: &ResidentGenesis,
+        codec_limits: CheckpointLimits,
+        owner_limits: SnapshotLimits,
+        control: &CheckpointReadControl,
+    ) -> Result<Self, ReplayError> {
+        control.check().map_err(refuse)?;
         validate_spec(spec)?;
         if owner_limits.max_entries == 0 || owner_limits.max_string_bytes == 0 {
             return Err(refuse("zero original seed owner budget"));
@@ -204,16 +225,23 @@ impl ResidentSeed {
         }
         // The codec bounds compressed/decompressed bytes, tokens, strings, depth and allocation
         // hints before decoding. Aggregate native-owner limits are checked before domain restore.
-        let state =
-            read_checkpoint_with_seed(root, pointer, codec_limits, decode::Seed(owner_limits))
-                .map_err(refuse)?;
+        let state = read_checkpoint_with_seed_controlled(
+            root,
+            pointer,
+            codec_limits,
+            decode::Seed(owner_limits),
+            control,
+        )
+        .map_err(refuse)?;
         state.validate(spec, genesis, owner_limits)?;
+        control.check().map_err(refuse)?;
         let mut seed = Self {
             books: BTreeMap::new(),
             contexts: BTreeMap::new(),
             history_starts: BTreeMap::new(),
         };
         for source in state.sources {
+            control.check().map_err(refuse)?;
             seed.history_starts
                 .insert(source.symbol, source.history_start);
             seed.books.insert(
@@ -234,6 +262,7 @@ impl ResidentSeed {
                 "restored original seed differs from pinned genesis sources",
             ));
         }
+        control.check().map_err(refuse)?;
         Ok(seed)
     }
 }

@@ -78,6 +78,9 @@ mod holdout_cli;
 #[path = "crypto-runtime/bundle_cli.rs"]
 mod bundle_cli;
 #[cfg(feature = "live")]
+#[path = "crypto-runtime/checkpoint_pack_cli.rs"]
+mod checkpoint_pack_cli;
+#[cfg(feature = "live")]
 #[path = "crypto-runtime/cold_verify_cli.rs"]
 mod cold_verify_cli;
 #[cfg(feature = "live")]
@@ -299,6 +302,18 @@ struct MaintainMode {
 
 #[derive(Debug, Subcommand)]
 enum ArchiveCommand {
+    /// Create a verified, byte-preserving checkpoint copy; stopped writer required; no removal.
+    #[cfg(feature = "live")]
+    PackCheckpoint(checkpoint_pack_cli::CheckpointPackArgs),
+    /// Authenticate original/copy dependencies and print a retention plan. No file removal.
+    #[cfg(feature = "live")]
+    PlanCheckpoints(checkpoint_pack_cli::CheckpointPlanArgs),
+    /// Apply an explicitly approved checkpoint replacement plan; preserves logical identities.
+    #[cfg(feature = "live")]
+    RetireCheckpoints(checkpoint_pack_cli::CheckpointRetireArgs),
+    /// Durably cancel one prepared checkpoint retirement; never removes a new original.
+    #[cfg(feature = "live")]
+    CancelCheckpointRetirement(checkpoint_pack_cli::CheckpointCancelArgs),
     /// Seal Arrow IPC stream files into one verified Parquet+ZSTD archive copy.
     Seal(SealArgs),
     /// Re-verify a published archive copy: rows, logical hash, file sha256.
@@ -386,6 +401,14 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
             }
             Ok(exit_code_for(report.is_clean()))
         }
+        #[cfg(feature = "live")]
+        Command::Archive(ArchiveCommand::PackCheckpoint(args)) => checkpoint_pack_cli::execute(args),
+        #[cfg(feature = "live")]
+        Command::Archive(ArchiveCommand::PlanCheckpoints(args)) => checkpoint_pack_cli::execute_plan(args),
+        #[cfg(feature = "live")]
+        Command::Archive(ArchiveCommand::RetireCheckpoints(args)) => checkpoint_pack_cli::execute_retire(args),
+        #[cfg(feature = "live")]
+        Command::Archive(ArchiveCommand::CancelCheckpointRetirement(args)) => checkpoint_pack_cli::execute_cancel(args),
         Command::Archive(ArchiveCommand::Seal(args)) => {
             let command = SealCommand {
                 policy_path: args.policy,

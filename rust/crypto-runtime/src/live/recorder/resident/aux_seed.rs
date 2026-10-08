@@ -19,7 +19,9 @@ use crypto_domain::{
     symbol::{CORE_SYMBOLS, Symbol, Venue},
 };
 use crypto_store::{
-    checkpoint::{CheckpointLimits, read_checkpoint, write_checkpoint},
+    checkpoint::{
+        CheckpointLimits, CheckpointReadControl, read_checkpoint_controlled, write_checkpoint,
+    },
     ledger::CheckpointFile,
 };
 use serde::{Deserialize, Serialize};
@@ -128,7 +130,16 @@ impl OriginalAuxiliaryInputs {
         codec_limits: CheckpointLimits,
         owner_limits: SnapshotLimits,
     ) -> Result<Self, ReplayError> {
-        Self::read_artifact_checked(&mut spec.clone(), root, pointer, genesis, codec_limits, owner_limits, false)
+        Self::read_artifact_checked(
+            &mut spec.clone(),
+            root,
+            pointer,
+            genesis,
+            codec_limits,
+            owner_limits,
+            false,
+            &CheckpointReadControl::default(),
+        )
     }
 
     /// Recover provider selection from the authenticated original registry, never today's files.
@@ -139,10 +150,21 @@ impl OriginalAuxiliaryInputs {
         genesis: &ResidentGenesis,
         codec_limits: CheckpointLimits,
         owner_limits: SnapshotLimits,
+        control: &CheckpointReadControl,
     ) -> Result<Self, ReplayError> {
-        Self::read_artifact_checked(spec, root, pointer, genesis, codec_limits, owner_limits, true)
+        Self::read_artifact_checked(
+            spec,
+            root,
+            pointer,
+            genesis,
+            codec_limits,
+            owner_limits,
+            true,
+            control,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)] // Original identity/budgets plus a read-only stop probe.
     fn read_artifact_checked(
         spec: &mut KernelRunSpec,
         root: &Path,
@@ -151,7 +173,9 @@ impl OriginalAuxiliaryInputs {
         mut codec_limits: CheckpointLimits,
         owner_limits: SnapshotLimits,
         select_context: bool,
+        control: &CheckpointReadControl,
     ) -> Result<Self, ReplayError> {
+        control.check().map_err(refuse)?;
         super::seed::validate_spec(spec)?;
         genesis.validate_match(genesis)?;
         if owner_limits.max_entries == 0 || owner_limits.max_string_bytes == 0 {
@@ -169,7 +193,8 @@ impl OriginalAuxiliaryInputs {
         codec_limits.frame_rows = codec_limits
             .frame_rows
             .min(usize::try_from(codec_limits.max_tokens).unwrap_or(usize::MAX));
-        let saved: Snapshot = read_checkpoint(root, pointer, codec_limits).map_err(refuse)?;
+        let saved: Snapshot =
+            read_checkpoint_controlled(root, pointer, codec_limits, control).map_err(refuse)?;
         if saved.schema != SCHEMA
             || saved.seed_at != Ts(spec.from_us)
             || saved.seed_at != genesis.seed_at()
@@ -185,10 +210,12 @@ impl OriginalAuxiliaryInputs {
             ));
         }
         let setup = saved.registry.restore().map_err(refuse)?;
+        control.check().map_err(refuse)?;
         if select_context {
             context::data_axes::DataAxisSwitches::from_providers(
                 setup.read_selected_context_providers().map_err(refuse)?,
-            ).apply(&mut spec.policies.context);
+            )
+            .apply(&mut spec.policies.context);
         }
         let (macro_ctx, text_ctx, options_ctx, cross_venue_ctx) = saved.contexts.restore(
             spec.policies.context,
@@ -204,6 +231,7 @@ impl OriginalAuxiliaryInputs {
             recipes: saved.recipes.restore().map_err(refuse)?,
             setup,
         };
+        control.check().map_err(refuse)?;
         if original.binding()? != saved.binding
             || genesis.fingerprint().config_hashes.get("mmr")
                 != Some(&crate::replay::kernel_input_identity::hash_mmr_terms(

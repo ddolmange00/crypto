@@ -28,6 +28,7 @@ use super::RecorderPolicy;
 use super::core::{RecorderCore, RecorderCounters, RollupSink};
 use super::decision_sink::DecisionCutSink;
 use super::session::{DecisionSession, RecorderConsumer};
+mod catchup;
 pub(in crate::live::recorder) mod driver;
 mod maintenance;
 pub(in crate::live::recorder) mod seal;
@@ -175,7 +176,7 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
 ) -> Result<RecorderRunEnd, LiveError> {
     live.validate()?;
     driver.read_core()?.validate_run_policy(&live, &policy)?;
-    if *stop.borrow() {
+    if *stop.borrow() || driver.read_stop_requested()? {
         return Ok(RecorderRunEnd {
             counters: driver.read_core()?.counters().clone(),
             census_states: driver.read_core()?.census().states(),
@@ -184,6 +185,14 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
     }
     let restart_epochs = driver.prepare_transport(clock.read_now())?;
     let initial_minutes = driver.prepare_closed_minute_poll(clock.read_now())?;
+    tokio::task::yield_now().await;
+    if *stop.borrow() || driver.read_stop_requested()? {
+        return Ok(RecorderRunEnd {
+            counters: driver.read_core()?.counters().clone(),
+            census_states: driver.read_core()?.census().states(),
+            dropped_ws: driver.read_core()?.dropped_ws_kinds().clone(),
+        });
+    }
     let (minute_plans_tx, minute_plans_rx) = watch::channel(initial_minutes);
     let rest = RestClient::build(&live.transport)?;
     let hyperliquid = HlInfoClient::build(&live.transport)?;
@@ -216,7 +225,9 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
     let mut tick = tokio::time::interval(to_std_duration(live.census.evaluate_every));
     let mut maintenance = maintenance::LoopTapeMaintenance::new(driver, stop.clone());
     let outcome: Result<(), LiveError> = async { loop {
-        if *stop.borrow() { break; }
+        // Ready FIFO drains and synchronous checkpoints must also poll the sibling watcher.
+        tokio::task::yield_now().await;
+        if *stop.borrow() || driver.read_stop_requested()? { break; }
         maintenance.pressure.observe_backlog(receiver.len());
         tokio::select! {
             biased;
@@ -243,7 +254,7 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
                 }
             }
         }
-        if *stop.borrow() { break; }
+        if *stop.borrow() || driver.read_stop_requested()? { break; }
         {
             let _native_step = maintenance.pressure.enter_step();
             workers::reap_ready(&mut tasks, driver, clock.as_ref(), receiver.len())?;
@@ -258,25 +269,27 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
         for worker in tasks.read_due(driver.read_core()?, now) {
             transports.spawn(worker, &mut tasks, driver.read_core()?, None)?;
         }
-        {
-            let _native_step = maintenance.pressure.enter_step();
-            // Catchup may publish several cuts. Reap before EACH cut, not only per outer tick.
-            for _ in 0..live.rest_poll.one_minute_catchup_limit {
-                if *stop.borrow() { break; }
+        // Each cut is atomic, but the sibling stop/storage supervisor must get a poll
+        // between cuts even when all input, timers and catchup work are immediately ready.
+        catchup::advance_closed_minutes(live.rest_poll.one_minute_catchup_limit, &stop, || {
+                let _native_step = maintenance.pressure.enter_step();
                 workers::reap_ready(&mut tasks, driver, clock.as_ref(), receiver.len())?;
-                if tasks.is_draining_original_inputs() { break; }
+                if tasks.is_draining_original_inputs() { return Ok(false); }
                 let before = driver.read_closed_minute_confirmed_through()?;
-                driver.advance(clock.read_now())?;
-                let command = driver.prepare_closed_minute_poll(clock.read_now())?;
+                let Some(command) = catchup::advance_and_prepare(driver, clock.as_ref())? else {
+                    return Ok(false);
+                };
                 minute_plans_tx.send_if_modified(|current| {
                     let changed = *current != command;
                     if changed { *current = command; }
                     changed
                 });
-                if !matches!(command, ClosedMinutePollCommand::Range(_))
-                    || before == driver.read_closed_minute_confirmed_through()?
-                { break; }
-            }
+                Ok(matches!(command, ClosedMinutePollCommand::Range(_))
+                    && before != driver.read_closed_minute_confirmed_through()?)
+        }).await?;
+        if *stop.borrow() || driver.read_stop_requested()? { break; }
+        {
+            let _native_step = maintenance.pressure.enter_step();
             if !tasks.is_draining_original_inputs() {
                 transports.submit_snapshots(driver.read_core_mut()?, now);
             }

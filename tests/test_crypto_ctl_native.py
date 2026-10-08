@@ -70,6 +70,22 @@ def queued_record(output):
     return json.loads(lines[0].removeprefix("  native operator "))
 
 
+def test_native_explicit_empty_inbox_has_no_command_authority_or_lifecycle_effects(
+        native_operator, monkeypatch, capsys):
+    monkeypatch.setattr(ctl, "native_authority", lambda *_: pytest.fail("preparation read authority"))
+    assert ctl.main(["bot", "prepare-inbox", "--backend", "native", "--dry-run"]) == 0
+    assert not native_operator.control_inbox.exists()
+    assert ctl.main(["bot", "prepare-inbox", "--backend", "native"]) == 0
+    assert "PREPARED_EMPTY" in capsys.readouterr().out
+    assert inbox_rows(native_operator) == []
+    with sqlite3.connect(native_operator.control_inbox.as_uri() + "?mode=ro", uri=True) as db:
+        assert db.execute("SELECT count(*) FROM package_activation").fetchone() == (0,)
+    original = native_operator.control_inbox.read_bytes()
+    assert ctl.main(["bot", "prepare-inbox", "--backend", "native"]) == 2
+    assert native_operator.control_inbox.read_bytes() == original
+    assert not native_operator.ledger.exists() and not native_operator.lifecycle.exists()
+
+
 def inbox_rows(native):
     with sqlite3.connect(native.control_inbox.as_uri() + "?mode=ro", uri=True) as db:
         return db.execute("SELECT seq,nonce,command,reason,requested_by,requested_at_us "

@@ -5,6 +5,7 @@ pub(super) fn bounds(
     at: Ts,
     limits: CampaignSnapshotLimits,
 ) -> Result<(), KernelError> {
+    s.retention_audit.validate().map_err(refused)?;
     let mut count = [
         s.capabilities.len(),
         s.campaigns.len(),

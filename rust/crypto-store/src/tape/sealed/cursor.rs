@@ -7,7 +7,8 @@ use parquet::arrow::arrow_reader::{ParquetRecordBatchReader, ParquetRecordBatchR
 
 use super::io::{IoMeter, ReadKind, hash_file};
 use super::{HourSeal, SealedTapeLimits};
-use crate::retention::durable::compute_file_sha256;
+use crate::checkpoint::CheckpointReadControl;
+use crate::retention::durable::compute_file_sha256_controlled;
 use crate::retention::rows::LogicalHasher;
 use crate::tape::record::decode_batch;
 use crate::tape::{StoredTapeRecord, TAPE_SCHEMA, TapeError, TapePrefix, physical_row_bytes};
@@ -22,15 +23,17 @@ pub(crate) struct SealedCursor {
     prefix: TapePrefix,
     rows: u64,
     finished: bool,
+    control: CheckpointReadControl,
 }
 
 impl SealedCursor {
-    pub(crate) fn open(
+    pub(crate) fn open_controlled(
         path: &Path,
         certificate: &HourSeal,
         limits: &SealedTapeLimits,
+        control: &CheckpointReadControl,
     ) -> Result<Self, TapeError> {
-        Self::open_metered(path, certificate, limits, None)
+        Self::open_composed(path, certificate, limits, None, control)
     }
 
     pub(super) fn open_metered(
@@ -39,6 +42,17 @@ impl SealedCursor {
         limits: &SealedTapeLimits,
         meter: Option<Arc<IoMeter>>,
     ) -> Result<Self, TapeError> {
+        Self::open_composed(path, certificate, limits, meter, &Default::default())
+    }
+
+    fn open_composed(
+        path: &Path,
+        certificate: &HourSeal,
+        limits: &SealedTapeLimits,
+        meter: Option<Arc<IoMeter>>,
+        control: &CheckpointReadControl,
+    ) -> Result<Self, TapeError> {
+        control.check().map_err(TapeError::io(path))?;
         let corrupt = |error: String| TapeError::corrupt(path, error);
         let length = std::fs::metadata(path).map_err(TapeError::io(path))?.len();
         if length != certificate.parquet_bytes || length > limits.max_parquet_bytes_per_hour {
@@ -49,7 +63,7 @@ impl SealedCursor {
         let (sha, bytes) = if meter.is_some() {
             hash_file(path, meter, ReadKind::ParquetSha, certificate.parquet_bytes)?
         } else {
-            compute_file_sha256(path).map_err(|e| corrupt(e.to_string()))?
+            compute_file_sha256_controlled(path, control).map_err(|e| corrupt(e.to_string()))?
         };
         if sha != certificate.parquet_sha256 || bytes != certificate.parquet_bytes {
             return Err(corrupt("sealed Parquet file SHA/bytes differ".into()));
@@ -71,6 +85,7 @@ impl SealedCursor {
             .with_batch_size(limits.read_batch_rows)
             .build()
             .map_err(|e| corrupt(e.to_string()))?;
+        control.check().map_err(TapeError::io(path))?;
         Ok(Self {
             path: path.to_path_buf(),
             reader,
@@ -80,14 +95,17 @@ impl SealedCursor {
             prefix: certificate.prefix_before,
             rows: 0,
             finished: false,
+            control: control.clone(),
         })
     }
 
     pub(crate) fn read_next(&mut self) -> Result<Option<Vec<StoredTapeRecord>>, TapeError> {
+        self.control.check().map_err(TapeError::io(&self.path))?;
         if self.finished {
             return Ok(None);
         }
         let Some(batch) = self.reader.next() else {
+            self.control.check().map_err(TapeError::io(&self.path))?;
             self.finished = true;
             let logical = self
                 .logical
@@ -107,6 +125,7 @@ impl SealedCursor {
             return Ok(None);
         };
         let batch = batch.map_err(|e| TapeError::corrupt(&self.path, e.to_string()))?;
+        self.control.check().map_err(TapeError::io(&self.path))?;
         let records = batch
             .column(8)
             .as_any()
@@ -124,6 +143,7 @@ impl SealedCursor {
         }
         let decoded = decode_batch(&batch).map_err(|e| TapeError::corrupt(&self.path, e))?;
         for row in &decoded {
+            self.control.check().map_err(TapeError::io(&self.path))?;
             let expected = self.certificate.first_seq.checked_add(self.rows);
             if Some(row.tape_seq) != expected || row.tape_seq > self.certificate.last_seq {
                 return Err(TapeError::corrupt(

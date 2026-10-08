@@ -212,8 +212,8 @@ pub fn file_limits() -> crypto_store::checkpoint::CheckpointLimits {
 
 #[derive(Clone, Copy)]
 pub struct ColdCheckpointLimits {
-    kernel: crypto_runtime::kernel::snapshot::KernelSnapshotLimits,
-    artifact: crypto_store::checkpoint::CheckpointLimits,
+    pub(crate) kernel: crypto_runtime::kernel::snapshot::KernelSnapshotLimits,
+    pub(crate) artifact: crypto_store::checkpoint::CheckpointLimits,
 }
 
 #[derive(serde::Deserialize)]
@@ -232,24 +232,27 @@ pub fn read_cold_checkpoint_limits() -> Fallible<ColdCheckpointLimits> {
         (
             config.max_snapshot_entries,
             config.max_checkpoint_tokens,
-            config.max_snapshot_text_bytes,
             config.max_checkpoint_file_bytes
         ),
-        (20_000_000, 128_000_000, 33_554_432, 805_306_368),
+        (20_000_000, 128_000_000, 805_306_368),
         "this case uses the explicitly approved resident resource contract"
     );
+    // Keep the stricter original qualification ceiling after the resident's temporary text
+    // runway was raised. Increasing production capacity must not weaken this recovery case.
+    let text_limit = 32 << 20;
+    assert!(config.max_snapshot_text_bytes >= text_limit);
     let mut artifact = file_limits();
     artifact.max_file_bytes = config.max_checkpoint_file_bytes;
     artifact.max_frame_bytes = config.max_checkpoint_file_bytes.min(4 << 20);
     artifact.max_tokens = config.max_checkpoint_tokens;
-    artifact.max_text_bytes = config.max_snapshot_text_bytes as u64;
+    artifact.max_text_bytes = text_limit as u64;
     artifact.validate()?;
     // Same mapping as live/recorder/resident/command/preparation::checkpoint_limits.
     let mut kernel = state_limits();
     kernel.owner.max_entries = config.max_snapshot_entries;
-    kernel.owner.max_string_bytes = config.max_snapshot_text_bytes;
+    kernel.owner.max_string_bytes = text_limit;
     kernel.campaign.max_entries = config.max_snapshot_entries;
-    kernel.campaign.max_string_bytes = config.max_snapshot_text_bytes;
+    kernel.campaign.max_string_bytes = text_limit;
     kernel.campaign.protection.max_pending_minutes = config.max_snapshot_entries;
     kernel.campaign.protection.max_line_history = config.max_snapshot_entries;
     kernel.campaign.protection.max_filled_versions = config.max_snapshot_entries;
@@ -542,6 +545,7 @@ pub fn recover_deactivated<'a>(
         config,
         sources,
         &CheckpointRecovery {
+            read_control: Default::default(),
             ledger: &reader,
             checkpoint_root: root,
             checkpoint_seq: prefix.checkpoint_seq,

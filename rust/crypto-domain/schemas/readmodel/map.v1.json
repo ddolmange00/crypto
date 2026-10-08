@@ -52,6 +52,24 @@
         "string",
         "null"
       ]
+    },
+    "grade": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "blocking": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "relative_position": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }

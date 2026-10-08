@@ -353,15 +353,16 @@ fn timeout_mask_excludes_missing_and_not_yet_available_symbols() -> Fallible<()>
 }
 
 #[test]
-fn bar_correction_future_and_all_input_bounds_latch() -> Fallible<()> {
+fn bar_correction_future_and_pending_bounds_latch() -> Fallible<()> {
     let seed = Ts(SYNTH_START);
     let receipt = Ts(seed.0 + MINUTE + 1000);
-    for case in ["correction", "future", "events", "bytes", "identities"] {
+    // Pending identities share max_pending_events; completed-history retention is covered
+    // by catchup::pending_bars_use_original_pending_budget_and_restore_rejects_unowned_or_changed_ids.
+    for case in ["correction", "future", "events", "bytes"] {
         let mut bounds = policy();
         match case {
             "events" => bounds.max_pending_events = 2,
             "bytes" => bounds.max_pending_bytes = 1,
-            "identities" => bounds.retained_minutes = 1,
             _ => {}
         }
         let mut core = core();
@@ -376,12 +377,6 @@ fn bar_correction_future_and_all_input_bounds_latch() -> Fallible<()> {
         let mut invalid = match case {
             "correction" => rest_bar(Symbol::BTC, seed, receipt, "102")?,
             "events" => rest_bar(Symbol::ETH, seed, receipt, "101")?,
-            "identities" => rest_bar(
-                Symbol::BTC,
-                Ts(seed.0 + MINUTE),
-                Ts(receipt.0 + MINUTE),
-                "101",
-            )?,
             _ => rest_bar(Symbol::BTC, seed, receipt, "101")?,
         };
         if case == "future"
@@ -848,10 +843,9 @@ fn silent_sampled_minute_closes_on_timer_with_observed_extrema_only() -> Fallibl
         if let IngestInput::WsFrame { delivery, .. } = &mut late_change {
             delivery.received_at = Ts(SYNTH_START + 3 * MINUTE + 5 * Dur::SECOND.0);
         }
-        assert!(
-            feed(&mut core, &mut session, late_change).is_err(),
-            "a new sample cannot change an already finalized minute"
-        );
+        // A delayed new sample is retained on raw Tape but cannot revise the closed fact.
+        // restart/marks.rs also verifies unchanged native snapshots and correction refusal.
+        feed(&mut core, &mut session, late_change)?;
         assert_eq!(session.pending_count(), 0);
         assert_eq!(session.committed_cuts(), 3);
     }

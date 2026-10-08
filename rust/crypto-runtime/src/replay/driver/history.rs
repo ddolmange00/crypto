@@ -38,6 +38,8 @@ pub(super) struct DriverHistory<'a> {
     book: HistoryBook<'a>,
     producer: ProducerState<'a>,
     failed: Option<String>,
+    /// A restore base authenticates the original seed, but cannot supply trading facts.
+    restoring: bool,
 }
 
 fn refuse(detail: impl ToString) -> DumpError {
@@ -77,11 +79,49 @@ impl<'a> DriverHistory<'a> {
             source_binding,
             book: HistoryBook::Borrowed(book),
             failed: None,
+            restoring: false,
             producer: ProducerState::Replay(memo),
         }
     }
 
     pub(super) fn owned(
+        book: BarBook,
+        settings: ReplaySettings<'a>,
+        seed_at: Ts,
+        limits: StreamLimits,
+    ) -> Result<Self, DumpError> {
+        let mut history = Self::owned_restore_base(book, settings, seed_at, limits)?;
+        let seed: Vec<Bar> = MAP_TFS
+            .into_iter()
+            .flat_map(|tf| {
+                history
+                    .book()
+                    .read_closed(tf, settings.history_start, seed_at)
+                    .unwrap_or_default()
+                    .iter()
+                    .cloned()
+            })
+            .collect();
+        if let ProducerState::Stream {
+            stream,
+            held,
+            seed_native_tail,
+            ..
+        } = &mut history.producer
+        {
+            *held = Some(
+                stream
+                    .apply_closed_current(&seed, seed_native_tail.unwrap_or(seed_at))
+                    .map_err(refuse)?,
+            );
+        }
+        history.restoring = false;
+        Ok(history)
+    }
+
+    /// Normalize/hash the original seed without rebuilding a producer that a checked checkpoint
+    /// immediately replaces. Read, append and capture stay refused until owner restoration.
+    pub(super) fn owned_restore_base(
         mut book: BarBook,
         settings: ReplaySettings<'a>,
         seed_at: Ts,
@@ -110,22 +150,8 @@ impl<'a> DriverHistory<'a> {
         } else {
             None
         };
-        // The normalized original book and its immutable binding still end at seed_at. Only
-        // the producer's initial admitted cutoff follows the genuine native tail. A GAPPED
-        // seed close has never supplied a producer bar and can then arrive through delta append.
-        let producer_start = seed_native_tail.unwrap_or(seed_at);
-        let seed: Vec<Bar> = MAP_TFS
-            .into_iter()
-            .flat_map(|tf| {
-                book.read_closed(tf, settings.history_start, seed_at)
-                    .unwrap_or_default()
-                    .iter()
-                    .cloned()
-            })
-            .collect();
-        let mut stream =
+        let stream =
             MapStream::new(settings.symbol, settings.tick, settings.map, limits).map_err(refuse)?;
-        let held = Some(stream.apply_closed(&seed, producer_start).map_err(refuse)?);
         let map = MapSettings {
             venue: settings.venue,
             symbol: settings.symbol,
@@ -152,9 +178,10 @@ impl<'a> DriverHistory<'a> {
             source_binding,
             book: HistoryBook::Owned(Box::new(book)),
             failed: None,
+            restoring: true,
             producer: ProducerState::Stream {
                 stream,
-                held,
+                held: None,
                 pending: Vec::new(),
                 seed_at,
                 seed_native_tail,
@@ -173,6 +200,7 @@ impl<'a> DriverHistory<'a> {
 
     pub(super) fn read_seed_tail_reconstruction_ready(&self) -> bool {
         self.failed.is_none()
+            && !self.restoring
             && matches!(
                 &self.producer,
                 ProducerState::Stream { seed_at, seed_native_tail: Some(_), seed_tail_consumed: false, .. }
@@ -296,13 +324,25 @@ impl<'a> DriverHistory<'a> {
         {
             // Drop shared lineages before advancing to avoid copying old facts on mutation.
             *held = None;
-            *held = Some(stream.apply_closed(pending, at).map_err(refuse)?);
+            // Past first-layer revisions are rebuildable from the original seed/Tape. Scenario
+            // and campaign owners retain their own pins; this current-cut producer is not them.
+            *held = Some(stream.apply_closed_current(pending, at).map_err(refuse)?);
             pending.clear();
         }
         Ok(())
     }
 
     fn check_failure(&self) -> Result<(), DumpError> {
+        self.check_restore_eligible()?;
+        if self.restoring {
+            return Err(refuse(
+                "original history awaits authenticated checkpoint restoration",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_restore_eligible(&self) -> Result<(), DumpError> {
         match &self.failed {
             Some(error) => Err(refuse(format!("history refused earlier: {error}"))),
             None => Ok(()),

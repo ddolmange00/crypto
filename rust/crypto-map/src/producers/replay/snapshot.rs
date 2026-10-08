@@ -57,6 +57,10 @@ impl<'a> MapReplay<'a> {
         budget: SnapshotLimits,
     ) -> Result<Self, ProducerError> {
         require(
+            s.book.has_complete_revision_history(),
+            "replay snapshot requires cumulative revision history",
+        )?;
+        require(
             s.schema == "crypto.v3.MapReplaySnapshot.v1"
                 && s.captured_at == at
                 && s.schema.len() <= budget.max_string_bytes

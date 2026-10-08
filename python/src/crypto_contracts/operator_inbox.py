@@ -59,6 +59,7 @@ MAX_ACTIVATION_REQUEST_BYTES = 64 << 10
 MAX_ACTIVATION_ROWS = 4096
 NATIVE_INBOX_MAX_FILE_BYTES = 50 << 20
 NATIVE_ACTIVATION_CALLER = "native:scripts.ops.crypto_ctl.queue_native_activation"
+NATIVE_PREPARATION_CALLER = "native:scripts.ops.crypto_ctl.prepare_native_inbox"
 ACTIVATION_TABLE_DEFINITION = (
     "package_activation(seq INTEGER PRIMARY KEY AUTOINCREMENT, command_id TEXT NOT NULL UNIQUE, "
     "nonce TEXT NOT NULL UNIQUE, request_hash TEXT NOT NULL, request_body BLOB NOT NULL, "
@@ -114,6 +115,32 @@ class PackageActivationRecord:
 def inbox_path(data_root: str | os.PathLike[str] = DEFAULT_DATA_ROOT) -> Path:
     """The inbox file under ``data_root`` (default = this repository's ``data/``)."""
     return Path(data_root) / INBOX_PATH_IN_DATA_ROOT
+
+
+def initialize_operator_inbox(
+    source: str,
+    *,
+    data_root: str | os.PathLike[str] = DEFAULT_DATA_ROOT,
+    storage_policy: str | os.PathLike[str] = _STORAGE_POLICY,
+) -> InboxWriteAdmission:
+    """Explicit empty transport bootstrap; never synthesize a command or repair an existing DB.
+
+    Runtime still verifies its original durable cursor. Creating an empty transport cannot prove
+    that consumed history is present and never changes kill authority or registry generation.
+    """
+    if source != NATIVE_PREPARATION_CALLER:
+        raise ValueError("inbox preparation caller is not the fixed native CLI wrapper")
+    path = inbox_path(data_root)
+    if path.exists() or path.is_symlink():
+        raise FileExistsError("operator inbox already exists; initialization cannot replace history")
+    with _write_connection(data_root, storage_policy) as (connection, admission):
+        if connection.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            raise FileExistsError("operator inbox appeared during initialization; original is preserved")
+        connection.execute(f"CREATE TABLE {TABLE_DEFINITION}")
+        connection.execute(f"CREATE TABLE {ACTIVATION_TABLE_DEFINITION}")
+        _validate_operator_table(connection)
+        _validate_activation_table(connection)
+    return admission
 
 
 def operator_command(
@@ -531,6 +558,8 @@ __all__ = [
     "OperatorCommandRecord",
     "inbox_path",
     "operator_command",
+    "initialize_operator_inbox",
+    "NATIVE_PREPARATION_CALLER",
     "ACTIVATION_TABLE_DEFINITION",
     "MAX_ACTIVATION_REQUEST_BYTES",
     "MAX_ACTIVATION_ROWS",

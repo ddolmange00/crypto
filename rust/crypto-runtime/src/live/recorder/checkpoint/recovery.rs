@@ -24,6 +24,22 @@ pub use market::{
 };
 use minute_admission::{MinuteRestoration, MinuteRestorationOrigin};
 
+fn prepare_recorded_buffers(
+    buffers: Option<&PreparedStoreBuffers>,
+    core: &crate::live::recorder::core::PreparedRecordedCoreSources,
+    at: Ts,
+    limits: SnapshotLimits,
+) -> Result<Option<PreparedStoreBuffers>, RecoveryError> {
+    if core.marks.is_empty() {
+        return Ok(None);
+    }
+    buffers
+        .ok_or_else(|| lineage("recorded mark selection requires original Store buffers"))?
+        .prepare_recorded_marks(&core.marks, at, limits)
+        .map(Some)
+        .map_err(lineage)
+}
+
 struct CheckpointOwners {
     core: RecorderCore,
     pending: DecisionInputs,
@@ -394,10 +410,16 @@ fn recover_recorder_with_guard<'a>(
                     .prepare_recorded_sources(&cut.step)
                     .map_err(lineage)?;
                 if guard.is_some() {
-                    owners
+                    let core = owners
                         .core
                         .prepare_recorded_closed_minute_sources(&cut.step)
                         .map_err(lineage)?;
+                    prepare_recorded_buffers(
+                        owners.sink.as_ref(),
+                        &core,
+                        cut.step.batch.decision_at,
+                        live_limits,
+                    )?;
                 }
             }
             Ok(())
@@ -417,9 +439,24 @@ fn recover_recorder_with_guard<'a>(
                     })
                     .transpose()
                     .map_err(lineage)?;
+                let buffers = core
+                    .as_ref()
+                    .map(|core| {
+                        prepare_recorded_buffers(
+                            owners.sink.as_ref(),
+                            core,
+                            cut.step.batch.decision_at,
+                            live_limits,
+                        )
+                    })
+                    .transpose()?
+                    .flatten();
                 owners.pending.apply_recorded_sources(sources);
                 if let Some(core) = core {
-                    owners.core.apply_backfill(core);
+                    owners.core.apply_recorded_closed_minute_sources(core);
+                }
+                if let Some(buffers) = buffers {
+                    owners.sink = Some(buffers);
                 }
                 if let Some(cache) = &mut owners.activation_receipts {
                     cache.observe_consumed_step(&cut.step).map_err(lineage)?;

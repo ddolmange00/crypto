@@ -61,7 +61,7 @@ mod snapshot_identity;
 mod step;
 
 pub use kernel_api::LaneView;
-pub use step::BookContext;
+pub use step::{BookContext, ScenarioInputIssue, UnavailableScenarioInput};
 
 /// Policies and fixed inputs of one symbol window.
 #[derive(Debug, Clone, Copy)]
@@ -94,6 +94,24 @@ pub struct ReplaySettings<'a> {
 
 /// Receiver of the replay's lines and step timings.
 pub trait ReplaySink {
+    /// A requested closed lane could not enter the successful book step. Observation only.
+    fn observe_scenario_unavailable(
+        &mut self,
+        _at: Ts,
+        _symbol: Symbol,
+        _late: bool,
+        _input: &UnavailableScenarioInput,
+    ) {
+    }
+    /// Successful native book evaluation, including an empty candidate set. Observation only.
+    fn observe_scenario_creation(
+        &mut self,
+        _at: Ts,
+        _symbol: Symbol,
+        _stfs: &[crypto_scenario::book::StfStep<'_>],
+        _out: &crypto_scenario::book::StepOutput,
+    ) {
+    }
     fn write_package_decision(
         &mut self,
         line: &crypto_scenario::book::PackageDecisionRecord,
@@ -220,6 +238,17 @@ impl<'a> ScenarioDriver<'a> {
     ) -> Result<ScenarioDriver<'a>, DumpError> {
         let history = history::DriverHistory::owned(book, settings, seed_at, limits)?;
         Self::create_with_history(history, settings, btc_in)
+    }
+
+    /// Private cold-restore assembly; its history rejects decisions until checked import.
+    pub(crate) fn create_owned_restore_base(
+        book: BarBook,
+        settings: ReplaySettings<'a>,
+        seed_at: Ts,
+        limits: crypto_map::producers::StreamLimits,
+    ) -> Result<ScenarioDriver<'a>, DumpError> {
+        let history = history::DriverHistory::owned_restore_base(book, settings, seed_at, limits)?;
+        Self::create_with_history(history, settings, &[])
     }
 
     fn create_with_history(
@@ -454,9 +483,7 @@ impl<'a> ScenarioDriver<'a> {
     ) -> Result<Option<crypto_scenario::book::StepOutput>, DumpError> {
         let mut parts = Vec::new();
         for (index, applied) in closed {
-            if let Some(part) = self.build_parts(index, at, !applied, sink)? {
-                parts.push(part);
-            }
+            parts.push(self.build_parts(index, at, !applied, sink)?);
         }
         self.apply_book_step(at, parts, ctx, sink)
     }

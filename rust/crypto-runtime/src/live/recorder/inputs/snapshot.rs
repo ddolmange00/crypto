@@ -137,6 +137,7 @@ impl DecisionInputs {
         let activation_entries = snapshot.pending.iter().try_fold(0usize, |total, pending| {
             let count = match &pending.body {
                 EventPayload::PackageActivation(request) => activation_resources(request)?.0,
+                EventPayload::RetentionAudit(fact) => fact.record.src_paths.len(),
                 _ => 0,
             };
             total
@@ -166,6 +167,9 @@ impl DecisionInputs {
                             .checked_add(command.reason.len())
                             .and_then(|n| n.checked_add(command.requested_by.len())),
                         EventPayload::InboxAvailability(fact) => Some(fact.reason.len()),
+                        EventPayload::RetentionAudit(fact) => Some(
+                            fact.text_bytes().map_err(refuse)?
+                        ),
                         EventPayload::PackageActivation(request) => {
                             Some(activation_resources(request)?.1)
                         }
@@ -291,6 +295,7 @@ impl DecisionInputs {
         let mut previous_sequence = None;
         let mut pending_identities = std::collections::BTreeSet::new();
         let mut command_sequences = std::collections::BTreeSet::new();
+        let mut audit_lines = std::collections::BTreeSet::new();
         // Validate borrowed identities before consuming their owner; never clone request text
         // into a second restore index outside the authenticated snapshot string budget.
         {
@@ -330,6 +335,7 @@ impl DecisionInputs {
                 pending.body,
                 EventPayload::Operator(_)
                     | EventPayload::PackageActivation(_)
+                    | EventPayload::RetentionAudit(_)
                     | EventPayload::InboxAvailability(_)
                     | EventPayload::Capability(_)
             );
@@ -344,6 +350,11 @@ impl DecisionInputs {
                 }
                 EventPayload::InboxAvailability(_) | EventPayload::Capability(_) => {}
                 EventPayload::PackageActivation(_) => {}
+                EventPayload::RetentionAudit(fact) => {
+                    if !audit_lines.insert(fact.previous.line) {
+                        return Err(refuse("duplicate pending retention audit line"));
+                    }
+                }
                 EventPayload::Bar(bar) => {
                     let digest = pending.body.digest()?;
                     if inputs
@@ -622,6 +633,7 @@ fn validate_pending(
                 p.body,
                 EventPayload::Operator(_)
                     | EventPayload::PackageActivation(_)
+                    | EventPayload::RetentionAudit(_)
                     | EventPayload::InboxAvailability(_)
                     | EventPayload::Capability(_)
             ))
@@ -640,6 +652,9 @@ fn validate_pending(
         return Err(refuse("pending envelope receipt/identity differs"));
     }
     let close = match &p.body {
+        EventPayload::RetentionAudit(fact) if e.symbol.is_none()
+            && fact.next_cursor(e.available_at).is_ok()
+            && fact.source_time().ok() == e.source_event_time => { p.close }
         EventPayload::PackageActivation(request)
             if e.symbol.is_none()
                 && request.schema == crypto_domain::strategy_activation::ACTIVATION_SCHEMA
@@ -719,6 +734,7 @@ fn validate_pending(
         p.body,
         EventPayload::Operator(_)
             | EventPayload::PackageActivation(_)
+                    | EventPayload::RetentionAudit(_)
             | EventPayload::InboxAvailability(_)
             | EventPayload::Capability(_)
     );

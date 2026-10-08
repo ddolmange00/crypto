@@ -42,7 +42,7 @@ impl Kernel<'_> {
                     append(
                         rows,
                         "whynot",
-                        json!({"key":format!("card:{card_id}:assessment"),"kind":"PACKAGE_ASSESSMENT","card_id":card_id.to_string(),"symbol":symbol,"package_id":review.package.key.id,"reason":if review.entry_allowed {"ENTRY_ALLOWED"} else {"PACKAGE_ENTRY_REFUSED"},"truth":format!("{:?}",review.assessment.invalidate.truth),"entry_allowed":review.entry_allowed,"at_us":review.at.0,"valid_until_us":review.valid_until.0,"source_ref":source}),
+                        json!({"key":format!("card:{card_id}:assessment"),"kind":"PACKAGE_ASSESSMENT","card_id":card_id.to_string(),"symbol":symbol,"package_id":review.package.key.id,"reason":if review.entry_allowed {"PACKAGE_INVALIDATION_PASSED"} else {"PACKAGE_ENTRY_REFUSED"},"truth":format!("{:?}",review.assessment.invalidate.truth),"entry_allowed":review.entry_allowed,"at_us":review.at.0,"valid_until_us":review.valid_until.0,"source_ref":source}),
                     )?;
                     for atom in &review.assessment.invalidate.atoms {
                         append(
@@ -66,6 +66,14 @@ impl Kernel<'_> {
                 }
             }
         }
+        for (reason, count) in self.funnel.creation_refusals() {
+            append(
+                rows,
+                "whynot",
+                json!({"key":format!("creation:{reason}"),"kind":"FUNNEL_COUNTER","stage":"scenario_creation","reason":reason.strip_prefix("scenario:").unwrap_or(reason),"count":count,"source_ref":"native-funnel-creation-aggregate"}),
+            )?;
+        }
+        self.append_scenario_evaluations(rows)?;
         for ((stage, reason), count) in self.funnel.stage_reasons() {
             append(
                 rows,

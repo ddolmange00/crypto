@@ -10,9 +10,9 @@ use crypto_domain::snapshot::SnapshotLimits;
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_domain::transition::DurableTransitionKind as K;
-use crypto_map::producers::StreamLimits;
-use crypto_runtime::dump::book::BarBook;
-use crypto_runtime::kernel::{Kernel, KernelError, OwnedSymbolSource, SymbolSource};
+use crypto_map::producers::{MapStream, StreamLimits};
+use crypto_runtime::dump::book::{BarBook, MAP_TFS};
+use crypto_runtime::kernel::{Kernel, KernelConfig, KernelError, OwnedSymbolSource, SymbolSource};
 use crypto_runtime::replay::context::EMPTY_CONTEXT;
 use kernel_fixture::{Fallible, HOUR, MINUTE, SYNTH_START};
 use std::collections::BTreeSet;
@@ -124,7 +124,7 @@ fn owned_seed_derives_future_history_with_identical_kernel_transitions() -> Fall
         assert_eq!(actual, expected, "decision {:?}", step.batch.decision_at);
         assert_eq!(owned.chain(), borrowed.chain());
         if step.batch.decision_at == Ts(SYNTH_START + 8 * HOUR + MINUTE) {
-            restore_owned_history(&mut owned, step.batch.decision_at)?;
+            restore_owned_history(&mut owned, step.batch.decision_at, &config)?;
             assert_eq!(owned.chain(), borrowed.chain());
             assert_eq!(
                 owned.state().build_summary(),
@@ -162,22 +162,53 @@ fn owned_seed_derives_future_history_with_identical_kernel_transitions() -> Fall
     Ok(())
 }
 
-fn restore_owned_history(kernel: &mut Kernel<'_>, at: Ts) -> Fallible<()> {
-    let limits = SnapshotLimits {
+fn restore_owned_history(kernel: &mut Kernel<'_>, at: Ts, config: &KernelConfig) -> Fallible<()> {
+    let budget = SnapshotLimits {
         max_entries: 20_000_000,
         max_string_bytes: 1_000_000,
     };
     let started = std::time::Instant::now();
-    let saved = kernel.capture_owned_history_snapshot(at)?;
+    let mut saved = kernel.capture_owned_history_snapshot(at)?;
     let wire = serde_json::to_vec(&saved)?;
-    drop(saved);
+    // A pre-retention checkpoint carries cumulative revisions. Rebuild that exact producer
+    // from its authenticated bar prefix, without introducing any future bars or new decisions.
+    for symbol in &mut saved.symbols {
+        let current = MapStream::restore_snapshot_checked(
+            symbol.stream.clone(),
+            symbol.symbol,
+            config.tick,
+            &config.policies.map,
+            symbol.limits,
+            at,
+            budget,
+        )?;
+        let producer_at = current.read_applied_at().ok_or("producer cut")?;
+        let mut bars = Vec::new();
+        for tf in MAP_TFS {
+            bars.extend_from_slice(current.read_retained_bars(tf)?);
+        }
+        let mut cumulative = MapStream::new(
+            symbol.symbol,
+            config.tick,
+            &config.policies.map,
+            symbol.limits,
+        )?;
+        cumulative.apply_closed(&bars, producer_at)?;
+        let counts = cumulative.measure_book();
+        assert!(
+            counts.revisions > counts.zones,
+            "actual obsolete revision prefix"
+        );
+        symbol.stream = cumulative.capture_snapshot_checked(at)?;
+    }
     let capture_ms = started.elapsed().as_millis();
     let restored_at = std::time::Instant::now();
-    kernel.restore_owned_history_snapshot_checked(serde_json::from_slice(&wire)?, at, limits)?;
+    kernel.restore_owned_history_snapshot_checked(saved, at, budget)?;
     let restore_ms = restored_at.elapsed().as_millis();
     assert_eq!(
         serde_json::to_vec(&kernel.capture_owned_history_snapshot(at)?)?,
-        wire
+        wire,
+        "a checkpoint taken immediately after cold restore must already be compact"
     );
     eprintln!(
         "owned history checkpoint: bytes={}, capture_json_ms={capture_ms}, decode_restore_ms={restore_ms}",

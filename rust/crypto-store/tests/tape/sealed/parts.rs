@@ -6,6 +6,53 @@ use crypto_store::tape::sealed::{TapePartSeal, TapeSealIo};
 
 const SMALL_SEGMENT: u64 = 8192;
 
+#[test]
+fn crashed_writer_at_complete_message_boundary_seals_without_changing_originals() -> TestResult {
+    for part in [false, true] {
+        let dir = TempDir::new()?;
+        let active = dir.path().join("active");
+        let sealed = dir.path().join("sealed");
+        let bounds = limits();
+        let mut writer = TapeWriter::open_with_sealed(
+            &active,
+            &sealed,
+            options(TapePolicy::default(), 9 * GIB),
+            bounds.clone(),
+        )?;
+        writer.append(&records(H12, 1, 2)?)?;
+        let prefix = writer.prefix()?;
+        drop(writer); // A real interrupted writer, not a rewritten fixture source.
+        let path = crypto_store::tape::list_segments(&active)?[0].1.clone();
+        let original = fs::read(&path)?;
+        let mut writer = TapeWriter::open_with_sealed(
+            &active,
+            &sealed,
+            options(TapePolicy::default(), 9 * GIB),
+            bounds.clone(),
+        )?;
+        let now = Ts(H13 + TAPE_SEAL_GRACE.0);
+        assert_eq!(
+            writer.next_closed_unsealed_hour(now)?,
+            Some(SegmentId::hour_of(Ts(H12)))
+        );
+        if part {
+            let (sealed_part, _) = next_part(&mut writer, &sealed, &bounds, now)?;
+            assert!(sealed_part.hour_complete);
+            assert_eq!(sealed_part.certificate.rows, 2);
+        } else {
+            assert_eq!(seal(&mut writer, &sealed, H12, &bounds)?.rows, 2);
+        }
+        assert_eq!(fs::read(&path)?, original);
+        assert_eq!(writer.prefix()?, prefix);
+        writer.close()?;
+        let reader = TapeReader::open_with_sealed(&active, &sealed, &bounds)?;
+        let mut restored = crypto_store::tape::TapePrefix::new(1)?;
+        reader.scan_with_prefix(Some(&mut restored))?;
+        assert_eq!(restored, prefix);
+    }
+    Ok(())
+}
+
 fn small_limits() -> SealedTapeLimits {
     SealedTapeLimits {
         max_source_bytes_per_hour: SMALL_SEGMENT,

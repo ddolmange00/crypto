@@ -74,8 +74,8 @@ impl<'a> DriverHistory<'a> {
         at: Ts,
         budget: SnapshotLimits,
     ) -> Result<Self, DumpError> {
-        // A restore component is not permission to clear a prior terminal failure.
-        self.check_failure()?;
+        // A private original-seed base is allowed here, but a terminal failure is not cleared.
+        self.check_restore_eligible()?;
         let ProducerState::Stream {
             limits,
             seed_at,
@@ -116,7 +116,7 @@ impl<'a> DriverHistory<'a> {
                 "owned seed-tail capability/admitted native minute differs",
             ));
         }
-        let stream = MapStream::restore_snapshot_checked(
+        let mut stream = MapStream::restore_snapshot_checked(
             s.stream,
             settings.symbol,
             settings.tick,
@@ -184,6 +184,9 @@ impl<'a> DriverHistory<'a> {
         if !pending.is_empty() {
             return Err(refuse("pending input is absent from owned bar book"));
         }
+        // Recovery checkpoints precede the first new decision. Apply the owned current-cut
+        // retention contract now, after authenticating the complete original producer input.
+        stream.retain_current_revisions().map_err(refuse)?;
         let held = if s.held_at.is_some() {
             stream.read_restored_facts().map_err(refuse)?
         } else {
@@ -193,6 +196,7 @@ impl<'a> DriverHistory<'a> {
             source_binding: self.source_binding.clone(),
             book: HistoryBook::Owned(Box::new(book)),
             failed: None,
+            restoring: false,
             producer: ProducerState::Stream {
                 stream,
                 held,

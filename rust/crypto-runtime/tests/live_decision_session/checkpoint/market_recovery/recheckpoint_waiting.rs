@@ -64,11 +64,20 @@ fn waiting_market_checkpoint_retains_quarantine_and_only_advances_verified_point
     drop(core);
     let ledger = LedgerReader::open(&path, &LedgerPolicy::default())?;
     let checkpoint_seq = ledger.verify()?.last_seq;
+    let original = ledger.read_row(checkpoint_seq)?.and_then(|row| row.checkpoint())
+        .and_then(|row| row.state).ok_or("original full pointer")?;
+    let basis = crypto_store::checkpoint::CheckpointBasis::prepare(
+        root.path(), &original, limits().artifact, 2 << 20,
+    )?;
+    let publication = crypto_runtime::live::recorder::checkpoint::RecorderCheckpointPublication {
+        limits: limits(), basis: Some(&basis),
+    };
     let tape = TapeReader::open(&root.path().join("tape"))?;
     let end = tape
         .records()
         .try_fold(0, |_, row| row.map(|r| r.tape_seq))?;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq,
@@ -116,7 +125,7 @@ fn waiting_market_checkpoint_retains_quarantine_and_only_advances_verified_point
         root.path(),
         "state",
         waiting,
-        limits(),
+        publication,
     )?;
     let first_pointer = ledger.verify()?.last_seq;
     assert_eq!(market.kernel().chain(), &chain);
@@ -130,7 +139,7 @@ fn waiting_market_checkpoint_retains_quarantine_and_only_advances_verified_point
         root.path(),
         "state",
         waiting,
-        limits(),
+        publication,
     )?;
     let pointer = ledger.verify()?.last_seq;
     assert!(pointer > first_pointer);
@@ -151,6 +160,7 @@ fn waiting_market_checkpoint_retains_quarantine_and_only_advances_verified_point
         .records()
         .try_fold(0, |_, row| row.map(|r| r.tape_seq))?;
     let input = CheckpointRecovery {
+        read_control: Default::default(),
         ledger: &ledger,
         checkpoint_root: root.path(),
         checkpoint_seq: pointer,

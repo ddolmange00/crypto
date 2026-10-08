@@ -64,19 +64,46 @@ impl CapturedKernelState {
         companion: &C,
         limits: CheckpointLimits,
     ) -> Result<CheckpointFile, KernelError> {
-        validate_position(&self.sections, completed_steps, last_cut)?;
-        write_checkpoint(
+        self.write_file_with_companion_and_basis(
             root,
             relative_dir,
-            &CompanionView {
-                schema: COMPANION_SCHEMA,
-                completed_steps,
-                last_cut,
-                sections: Ref(&self.sections),
-                companion,
-            },
+            completed_steps,
+            last_cut,
+            companion,
             limits,
+            None,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)] // Existing owner/cut contract plus storage-only basis.
+    pub fn write_file_with_companion_and_basis<C: Serialize>(
+        &self,
+        root: &Path,
+        relative_dir: &str,
+        completed_steps: u64,
+        last_cut: Option<&DecisionTapePosition>,
+        companion: &C,
+        limits: CheckpointLimits,
+        basis: Option<&crypto_store::checkpoint::CheckpointBasis>,
+    ) -> Result<CheckpointFile, KernelError> {
+        validate_position(&self.sections, completed_steps, last_cut)?;
+        let view = CompanionView {
+            schema: COMPANION_SCHEMA,
+            completed_steps,
+            last_cut,
+            sections: Ref(&self.sections),
+            companion,
+        };
+        match basis {
+            Some(basis) => crypto_store::checkpoint::write_checkpoint_with_basis(
+                root,
+                relative_dir,
+                &view,
+                limits,
+                basis,
+            ),
+            None => write_checkpoint(root, relative_dir, &view, limits),
+        }
         .map_err(refuse)
     }
 }
@@ -114,8 +141,29 @@ pub fn read_kernel_checkpoint_with_companion_bounded<C: DeserializeOwned>(
     limits: CheckpointLimits,
     owner_limits: crypto_domain::snapshot::SnapshotLimits,
 ) -> Result<LoadedKernelCheckpointWithCompanion<C>, KernelError> {
+    read_kernel_checkpoint_with_companion_bounded_controlled(
+        root,
+        original_ledger,
+        checkpoint_seq,
+        run_key,
+        limits,
+        owner_limits,
+        &crypto_store::checkpoint::CheckpointReadControl::default(),
+    )
+}
+
+pub(crate) fn read_kernel_checkpoint_with_companion_bounded_controlled<C: DeserializeOwned>(
+    root: &Path,
+    original_ledger: &LedgerReader,
+    checkpoint_seq: u64,
+    run_key: RunKey,
+    limits: CheckpointLimits,
+    owner_limits: crypto_domain::snapshot::SnapshotLimits,
+    control: &crypto_store::checkpoint::CheckpointReadControl,
+) -> Result<LoadedKernelCheckpointWithCompanion<C>, KernelError> {
+    control.check().map_err(refuse)?;
     let anchor = VerifiedLedgerCheckpoint::read(original_ledger, checkpoint_seq, run_key)?;
-    let file = read_checkpoint_with_seed(
+    let file = crypto_store::checkpoint::read_checkpoint_with_seed_controlled(
         root,
         anchor.file(),
         limits,
@@ -124,6 +172,7 @@ pub fn read_kernel_checkpoint_with_companion_bounded<C: DeserializeOwned>(
             owner_limits,
             marker: std::marker::PhantomData,
         },
+        control,
     )
     .map_err(refuse)?;
     let kernel = validate_loaded_sections(

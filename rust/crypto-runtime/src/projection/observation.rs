@@ -36,10 +36,14 @@ pub(crate) struct ResidentHealthObservation<'a> {
     pub control_observed_at: Option<Ts>,
     pub control_reason: Option<&'a str>,
     pub applied_inbox_seq: Option<i64>,
+    pub retention_reason: Option<&'a str>,
+    pub retention_deferred: bool,
+    pub retention_cursor: crypto_store::retention::RetentionAuditCursor,
     pub operator_receipts: &'a super::operator::OperatorReceiptCache,
     pub activation_receipts: Option<&'a super::activation::ActivationReceiptCache>,
     pub checkpoint_at: Option<Ts>,
     pub checkpoint_writes: u64,
+    pub checkpoint_file: Option<&'a crypto_store::ledger::CheckpointFile>,
     #[cfg(feature = "live")]
     pub worker_health: Option<&'a crate::live::recorder::core::WorkerHealthBook>,
 }
@@ -69,6 +73,10 @@ pub(crate) fn overlay(
             .control_observed_at
             .is_some_and(|time| time > at)
         || observation.checkpoint_at.is_some_and(|time| time > at)
+        || observation.checkpoint_at.is_some() != observation.checkpoint_file.is_some()
+        || observation
+            .checkpoint_file
+            .is_some_and(|file| file.bytes == 0)
     {
         return Err(ReadModelError(
             "resident resource observation clock or cadence is invalid".into(),
@@ -135,10 +143,21 @@ pub(crate) fn overlay(
         "applied_inbox_seq":observation.applied_inbox_seq.map(|seq|seq.to_string()),
         "reason":observation.control_reason,
     }));
+    rows.push(build_checkpoint_row(
+        observation.checkpoint_at,
+        observation.checkpoint_file,
+        observation.checkpoint_writes,
+    ));
     rows.push(json!({
-        "key":"observed:checkpoint", "kind":"CHECKPOINT", "observed_at_us":observation.checkpoint_at.map(|v|v.0),
-        "state":if observation.checkpoint_at.is_some() {"WRITTEN"} else {"UNOBSERVED"},
-        "writes":observation.checkpoint_writes.to_string(),
+        "key":"observed:retention-audit", "kind":"RETENTION_AUDIT",
+        "observed_at_us":observation.control_observed_at.map(|v|v.0),
+        "state":if observation.control_observed_at.is_none() {"UNOBSERVED"}
+            else if observation.retention_reason.is_some() {"DEGRADED"}
+            else if observation.retention_deferred {"WRITER_BUSY"} else {"READABLE"},
+        "value":format!("line={} sha256={}", observation.retention_cursor.line,
+            observation.retention_cursor.sha256.to_hex()),
+        "used_bytes":observation.retention_cursor.end.to_string(),
+        "reason":observation.retention_reason,
     }));
     rows.push(json!({
         "key":"observed:projection", "kind":"PROJECTION", "observed_at_us":observation.observed_at.0,
@@ -183,4 +202,54 @@ pub(crate) fn overlay(
     }
     // Existing readmodel budget and exact typed-column contract, not a new resource threshold.
     health.validate(50_000, 8 << 20).map_err(ReadModelError)
+}
+
+fn build_checkpoint_row(
+    at: Option<Ts>,
+    file: Option<&crypto_store::ledger::CheckpointFile>,
+    writes: u64,
+) -> serde_json::Value {
+    let alert_bytes = crypto_store::checkpoint::CheckpointRetentionPolicy::INITIAL.alert_bytes;
+    let size_alert = file.is_some_and(|file| file.bytes > alert_bytes);
+    json!({
+        "key":"observed:checkpoint", "kind":"CHECKPOINT", "observed_at_us":at.map(|at| at.0),
+        "state":if size_alert {"SIZE_ALERT"} else if file.is_some() {"WRITTEN"} else {"UNOBSERVED"},
+        "writes":writes.to_string(), "used_bytes":file.map(|file| file.bytes.to_string()),
+        "cap_bytes":alert_bytes.to_string(), "value":file.map(|file| file.sha256.to_hex()),
+        "reason":if size_alert {Some("CHECKPOINT_EXCEEDS_8MIB_ALERT")} else {None},
+    })
+}
+
+#[cfg(test)]
+mod checkpoint_tests {
+    use super::*;
+    #[test]
+    fn committed_bytes_alarm_at_the_architecture_boundary_and_unknown_is_not_zero() {
+        let limit = crypto_store::checkpoint::CheckpointRetentionPolicy::INITIAL.alert_bytes;
+        let mut file = crypto_store::ledger::CheckpointFile {
+            path: "state/test.cpipc".into(),
+            sha256: crypto_domain::ids::Digest32([7; 32]),
+            bytes: limit,
+        };
+        let at_limit = build_checkpoint_row(Some(Ts(42)), Some(&file), 1);
+        assert_eq!(at_limit["state"], "WRITTEN");
+        file.bytes += 1;
+        let above = build_checkpoint_row(Some(Ts(42)), Some(&file), 2);
+        assert_eq!(above["state"], "SIZE_ALERT");
+        assert_eq!(above["used_bytes"], (limit + 1).to_string());
+        assert_eq!(above["value"], file.sha256.to_hex());
+        let unknown = build_checkpoint_row(None, None, 0);
+        assert_eq!(unknown["state"], "UNOBSERVED");
+        assert!(unknown["used_bytes"].is_null());
+        let health = AxisProjection {
+            axis: "health".into(),
+            as_of_us: 42,
+            state: crypto_domain::readmodel::ReadModelState::Ready,
+            reason_codes: vec![],
+            policy_fingerprint: "fixture".into(),
+            ledger_ref: "seq:1".into(),
+            rows: vec![above.as_object().unwrap().clone()],
+        };
+        health.validate(1, 4096).unwrap(); // Uses existing typed columns, no silent schema loss.
+    }
 }

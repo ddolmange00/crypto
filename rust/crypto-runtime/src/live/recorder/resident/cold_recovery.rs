@@ -133,6 +133,7 @@ impl PreparedColdResident {
     pub fn recover(&mut self) -> Result<RecorderRecovery<'_>, ReplayError> {
         self.validate_checkpoint_file()?;
         let input = CheckpointRecovery {
+            read_control: Default::default(),
             ledger: &self.ledger,
             checkpoint_root: &self.checkpoint_root,
             checkpoint_seq: self.checkpoint_seq,
@@ -171,9 +172,17 @@ impl PreparedColdResident {
         }
         // This is membership preflight only. The existing native reader independently verifies
         // the physical ledger anchor, digest-path bytes, file codec and restored owner binding.
-        self.replica
-            .read_file(&self.config.checkpoint_root.join(file.path))
-            .map_err(refuse)?;
+        for physical in crypto_store::checkpoint::checkpoint_physical_files(
+            &self.checkpoint_root,
+            &file,
+            self.limits.artifact,
+        )
+        .map_err(refuse)?
+        {
+            self.replica
+                .read_file(&self.config.checkpoint_root.join(&physical.path))
+                .map_err(refuse)?;
+        }
         Ok(())
     }
 }

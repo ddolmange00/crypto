@@ -9,6 +9,7 @@ use crypto_store::tape::TapePolicy;
 const OPEN: i64 = 1_735_689_600_000_000; // 2025-01-01 UTC, M1 and M5 aligned.
 const HUGE: i128 = 1_i128 << 100;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+mod read_control;
 
 struct Plenty;
 impl FreeSpaceProbe for Plenty {
@@ -296,6 +297,69 @@ fn invalid_buffer_time_keys_venue_identity_and_combined_budget_refuse() -> TestR
         .is_err()
     );
     assert_eq!(sink.capture_snapshot_checked(at, limits())?, saved);
+    Ok(())
+}
+
+#[test]
+fn observed_statistics_before_minute_close_survive_checkpoint_without_early_availability()
+-> TestResult {
+    use crate::live::census::CensusSource;
+    use crate::live::endpoint::RestEndpoint;
+    use crate::live::normalize::MarketPayload;
+    use crate::live::recorder::context::ContextRollups;
+    use crypto_domain::num::Vol;
+
+    let dir = tempfile::tempdir()?;
+    let mut sink = sink(dir.path())?;
+    let mut context = ContextRollups::default();
+    let receipt = Ts(OPEN + 30 * Dur::SECOND.0);
+    for row in context.apply(
+        Symbol::BTC,
+        CensusSource::Rest(RestEndpoint::OpenInterestHist5m),
+        &MarketPayload::OpenInterestHist {
+            at: Ts(OPEN),
+            open_interest: Vol(100),
+        },
+        receipt,
+    )? {
+        sink.record_context(row)?;
+    }
+    let saved = sink.capture_snapshot_checked(receipt, limits())?;
+    assert_eq!(
+        saved.oi_hist[0].rows[0].available_at_us,
+        OPEN + Dur::MINUTE.0
+    );
+    let file = write_checkpoint(dir.path(), "checkpoint", &saved, artifact_limits())?;
+    let decoded: StoreSinkSnapshot = read_checkpoint(dir.path(), &file, artifact_limits())?;
+    assert_eq!(
+        decoded
+            .clone()
+            .validate_checked(receipt, limits())?
+            .into_snapshot(),
+        saved
+    );
+    // A later receipt, a not-yet-observed snapshot, and a closed-price row are not this case.
+    let mut later = decoded.clone();
+    later.oi_hist[0].rows[0].available_at_us += 1;
+    assert!(later.validate_checked(receipt, limits()).is_err());
+    let mut future = decoded;
+    future.oi_hist[0].rows[0].open_time_us += 5 * Dur::MINUTE.0;
+    future.oi_hist[0].rows[0].available_at_us += 5 * Dur::MINUTE.0;
+    assert!(future.validate_checked(receipt, limits()).is_err());
+    sink.record_mark(
+        Symbol::BTC,
+        MarkRow {
+            open_time_us: OPEN,
+            revision: 0,
+            available_at_us: OPEN + Dur::MINUTE.0,
+            open_e8: 100,
+            high_e8: 100,
+            low_e8: 100,
+            close_e8: 100,
+            mark_source: MarkSource::MarkOfficial,
+        },
+    )?;
+    assert!(sink.capture_snapshot_checked(receipt, limits()).is_err());
     Ok(())
 }
 

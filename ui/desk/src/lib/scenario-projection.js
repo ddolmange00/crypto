@@ -1,0 +1,79 @@
+// Display adapter only. Prices, review, lifecycle and targets belong to the native card.
+const e8 = v => v == null ? null : Number(v) / 1e8;
+const NAMES = { SbR: '지지 반등 롱', SbS: '지지 회복 롱', SbF: '지지 반전 롱',
+  SxA: '지지 붕괴 숏', SxC: '지지 이탈 숏', RbR: '저항 회복 롱', RbC: '저항 돌파 롱',
+  RfR: '저항 반락 숏', RfU: '저항 돌파 실패 숏', RfF: '저항 반전 숏' };
+
+export function readScenarioCards(rm, symbol, price) {
+  const axis = rm.cardbook;
+  const stageRows = new Map(), reasonRows = new Map();
+  const group = (index, row) => {
+    const rows = index.get(row.card_id);
+    if (rows) rows.push(row); else index.set(row.card_id, [row]);
+  };
+  for (const row of axis?.rows || []) if (row.kind === 'STAGE') group(stageRows, row);
+  for (const row of rm.whynot?.rows || []) if (row.card_id != null) group(reasonRows, row);
+  return (axis?.rows || []).filter(r => r.kind === 'SUMMARY' && r.symbol === symbol)
+    .map(row => {
+      const entry = e8(row.entry_e8);
+      const stages = (stageRows.get(row.card_id) || [])
+        .sort((a, b) => a.ordinal - b.ordinal);
+      const reasons = reasonRows.get(row.card_id) || [];
+      return { key: row.card_id, native: row, name: NAMES[row.variant] || row.variant,
+        layer: row.tf, side: String(row.side).toLowerCase(), entry,
+        stop: e8(row.thesis_e8), emerg: e8(row.emergency_e8), t1: e8(row.t1_e8), t2: e8(row.t2_e8),
+        r: e8(row.net_room_e8), zone: { lo: e8(row.lo_e8), hi: e8(row.hi_e8), tf: row.tf },
+        status: row.status, revision: row.card_revision, package: `${row.package_id || '—'} ${row.package_version || ''}`.trim(),
+        align: row.alignment, rank: row.rank, stages, reasons,
+        trig: row.trigger_source || '확정 발화 기록 없음', entryAllowed: row.entry_allowed,
+        roomVerdict: row.room_verdict, asOf: axis.as_of, ledgerRef: axis.ledger_ref,
+        stale: Boolean(axis.error || rm.whynot?.error || axis.state === 'STALE'),
+        dist: price > 0 && entry != null ? (entry / price - 1) * 100 : null };
+    });
+}
+
+export function readScenarioState(rm, symbol) {
+  if (rm.cardbook?.error || rm.whynot?.error) return '엔진 조회 실패 · 마지막 확인 결과';
+  if (!rm.cardbook || rm.cardbook.state === 'UNAVAILABLE') return '엔진 결과 미확인';
+  if (rm.cardbook.state === 'UNSUPPORTED') return '엔진 카드 조회 미지원';
+  if (rm.cardbook.state === 'STALE') return '엔진 카드 지연 · 마지막 확인 결과';
+  const count = (rm.cardbook.rows || []).filter(r => r.kind === 'SUMMARY' && r.symbol === symbol).length;
+  if (count) return `엔진 카드 ${count}개 · 확정 판단 기준`;
+  const evaluations = readScenarioEvaluations(rm, symbol);
+  if (evaluations.some(e => e.native.evaluation_state === 'FROZEN')) return '엔진 카드 0개 · 심볼 판단 격리 · 최근 평가 근거';
+  if (evaluations.some(e => e.native.evaluation_state === 'INPUTS_UNAVAILABLE')) return '엔진 카드 0개 · 최근 생성 평가의 필수 입력 부족';
+  if (evaluations.some(e => Number(e.native.omitted) > 0)) return '엔진 카드 0개 · 최근 평가 근거 일부만 제공';
+  if (evaluations.length) return '엔진 카드 0개 · 최근 H1/H4 생성 평가 근거';
+  return '엔진 카드 0개 · 현재 심볼의 생성 거절 사유는 제공되지 않음';
+}
+
+// Last successful evaluations keep their native timestamps across newer minute cuts.
+export function readScenarioEvaluations(rm, symbol) {
+  const axis = rm.whynot;
+  const rows = (axis?.rows || []).filter(r => r.symbol === symbol && r.plan_scope === 'LAST_SCENARIO_EVALUATION');
+  return rows.filter(r => r.kind === 'SCENARIO_EVALUATION')
+    .sort((a, b) => b.at_us - a.at_us || String(a.tf).localeCompare(String(b.tf)))
+    .map(row => ({ native: row, asOf: axis.as_of, ledgerRef: axis.ledger_ref,
+      stale: Boolean(axis.error || axis.state === 'STALE'),
+      candidates: rows.filter(r => r.evaluation_ref === row.evaluation_ref
+        && ['CREATION_REFUSAL', 'CREATION_PACKAGE'].includes(r.kind)).map(candidate => ({
+          ...candidate, atoms: rows.filter(r => r.kind === 'CREATION_ATOM' && r.candidate_ref === candidate.candidate_ref),
+        })),
+    }));
+}
+
+const REASONS = {
+  INPUTS_UNAVAILABLE: '필수 입력 부족으로 생성 평가 불가',
+  MissingViews: '확정 구역 입력 없음', MissingPrice: '평가 가격 입력 없음',
+  MissingViewsAndPrice: '확정 구역·평가 가격 입력 없음',
+  NO_CREATION_ATTEMPT: '이 평가에서 생성 시도 없음', CREATION_REFUSED: '생성 조건에서 거절',
+  CREATION_OBSERVED: '카드 생성 기록 있음', PACKAGE_ASSESSED: '패키지 조건 평가 기록',
+  NO_TARGET: '다음 목표 구역 없음', ROOM_FAIL: '비용 반영 목표 여유 부족', COST_FAIL: '진입 비용 초과',
+  PACKAGE_ROOM_FAIL: '패키지의 목표 여유 기준 미달', INCOMPLETE_PROFILE: '필수 가격·비용 근거 부족',
+  NOT_ACTIVE: '현재 활성 구역 조건 미충족', DUPLICATE: '기존 카드와 중복',
+  PACKAGE_INELIGIBLE: '패키지 조건 미충족', PACKAGE_PRIORITY_RANKED_OUT: '패키지 우선순위에서 제외',
+  PACKAGE_RECIPE_SCOPE: '패키지 레시피 범위 밖', PACKAGE_CONDITIONS_PASSED: '패키지 생성 조건 통과',
+  PACKAGE_INVALIDATION_PASSED: '패키지 무효화 조건 통과', PACKAGE_ENTRY_REFUSED: '패키지 검토에서 진입 차단',
+  'NOT_READY:TRACK_STATE': '구역 상태 미준비', 'NOT_READY:TREND_CONTEXT': '추세 입력 미준비',
+};
+export const describeScenarioReason = reason => REASONS[reason] || reason || '사유 미제공';

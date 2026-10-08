@@ -326,6 +326,7 @@ fn validate_event(
         EventPayload::Operator(_)
         | EventPayload::InboxAvailability(_)
         | EventPayload::PackageActivation(_)
+        | EventPayload::RetentionAudit(_)
         | EventPayload::Capability(_) => "R11",
         EventPayload::Bar(_) => "R1",
         EventPayload::Mark(_) => "R3",

@@ -400,7 +400,8 @@ fn validate_original(
         if reader.schema().fields() != TAPE_SCHEMA.fields() {
             return Err(policy("archive original schema differs"));
         }
-        for batch in reader.by_ref() {
+        let mut complete_bytes = reader.get_mut().bytes_read();
+        while let Some(batch) = reader.next() {
             job.token.check(TapeSealStage::InspectOrigin, control)?;
             let batch = batch.map_err(policy)?;
             logical.update_batch(&batch).map_err(policy)?;
@@ -419,12 +420,13 @@ fn validate_original(
                     return Err(policy("archive excess physical rows"));
                 }
             }
+            complete_bytes = reader.get_mut().bytes_read();
         }
         let input = reader.get_mut();
         let stream_bytes = input.inner.bytes_read();
         let ended_at_eof = input.reached_end_of_file;
         let (digest, bytes) = input.inner.finish().map_err(TapeError::io(path))?;
-        if ended_at_eof
+        if ended_at_eof && stream_bytes != complete_bytes
             || stream_bytes != bytes
             || bytes != source.bytes
             || encode_hex(&digest) != source.sha256
@@ -509,6 +511,24 @@ struct WorkerControl<'a> {
     runtime: &'a dyn TapeSealControl,
 }
 impl ArchiveControl for WorkerControl<'_> {
+    fn authenticates_closed_source(&self, path: &Path, bytes: u64, sha256: &str) -> bool {
+        // The original writer lease, catalog and physical-prefix certificate are checked
+        // before generic publication. Rebind every actual read to that exact certificate.
+        self.job.archive.as_ref().is_some_and(|plan| {
+            let certificate = &plan.candidate.certificate;
+            certificate.sources.iter().any(|source| {
+                source.bytes == bytes
+                    && source.sha256 == sha256
+                    && (SegmentId {
+                        day: certificate.day,
+                        hour: certificate.hour,
+                        seg: source.segment,
+                    })
+                    .path(&self.job.active)
+                    .is_ok_and(|expected| expected == path)
+            })
+        })
+    }
     fn checkpoint(&self, stage: ArchiveStage) -> Result<(), crate::retention::RetentionError> {
         let stage = match stage {
             ArchiveStage::InspectOrigin => TapeSealStage::InspectOrigin,
