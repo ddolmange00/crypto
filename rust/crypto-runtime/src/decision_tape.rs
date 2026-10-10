@@ -44,6 +44,7 @@ pub use worker_lifecycle::{
 };
 
 pub const DECISION_CUT_VERSION: &str = "crypto.v3.DecisionCut.v1";
+pub const QUOTE_CUT_VERSION: &str = "crypto.v3.DecisionCut.v3";
 pub const DECISION_CUT_ID_TAG: &str = "crypto.v3.DecisionCutId.v1";
 pub use chunks::{DECISION_CHUNK_VERSION, DECISION_CONTENT_TAG, DECISION_SEAL_VERSION};
 
@@ -88,6 +89,8 @@ struct DecisionCut {
     version: String,
     batch: StepBatch,
     bodies: Vec<EventBody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution: Option<crate::kernel::position_resume::QuoteExecution>,
 }
 
 /// Small cuts retain their original v1 bytes. Large cuts return ordered chunks followed by
@@ -123,9 +126,15 @@ pub fn encode_step_with_policy(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let cut = DecisionCut {
-        version: DECISION_CUT_VERSION.to_string(),
+        version: if step.execution.is_some() {
+            QUOTE_CUT_VERSION
+        } else {
+            DECISION_CUT_VERSION
+        }
+        .to_string(),
         batch: step.batch.clone(),
         bodies,
+        execution: step.execution.clone(),
     };
     let record = build_record(&cut)?;
     if bounds::record_bytes(&record, policy.max_cut_bytes.min(policy.max_record_bytes)).is_ok() {
@@ -225,7 +234,12 @@ fn decode_step(
 ) -> Result<TapeStep, DecisionTapeError> {
     bounds::record_bytes(record, policy.max_record_bytes.min(policy.max_cut_bytes))?;
     let cut: DecisionCut = serde_json::from_value(record.payload.clone()).map_err(invalid)?;
-    if cut.version != DECISION_CUT_VERSION || build_record(&cut)? != *record {
+    let version = if cut.execution.is_some() {
+        QUOTE_CUT_VERSION
+    } else {
+        DECISION_CUT_VERSION
+    };
+    if cut.version != version || build_record(&cut)? != *record {
         return Err(invalid(
             "cut version, canonical body, envelope, key or digest mismatch",
         ));
@@ -243,6 +257,7 @@ fn decode_step(
         }
     }
     let step = TapeStep {
+        execution: cut.execution,
         batch: cut.batch,
         payloads,
     };
@@ -251,7 +266,7 @@ fn decode_step(
 }
 
 fn build_record(cut: &DecisionCut) -> Result<TapeRecord, DecisionTapeError> {
-    build_typed_record(cut, cut.batch.decision_at, DECISION_CUT_VERSION)
+    build_typed_record(cut, cut.batch.decision_at, &cut.version)
 }
 
 fn build_typed_record<T: Serialize>(
@@ -299,6 +314,37 @@ fn build_typed_record<T: Serialize>(
 }
 
 fn validate_step(step: &TapeStep) -> Result<(), DecisionTapeError> {
+    if let Some(execution) = &step.execution {
+        execution
+            .validate(step.batch.decision_at)
+            .map_err(invalid)?;
+        if execution.kind == crate::kernel::position_resume::QuoteExecutionKind::Anchor
+            && (!step.batch.events.is_empty() || !step.payloads.is_empty())
+        {
+            return Err(invalid("handoff anchor contains executable inputs"));
+        }
+        if !step.is_analysis()
+            && step.payloads.values().any(|body| {
+                !matches!(
+                    body,
+                    EventPayload::Trade(_)
+                        | EventPayload::Operator(_)
+                        | EventPayload::InboxAvailability(_)
+                        | EventPayload::PackageActivation(_)
+                        | EventPayload::RetentionAudit(_)
+                        | EventPayload::Capability(_)
+                )
+            })
+        {
+            return Err(invalid("quote-only cut contains analysis inputs"));
+        }
+        for trade in &execution.trades {
+            if !step.batch.events.iter().any(|event| event.symbol == Some(trade.symbol)
+                && matches!(step.payloads.get(&event.event_id), Some(EventPayload::Trade(fact)) if fact.price == trade.price && fact.trade_time == trade.source_at)) {
+                return Err(invalid("current trade differs from its recorded source"));
+            }
+        }
+    }
     if step.batch.events.len() != step.payloads.len() {
         return Err(invalid("step has missing or extra typed bodies"));
     }

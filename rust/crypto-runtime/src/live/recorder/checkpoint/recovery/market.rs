@@ -239,6 +239,7 @@ impl RecorderMarketRecovery<'_> {
         );
         let core = &mut self.recovery.checkpoint_core;
         let observer = &mut self.recovery.durable_pending;
+        observer.bind_selected_minutes(bar_floor, core.read_native_mark_floor(&input)?);
         let result = match ceiling {
             Some(ceiling) => core.apply_input_observed_before(input, ceiling, &mut sink, observer),
             None => core.apply_input_observed(input, &mut sink, observer),

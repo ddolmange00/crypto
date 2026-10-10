@@ -55,6 +55,9 @@ impl RecorderRecovery<'_> {
             .replace_sink(Some(Box::new(RecoveryWriter(writer.clone()))));
         tape.with_locked_reader(|reader| self.apply_locked_wal(reader, guard))
             .map_err(lineage)??;
+        // With the entire original Tape consumed there is no following recorded P0 cut
+        // to reorder this queue. Complete the partial final cut without another execution.
+        self.recovered.kernel.flush_recovered_ledger()?;
         let tail = writer.borrow().writer.tail();
         let confirmation = self.recovered.kernel.confirmation();
         if confirmation.queued_rows != 0
@@ -117,8 +120,16 @@ impl RecorderRecovery<'_> {
         minute.skip_applied_prefix(self.recovered.last_cut.as_ref());
         let mut observed = 0u64;
         let mut previous_physical_cut = None;
-        let mut cuts = PositionedTapeReader::new(reader.records(), self.recovered.tape_range, true)
-            .map_err(lineage)?;
+        let mut cuts = if self.recovered.quote_capture {
+            PositionedTapeReader::for_checkpoint_anchor(
+                reader.records(),
+                self.recovered.tape_range,
+                0,
+            )
+        } else {
+            PositionedTapeReader::new(reader.records(), self.recovered.tape_range, true)
+        }
+        .map_err(lineage)?;
         while let Some(item) = cuts.next_item() {
             // Completed cuts remain durable. No new economic step starts after an observed stop.
             self.recovered.read_control.check().map_err(lineage)?;
@@ -160,11 +171,17 @@ impl RecorderRecovery<'_> {
                 .inputs
                 .prepare_wal_adoption(&self.durable_pending, &cut)
                 .map_err(lineage)?;
-            let sources = self
-                .durable_pending
-                .prepare_recorded_sources(&cut.step)
-                .map_err(lineage)?;
+            let sources = cut
+                .step
+                .is_analysis()
+                .then(|| {
+                    self.durable_pending
+                        .prepare_recorded_sources(&cut.step)
+                        .map_err(lineage)
+                })
+                .transpose()?;
             let core = guard
+                .filter(|_| cut.step.is_analysis())
                 .map(|_| {
                     self.checkpoint_core
                         .prepare_recorded_closed_minute_sources(&cut.step)
@@ -192,13 +209,12 @@ impl RecorderRecovery<'_> {
                 .activation_receipts
                 .as_ref()
                 .map(|_| ActivationCutBefore::capture(&self.recovered.kernel));
-            let rows = self
-                .recovered
-                .kernel
-                .step(&cut.step.batch, &cut.step.payloads)?;
+            let rows = cut.step.apply(&mut self.recovered.kernel)?;
             self.inputs
                 .commit_wal_adoption(&mut self.durable_pending, prepared);
-            self.durable_pending.apply_recorded_sources(sources);
+            if let Some(sources) = sources {
+                self.durable_pending.apply_recorded_sources(sources);
+            }
             if let Some(core) = core {
                 self.checkpoint_core
                     .apply_recorded_closed_minute_sources(core);

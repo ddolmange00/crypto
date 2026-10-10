@@ -31,6 +31,42 @@ pub struct LedgerReader {
 }
 
 impl LedgerReader {
+    /// One bounded position projection. Its immutable accounting row is verified by the
+    /// runtime before ownership is restored; absence is the legacy migration case.
+    pub fn read_position_resume(
+        &self,
+        max_bytes: u64,
+    ) -> Result<Option<(u64, Vec<u8>)>, LedgerError> {
+        let exists: i64 = self
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='position_resume'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(LedgerError::sqlite(&self.path))?;
+        if exists == 0 {
+            return Ok(None);
+        }
+        use rusqlite::OptionalExtension;
+        let value: Option<(i64, Vec<u8>, Vec<u8>)> = self.conn.query_row("SELECT boundary_seq,body,digest FROM position_resume WHERE id=1 AND length(body)<=?1", [i64::try_from(max_bytes).unwrap_or(i64::MAX)], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .optional().map_err(LedgerError::sqlite(&self.path))?;
+        let Some((seq, bytes, digest)) = value else {
+            return Err(LedgerError::Policy(
+                "position resume missing or exceeds read byte bound".into(),
+            ));
+        };
+        if seq <= 0
+            || crypto_domain::canonical::tagged_hash("crypto.v3.PositionResume.v1", &bytes)
+                .as_slice()
+                != digest
+        {
+            return Err(LedgerError::Policy(
+                "position resume integrity differs".into(),
+            ));
+        }
+        Ok(Some((seq as u64, bytes)))
+    }
     /// One committed row by sequence; bounded lookup, no historical ledger scan.
     pub fn read_row(&self, seq: u64) -> Result<Option<LedgerRow>, LedgerError> {
         if seq == 0 {

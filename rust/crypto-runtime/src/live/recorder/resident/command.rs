@@ -4,6 +4,8 @@ mod checkpoint_cancellation;
 mod checkpoint_retention;
 mod checkpoint_retirement;
 mod packing;
+mod position_config;
+mod position_run;
 mod preparation;
 use bootstrap::BootstrapProgress;
 pub use checkpoint_cancellation::{
@@ -227,6 +229,22 @@ pub async fn execute_resident_run(
         return Err(fail("resident start refused by storage watermark"));
     }
     progress.enter("original-input-authentication")?;
+    if let Some(original) = &pinned
+        && let Some(report) = position_run::try_resume_positions(
+            command,
+            &config,
+            original,
+            &storage,
+            &repo_root,
+            started,
+            first.clone(),
+            &clock,
+            &read_control,
+        )
+        .await?
+    {
+        return Ok(report);
+    }
     let mut prepared = match &pinned {
         Some(original) => prepare(&config, Some(original), &read_control)?,
         None => publish_original_inputs(&config, &storage, &repo_root, &SystemFreeSpaceProbe)?,
@@ -353,7 +371,7 @@ pub async fn execute_resident_run(
             .find_map(|(_, checkpoint)| checkpoint.state)
             .ok_or_else(|| fail("initial checkpoint pointer missing after publication"))?;
         progress.enter("checkpoint-basis-index")?;
-        services.bind_checkpoint_basis(&initial_file, &read_control)?;
+        services.bind_checkpoint_basis(&initial_file, started, &read_control)?;
         progress.enter("public-market-loop")?;
         let (result, reason) = {
             let mut driver = ResidentFresh {
@@ -390,17 +408,12 @@ pub async fn execute_resident_run(
                 ));
             } else {
                 error = (|| -> Result<(), LiveError> {
-                    let publication_limits = services.checkpoint_publication_limits()?;
-                    let checkpoint = session.record_store_checkpoint(
-                        &mut core,
-                        &sink,
-                        &config.checkpoint_root,
-                        &config.checkpoint_directory,
+                    session.validate_recorder_binding(&core)?;
+                    sink.validate_checkpoint_position(
+                        core.last_decision_position_checked()?,
                         clock.read_now(),
-                        publication_limits,
                     )?;
-                    services.acknowledge_checkpoint(clock.read_now(), checkpoint)?;
-                    sink.close(clock.read_now())?;
+                    sink.seal_for_restart()?;
                     Ok(())
                 })()
                 .err();
@@ -425,7 +438,11 @@ pub async fn execute_resident_run(
             .map_err(fail)?
             .into_iter()
             .rev()
-            .find(|(_, cp)| cp.state.is_some())
+            .find(|(_, cp)| {
+                cp.state
+                    .as_ref()
+                    .is_some_and(|file| !file.path.contains("/positions/"))
+            })
             .ok_or_else(|| fail("nonempty resident ledger has no full state checkpoint"))?;
         let mut recovery = sink
             .tape_writer()
@@ -460,6 +477,7 @@ pub async fn execute_resident_run(
                 .state
                 .as_ref()
                 .ok_or_else(|| fail("recovered checkpoint state pointer missing"))?,
+            started,
             &read_control,
         )?;
         progress.enter("write-ahead-recovery")?;
@@ -546,19 +564,7 @@ pub async fn execute_resident_run(
         let mut error = result.err();
         if error.is_none() {
             error = (|| -> Result<(), LiveError> {
-                // A stop observed immediately after a completed checkpoint changes no native
-                // owner. Reuse that exact pointer; all owner mutations invalidate this latch.
-                if recovery.requires_close_checkpoint()? {
-                    let publication_limits = services.checkpoint_publication_limits()?;
-                    let checkpoint = recovery.record_store_checkpoint(
-                        &config.checkpoint_root,
-                        &config.checkpoint_directory,
-                        clock.read_now(),
-                        publication_limits,
-                    )?;
-                    services.acknowledge_checkpoint(clock.read_now(), checkpoint)?;
-                }
-                recovery.close(clock.read_now())?;
+                recovery.seal_for_restart(clock.read_now())?;
                 Ok(())
             })()
             .err();

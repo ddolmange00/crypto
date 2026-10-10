@@ -43,6 +43,7 @@ pub(crate) struct ResidentHealthObservation<'a> {
     pub activation_receipts: Option<&'a super::activation::ActivationReceiptCache>,
     pub checkpoint_at: Option<Ts>,
     pub checkpoint_writes: u64,
+    pub checkpoint_deferred_at: Option<Ts>,
     pub checkpoint_file: Option<&'a crypto_store::ledger::CheckpointFile>,
     #[cfg(feature = "live")]
     pub worker_health: Option<&'a crate::live::recorder::core::WorkerHealthBook>,
@@ -73,6 +74,9 @@ pub(crate) fn overlay(
             .control_observed_at
             .is_some_and(|time| time > at)
         || observation.checkpoint_at.is_some_and(|time| time > at)
+        || observation
+            .checkpoint_deferred_at
+            .is_some_and(|time| time > at)
         || observation.checkpoint_at.is_some() != observation.checkpoint_file.is_some()
         || observation
             .checkpoint_file
@@ -143,11 +147,17 @@ pub(crate) fn overlay(
         "applied_inbox_seq":observation.applied_inbox_seq.map(|seq|seq.to_string()),
         "reason":observation.control_reason,
     }));
-    rows.push(build_checkpoint_row(
+    let mut checkpoint_row = build_checkpoint_row(
         observation.checkpoint_at,
         observation.checkpoint_file,
         observation.checkpoint_writes,
-    ));
+    );
+    if let Some(deferred_at) = observation.checkpoint_deferred_at {
+        checkpoint_row["state"] = json!("DEGRADED");
+        checkpoint_row["reason"] = json!("PHYSICAL_CHECKPOINT_BYTE_BUDGET");
+        checkpoint_row["deferred_at_us"] = json!(deferred_at.0);
+    }
+    rows.push(checkpoint_row);
     rows.push(json!({
         "key":"observed:retention-audit", "kind":"RETENTION_AUDIT",
         "observed_at_us":observation.control_observed_at.map(|v|v.0),

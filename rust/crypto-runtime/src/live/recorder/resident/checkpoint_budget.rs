@@ -36,9 +36,7 @@ pub(super) fn bound_publication(
     let (used, cap) = read_zone_usage(storage, architecture, root)?;
     let remaining = cap.saturating_sub(used);
     if remaining == 0 {
-        return Err(LiveError::frame(format!(
-            "resident checkpoint budget: no physical zone allowance used_bytes={used} cap_bytes={cap}"
-        )));
+        return Err(LiveError::CheckpointBudget);
     }
     limits.max_file_bytes = limits.max_file_bytes.min(remaining);
     limits.max_frame_bytes = limits.max_frame_bytes.min(limits.max_file_bytes);

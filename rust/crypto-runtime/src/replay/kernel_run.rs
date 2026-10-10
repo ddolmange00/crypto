@@ -120,6 +120,8 @@ pub const MAX_EQUITY_SAMPLES: usize = 8192;
 pub struct TapeStep {
     pub batch: StepBatch,
     pub payloads: StepPayloads,
+    /// Exact current-price inputs consumed by the resident, absent on legacy minute cuts.
+    pub execution: Option<crate::kernel::position_resume::QuoteExecution>,
 }
 
 /// A run's Tape and its identity.
@@ -275,7 +277,11 @@ pub fn build_lake_tape(
             events,
             barrier,
         })?;
-        steps.push(TapeStep { batch, payloads });
+        steps.push(TapeStep {
+            batch,
+            payloads,
+            execution: None,
+        });
         boundary = Ts(boundary.0 + Dur::MINUTE.0);
     }
     let tape_hash = compute_tape_hash(&steps)?;
@@ -328,6 +334,15 @@ pub fn chain_tape_hash(seed: Digest32, steps: &[TapeStep]) -> Result<Digest32, R
             bytes.extend_from_slice(&at.0.to_be_bytes());
             bytes.extend_from_slice(&event_id.0.0);
             hash = tagged_hash(TAPE_TAG, &bytes);
+        }
+        if let Some(execution) = &step.execution {
+            execution.validate(at).map_err(refuse)?;
+            hash = crypto_domain::ids::canonical_digest(
+                "crypto.v3.TapeQuoteExecution.v1",
+                &(Digest32(hash), &step.batch.barrier, execution),
+            )
+            .map_err(refuse)?
+            .0;
         }
     }
     Ok(Digest32(hash))
@@ -828,7 +843,7 @@ fn run_tape(
     let mut next_sample_us = i64::MIN;
     for step in &tape.steps {
         let clock = Instant::now();
-        let chained = kernel.step(&step.batch, &step.payloads).map_err(refuse)?;
+        let chained = step.apply(&mut kernel).map_err(refuse)?;
         step_us.push(u64::try_from(clock.elapsed().as_micros()).unwrap_or(u64::MAX));
         let at = step.batch.decision_at.0;
         if at >= next_sample_us || is_equity_event(&chained) {

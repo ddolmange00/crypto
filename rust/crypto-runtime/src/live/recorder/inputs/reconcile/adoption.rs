@@ -27,7 +27,7 @@ impl CheckpointInputReconciliation {
         proof.validate_sealed(at)?;
         let confirmed = self.durable_boundary.checked_sub(Dur::MINUTE)?;
         let original_seed_tail = proof.seed_tail_reconstruction
-            && self.applied_cuts == 0
+            && self.applied_minutes == 0
             && self.durable_last_decision.is_none()
             && proof.through.checked_add(Dur::MINUTE)? == confirmed;
         if proof.through != confirmed && !original_seed_tail {
@@ -60,7 +60,7 @@ impl CheckpointInputReconciliation {
             return Err(refuse("adoption owner differs from checkpoint"));
         }
         let advance =
-            i64::try_from(self.applied_cuts).map_err(|_| refuse("adoption cursor overflow"))?;
+            i64::try_from(self.applied_minutes).map_err(|_| refuse("adoption cursor overflow"))?;
         if self
             .checkpoint_boundary
             .checked_add(Dur::MINUTE.checked_mul(advance)?)?

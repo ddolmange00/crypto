@@ -45,6 +45,11 @@ impl ProtectionBook {
                 .capture_snapshot(captured_at, limits.max_line_history)?,
             judged_through: self.judged_through,
             evicted_minutes: self.evicted_minutes,
+            quote_fills: self
+                .quote_fills
+                .iter()
+                .map(|(version, at)| (*version, *at))
+                .collect(),
         })
     }
 
@@ -91,6 +96,7 @@ impl ProtectionBook {
             lines,
             judged_through: snapshot.judged_through,
             evicted_minutes: snapshot.evicted_minutes,
+            quote_fills: snapshot.quote_fills.into_iter().collect(),
         })
     }
 }
@@ -121,6 +127,11 @@ fn validate_book(
         "line history",
         snapshot.lines.entries.len(),
         limits.max_line_history,
+    )?;
+    check_bound(
+        "quote fills",
+        snapshot.quote_fills.len(),
+        limits.max_filled_versions,
     )?;
     require(
         snapshot.schema == PROTECTION_BOOK_SNAPSHOT_SCHEMA
@@ -184,7 +195,7 @@ fn validate_minute_accounting(
         accounted <= registered,
         "evicted/pending counts exceed registered minutes",
     )?;
-    let filled = u64::try_from(snapshot.filled_versions.len())
+    let filled = u64::try_from(snapshot.filled_versions.len() - snapshot.quote_fills.len())
         .map_err(|_| ProtectionSnapshotError::Invariant("filled version count overflow"))?;
     require(
         filled <= registered - accounted,
@@ -350,6 +361,20 @@ fn validate_filled(
 ) -> Result<(), ProtectionSnapshotError> {
     require(
         snapshot
+            .quote_fills
+            .windows(2)
+            .all(|pair| pair[0].0 < pair[1].0),
+        "quote stop versions are duplicated or out of order",
+    )?;
+    for (version, receipt) in &snapshot.quote_fills {
+        require(
+            snapshot.filled_versions.binary_search(version).is_ok()
+                && *receipt <= snapshot.captured_at,
+            "quote receipt is future or has no filled stop version",
+        )?;
+    }
+    require(
+        snapshot
             .filled_versions
             .windows(2)
             .all(|pair| pair[0] < pair[1]),
@@ -360,6 +385,20 @@ fn validate_filled(
             .binary_search_by_key(version, |entry| entry.line.version)
             .map_err(|_| ProtectionSnapshotError::Invariant("filled stop version is unknown"))?;
         let effective = lines[index].effective_from;
+        if let Ok(quote) = snapshot
+            .quote_fills
+            .binary_search_by_key(version, |entry| entry.0)
+        {
+            let receipt = snapshot.quote_fills[quote].1;
+            require(
+                effective <= receipt
+                    && lines
+                        .get(index + 1)
+                        .is_none_or(|next| receipt < next.effective_from),
+                "quote fill did not use the stop effective at its receipt",
+            )?;
+            continue;
+        }
         let remainder = effective.0.rem_euclid(Dur::MINUTE.0);
         let first_close = if remainder == 0 {
             effective

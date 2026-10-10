@@ -216,7 +216,11 @@ fn build_step(boundary: i64, close_delay: i64) -> Fallible<TapeStep> {
             closed_at: receipt,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads })
+    Ok(TapeStep {
+        batch,
+        payloads,
+        execution: None,
+    })
 }
 
 fn record(step: &TapeStep) -> Fallible<TapeRecord> {
@@ -267,6 +271,7 @@ fn empty_event_cut_keeps_missing_symbols_and_closed_at() -> Fallible<()> {
         })?,
     })?;
     let step = TapeStep {
+        execution: None,
         batch,
         payloads: StepPayloads::new(),
     };
@@ -452,6 +457,7 @@ fn large_step(boundary: i64, trades: usize) -> Fallible<TapeStep> {
         fields.events.push(envelope);
     }
     Ok(TapeStep {
+        execution: None,
         batch: StepBatch::try_from(fields)?,
         payloads,
     })
@@ -543,6 +549,40 @@ fn large_cut_roundtrips_exact_order_with_bounded_records_and_final_seal() -> Fal
         decode_stored_steps(&stored, Some((10, 9 + stored.len() as u64)))?[0].batch,
         step.batch
     );
+    Ok(())
+}
+
+#[test]
+fn chunked_cut_binds_exact_current_quote_and_refuses_modified_or_future_price() -> Fallible<()> {
+    use crypto_runtime::kernel::position_resume::{
+        CurrentMark, QuoteExecution, QuoteExecutionKind,
+    };
+    let mut step = large_step(MINUTE, 30)?;
+    step.execution = Some(QuoteExecution {
+        kind: QuoteExecutionKind::Analysis,
+        marks: vec![CurrentMark {
+            symbol: Symbol::BTC,
+            price: Px(95),
+            source_at: Ts(MINUTE + 499),
+            basis: crypto_shadow::protection::JudgeBasis::MarkWs,
+        }],
+        trades: Vec::new(),
+    });
+    let policy = small_chunk_policy();
+    let records = encode_step_with_policy(&step, policy)?;
+    assert!(records.len() > 2);
+    let decoded = decode_steps_with_policy(&records, policy)?;
+    assert_eq!(encode_step_with_policy(&decoded[0], policy)?, records);
+    let mut modified = records.clone();
+    let seal = modified.last_mut().ok_or("quote seal")?;
+    seal.payload["execution"]["marks"][0]["price"] = serde_json::json!(96);
+    reseal(seal)?;
+    assert!(
+        decode_steps_with_policy(&modified, policy).is_err(),
+        "quote is bound to original chunk digest"
+    );
+    step.execution.as_mut().ok_or("quotes")?.marks[0].source_at = Ts(MINUTE + 501);
+    assert!(encode_step_with_policy(&step, policy).is_err());
     Ok(())
 }
 

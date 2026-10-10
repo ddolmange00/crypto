@@ -212,28 +212,40 @@ impl<'k, 'a> DecisionSession<'k, 'a> {
     ) -> Result<bool, LiveError> {
         self.inputs
             .close_due_marks(now, || core.reserve_input_sequence(1, now, sink))?;
-        let Some(mut step) = self.inputs.prepare(now)? else {
+        let Some(mut step) =
+            self.inputs
+                .prepare_with_current_quotes(self.kernel, core, sink, now)?
+        else {
             return Ok(false);
         };
         let next_cuts = self
             .cuts
             .checked_add(1)
             .ok_or_else(|| LiveError::frame("decision count exhausted"))?;
-        append_bar_capabilities(core, sink, &mut step)?;
+        if step.is_analysis() {
+            append_bar_capabilities(core, sink, &mut step)?;
+        }
         let before = receipts
             .as_ref()
             .map(|receipts| receipts.capture_before(self.kernel));
-        let (_, position) = core.execute_decision_cut_staged_observed(
-            self.kernel,
-            sink,
-            &step,
-            &mut |step, rows, position, kernel| {
-                if let (Some(receipts), Some(before)) = (receipts.as_deref_mut(), before.as_ref()) {
-                    receipts.stage(before, step, rows, position, kernel);
-                }
-            },
-        )?;
-        self.inputs.commit(&step)?;
+        let mut observe = |step: &TapeStep,
+                           rows: &[crate::chain::DurableTransition],
+                           position: &crate::decision_tape::DecisionTapePosition,
+                           kernel: &Kernel<'_>| {
+            if let (Some(receipts), Some(before)) = (receipts.as_deref_mut(), before.as_ref()) {
+                receipts.stage(before, step, rows, position, kernel);
+            }
+        };
+        let (_, position) = if step.is_analysis() {
+            core.execute_decision_cut_staged_observed(self.kernel, sink, &step, &mut observe)?
+        } else {
+            core.execute_quote_cut_staged(self.kernel, sink, &step, &mut observe)?
+        };
+        if step.is_analysis() {
+            self.inputs.commit(&step)?;
+        } else {
+            self.inputs.commit_current_controls(&step);
+        }
         core.last_decision_position = Some(position.clone());
         self.last_position = Some(position.clone());
         self.cuts = next_cuts;
@@ -348,7 +360,7 @@ impl<S: RollupSink + DecisionCutSink> RecorderConsumer<S> for DecisionSession<'_
     }
 }
 
-fn append_bar_capabilities(
+pub(in crate::live::recorder) fn append_bar_capabilities(
     core: &mut RecorderCore,
     sink: &mut dyn DecisionCutSink,
     step: &mut TapeStep,

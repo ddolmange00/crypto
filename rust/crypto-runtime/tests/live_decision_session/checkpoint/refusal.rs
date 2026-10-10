@@ -86,7 +86,7 @@ fn file_budget_refuses_before_pointer_publication_and_healthy_retry_succeeds() -
         .record_recorder_checkpoint(&mut core, dir.path(), "state", cutoff, tiny)
         .err()
         .ok_or("tiny artifact accepted")?;
-    assert!(error.to_string().contains("file bytes"), "{error}");
+    assert!(matches!(error, LiveError::CheckpointBudget), "{error}");
     assert_eq!(reader.checkpoints()?, before);
     assert_eq!(
         serde_json::to_vec(&core.capture_snapshot_checked(cutoff, limits().live)?)?,

@@ -36,6 +36,22 @@ impl RecorderTapeState {
         &mut self,
         record: &TapeRecord,
     ) -> Result<bool, DecisionTapeError> {
+        self.is_capture_record_checked(record, true)
+    }
+
+    /// Suffix captures are physical evidence, never recovered kernel inputs.
+    pub(super) fn is_checkpoint_suffix_capture(
+        &mut self,
+        record: &TapeRecord,
+    ) -> Result<bool, DecisionTapeError> {
+        self.is_capture_record_checked(record, false)
+    }
+
+    fn is_capture_record_checked(
+        &mut self,
+        record: &TapeRecord,
+        check_source_time: bool,
+    ) -> Result<bool, DecisionTapeError> {
         if let Some(lease) = crypto_store::tape::decode_ingest_lease(record).map_err(invalid)? {
             if self.reserved_end.is_some_and(|end| lease.first != end) {
                 return Err(invalid("recorder ingest reservations are discontinuous"));
@@ -52,7 +68,7 @@ impl RecorderTapeState {
             self.validate_worker_fault(&fault)?;
             return Err(invalid("worker fault requires the positioned item API"));
         }
-        let capture = is_raw_capture_record(record)?;
+        let capture = is_raw_capture_record(record, check_source_time)?;
         if capture {
             self.validate_sequence(record.envelope.ingest_seq)?;
         }
@@ -108,7 +124,10 @@ impl RecorderTapeState {
     }
 }
 
-fn is_raw_capture_record(record: &TapeRecord) -> Result<bool, DecisionTapeError> {
+fn is_raw_capture_record(
+    record: &TapeRecord,
+    check_source_time: bool,
+) -> Result<bool, DecisionTapeError> {
     if record.payload.get("version").is_some() {
         return Ok(false);
     }
@@ -134,9 +153,10 @@ fn is_raw_capture_record(record: &TapeRecord) -> Result<bool, DecisionTapeError>
         || envelope.symbol.is_none()
         || envelope.ingest_seq.is_none()
         || envelope.received_at != envelope.available_at
-        || envelope
-            .source_event_time
-            .is_some_and(|at| at > envelope.received_at)
+        || ((check_source_time || stream != "R6")
+            && envelope
+                .source_event_time
+                .is_some_and(|at| at > envelope.received_at))
         || record.key != key
     {
         return Err(invalid("raw recorder Tape identity mismatch"));

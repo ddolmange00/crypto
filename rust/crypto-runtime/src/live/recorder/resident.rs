@@ -171,6 +171,73 @@ impl PreparedResident {
     pub fn config(&self) -> &KernelConfig {
         &self.config
     }
+
+    /// Authenticate the analysis checkpoint independently of the newer economic owner.
+    /// Overlaying positions must succeed before attaching the single original writer.
+    #[allow(clippy::type_complexity)]
+    pub(in crate::live::recorder) fn restore_analysis_with_positions(
+        &mut self,
+        reader: &LedgerReader,
+        root: &std::path::Path,
+        seq: u64,
+        limits: super::checkpoint::RecorderCheckpointLimits,
+        control: &crypto_store::checkpoint::CheckpointReadControl,
+    ) -> Result<
+        (
+            Kernel<'_>,
+            super::core::RecorderCore,
+            DecisionInputs,
+            u64,
+            Option<crate::decision_tape::DecisionTapePosition>,
+        ),
+        ReplayError,
+    > {
+        let loaded = crate::kernel::snapshot::artifact::read_kernel_checkpoint_with_companion_bounded_controlled::<super::checkpoint::RecorderCompanion>(
+            root, reader, seq, self.config.run_key, limits.artifact, limits.kernel.owner, control,
+        ).map_err(refuse)?;
+        let (checkpoint, companion) = loaded.into_parts();
+        let saved_steps = checkpoint.completed_steps();
+        let saved_cut = checkpoint.last_cut().cloned();
+        let (core, session, _) = super::checkpoint::prepare_owners(
+            &checkpoint,
+            companion,
+            self.genesis.seed_at(),
+            &self.policy,
+            limits.live,
+        )
+        .map_err(refuse)?;
+        let mut inputs = session.into_checkpoint_inputs();
+        let (config, sources) = self.take_sources()?;
+        let mut kernel = Kernel::restore_captured_owned_state_controlled(
+            config,
+            sources,
+            checkpoint.into_captured(),
+            reader,
+            seq,
+            limits.kernel,
+            control,
+        )
+        .map_err(refuse)?;
+        if !kernel
+            .restore_current_positions(reader, root, limits.artifact)
+            .map_err(refuse)?
+        {
+            return Err(refuse(
+                "current position owner disappeared before analysis attachment",
+            ));
+        }
+        inputs
+            .reconcile_confirmed_retention(
+                reader,
+                kernel.state().retention_audit,
+                kernel
+                    .state()
+                    .last_decision_at
+                    .unwrap_or(kernel.genesis_at()),
+            )
+            .map_err(refuse)?;
+        Ok((kernel, core, inputs, saved_steps, saved_cut))
+    }
     pub fn genesis(&self) -> &ResidentGenesis {
         &self.genesis
     }

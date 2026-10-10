@@ -48,7 +48,7 @@ impl TapeMaintenanceObservation {
 }
 
 impl ResidentServices {
-    pub(super) fn record_tape_maintenance(
+    pub(in crate::live::recorder::resident) fn record_tape_maintenance(
         &mut self,
         status: SealSupervisorStatus,
         error: Option<String>,

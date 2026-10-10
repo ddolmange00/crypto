@@ -94,7 +94,7 @@ struct PendingMinute {
 }
 
 /// Evaluation memory of one campaign's protection (module doc).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProtectionBook {
     campaign_id: CampaignId,
     next_minute: Ts,
@@ -104,6 +104,26 @@ pub struct ProtectionBook {
     /// Close of the latest minute judged (line history up to it cannot change).
     judged_through: Option<Ts>,
     evicted_minutes: u64,
+    quote_fills: BTreeMap<u64, Ts>,
+}
+
+// Existing accounting digests include Debug output. Preserve its exact old form
+// for books without current-quote fills.
+impl std::fmt::Debug for ProtectionBook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut book = f.debug_struct("ProtectionBook");
+        book.field("campaign_id", &self.campaign_id)
+            .field("next_minute", &self.next_minute)
+            .field("pending", &self.pending)
+            .field("filled_versions", &self.filled_versions)
+            .field("lines", &self.lines)
+            .field("judged_through", &self.judged_through)
+            .field("evicted_minutes", &self.evicted_minutes);
+        if !self.quote_fills.is_empty() {
+            book.field("quote_fills", &self.quote_fills);
+        }
+        book.finish()
+    }
 }
 
 impl ProtectionBook {
@@ -128,6 +148,7 @@ impl ProtectionBook {
             }),
             judged_through: None,
             evicted_minutes: 0,
+            quote_fills: BTreeMap::new(),
         })
     }
 
@@ -145,6 +166,72 @@ impl ProtectionBook {
     /// Stop versions that already filled.
     pub fn filled_versions(&self) -> &BTreeSet<u64> {
         &self.filled_versions
+    }
+
+    /// Observe a current public mark independently of historical minute readiness.
+    /// The original stop-version key remains the sole fill identity.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_current_mark(
+        &mut self,
+        state: &ProtectionState,
+        line_history: &[StopLineAt],
+        mark: Px,
+        inventory: Qty,
+        at: Ts,
+        qty_step: Qty,
+        tick: Px,
+        fees: &ShadowFeeSchedule,
+        basis: JudgeBasis,
+    ) -> Result<Option<ProtectionFill>, ProtectionError> {
+        if state.campaign_id != self.campaign_id {
+            return Err(ProtectionError::CampaignMismatch {
+                book: self.campaign_id,
+                state: state.campaign_id,
+            });
+        }
+        if mark.0 <= 0 || inventory.0 < 0 {
+            return Err(ProtectionError::MalformedMark(at));
+        }
+        self.lines.merge(line_history, self.judged_through, at)?;
+        let known = self.lines.current().line;
+        if known != state.realtime_stop {
+            return Err(ProtectionError::StopLineUnknown {
+                state: state.realtime_stop,
+                known,
+            });
+        }
+        let stop = state.realtime_stop;
+        let breached = match state.side {
+            crypto_domain::symbol::Side::Long => mark <= stop.px,
+            crypto_domain::symbol::Side::Short => mark >= stop.px,
+        };
+        if !breached || inventory.0 == 0 || self.filled_versions.contains(&stop.version) {
+            return Ok(None);
+        }
+        let qty = crypto_domain::num::floor_to_step(inventory, qty_step)?;
+        if qty.0 == 0 {
+            return Ok(None);
+        }
+        let px = apply_adverse_slip(mark, tick, TradeDirection::of(state.side, true), tick)?;
+        let fill = ShadowFill::try_from(ShadowFillFields {
+            intent_hash: compute_protection_fill_key(self.campaign_id, stop.version)?,
+            qty,
+            px,
+            fee: compute_fill_fee(px, qty, Liquidity::Taker, fees)?,
+            arm: FillArm::TradeThrough,
+            filled_at: at,
+            late: false,
+        })?;
+        self.filled_versions.insert(stop.version);
+        self.quote_fills.insert(stop.version, at);
+        Ok(Some(ProtectionFill {
+            fill,
+            campaign_id: self.campaign_id,
+            stop,
+            minute_open: Ts(at.0.div_euclid(Dur::MINUTE.0) * Dur::MINUTE.0),
+            basis,
+            beyond_stop: mark != stop.px,
+        }))
     }
 
     /// The `E_rt` lines known to the book.

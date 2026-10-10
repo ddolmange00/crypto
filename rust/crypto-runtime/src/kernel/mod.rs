@@ -88,10 +88,11 @@ mod market;
 mod native_fills;
 pub mod order_report;
 pub mod payload;
+pub mod position_resume;
 mod projection;
 mod protection;
-mod retention;
 pub mod quarantine;
+mod retention;
 pub mod scenario_observation;
 pub mod snapshot;
 pub mod state;
@@ -235,6 +236,10 @@ pub struct OwnedSymbolSource<'a> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {
+    #[error("position resume requires reconciliation of an economic suffix")]
+    PositionResumeSuffix,
+    #[error("checkpoint physical byte budget exhausted before publication")]
+    CheckpointBudget,
     #[error("step batch: {0}")]
     Batch(String),
     #[error("step at {at:?} does not follow the last step {last:?}")]
@@ -260,6 +265,8 @@ pub enum KernelError {
 /// Transitions of the step in kernel order, before lane ordering.
 #[derive(Debug, Default)]
 pub struct StepWork {
+    /// Compact position ownership also fences consumption-only control/cursor changes.
+    pub(crate) force_accounting: bool,
     pub transitions: Vec<DurableTransition>,
     pub(crate) native_consumptions: Vec<boundary::NativeConsumption>,
     pub(crate) run_key: Option<RunKey>,
@@ -292,6 +299,7 @@ pub struct Kernel<'a> {
     scenario_evaluations: Vec<scenario_observation::ScenarioEvaluation>,
     btc_states: Vec<BtcZoneState>,
     last_decision_at: Option<Ts>,
+    current_marks: BTreeMap<Symbol, (Px, Ts)>,
 }
 
 /// The decision boundary and its explicitly selected package authority travel together.
@@ -357,6 +365,7 @@ impl<'a> Kernel<'a> {
             scenario_evaluations: Vec::new(),
             btc_states: Vec::new(),
             last_decision_at: None,
+            current_marks: BTreeMap::new(),
         })
     }
 
@@ -488,6 +497,17 @@ impl<'a> Kernel<'a> {
         batch: &StepBatch,
         payloads: &StepPayloads,
     ) -> Result<Vec<DurableTransition>, KernelError> {
+        self.step_with_current_quotes(batch, payloads, &[], &[])
+    }
+
+    /// The ordinary scenario/campaign pipeline and current protection share one fence.
+    pub fn step_with_current_quotes(
+        &mut self,
+        batch: &StepBatch,
+        payloads: &StepPayloads,
+        marks: &[position_resume::CurrentMark],
+        trades: &[position_resume::CurrentTrade],
+    ) -> Result<Vec<DurableTransition>, KernelError> {
         let at = batch.decision_at;
         if let Some(last) = self.last_decision_at
             && at <= last
@@ -535,6 +555,29 @@ impl<'a> Kernel<'a> {
             &mut work,
         )?;
         protection::apply_pending_stops(&mut state, at, &mut work)?;
+        for mark in marks {
+            if mark.price.0 <= 0
+                || mark.source_at > at
+                || !matches!(
+                    mark.basis,
+                    crypto_shadow::protection::JudgeBasis::MarkWs
+                        | crypto_shadow::protection::JudgeBasis::MarkSampled
+                )
+            {
+                return Err(KernelError::Protection(
+                    "current mark price/time/basis differs".into(),
+                ));
+            }
+            self.apply_mark_protection(&mut state, &mut work, *mark, at)?;
+        }
+        for trade in trades {
+            if trade.price.0 <= 0 || trade.source_at > at {
+                return Err(KernelError::Protection(
+                    "current trade price/time differs".into(),
+                ));
+            }
+            self.apply_trade_reduce(&mut state, &mut work, *trade, at)?;
+        }
         protection::evaluate_protection(&mut state, &self.lanes, self.config, at, &mut work)?;
         let views = self.state.build_campaign_views();
         let fills = state.pending_fill_facts.clone();
@@ -565,8 +608,10 @@ impl<'a> Kernel<'a> {
             &mut work,
         )?;
         funding::retain_inventory_histories(&mut state, self.config, at)?;
+        work.force_accounting = state.last_inbox_seq != self.state.last_inbox_seq
+            || state.retention_audit != self.state.retention_audit;
         self.ledger
-            .bind_accounting(&state, self.config.run_key, at, &mut work)?;
+            .bind_accounting(&state, self.config, at, &mut work)?;
         for (key, count) in work.drops {
             *step_campaign.drops.entry(key).or_default() += count;
         }
@@ -581,6 +626,9 @@ impl<'a> Kernel<'a> {
         state.last_decision_at = Some(at);
         self.state = state;
         self.last_decision_at = Some(at);
+        for mark in marks {
+            self.current_marks.insert(mark.symbol, (mark.price, at));
+        }
         funding::retain_observations(&mut self.lanes, &self.state, at);
         Ok(chained)
     }

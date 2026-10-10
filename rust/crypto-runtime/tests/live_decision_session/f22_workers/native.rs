@@ -199,7 +199,7 @@ fn reserve_original_source_step(step: TapeStep, sink: &mut StoreRollupSink) -> F
     let batch = build_step_batch(step.batch.barrier.clone(), events)?;
     assert_eq!(batch.decision_at, step.batch.decision_at);
     assert_eq!(batch.boundary, step.batch.boundary);
-    Ok(TapeStep { batch, payloads })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 
 #[test]

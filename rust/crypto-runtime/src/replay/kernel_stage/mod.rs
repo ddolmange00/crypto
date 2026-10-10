@@ -438,7 +438,7 @@ fn step_chunks(
             None => build_chunk_tape(spec, lakes, *chunk)?,
         };
         for step in &tape.steps {
-            let chained = kernel.step(&step.batch, &step.payloads).map_err(refuse)?;
+            let chained = step.apply(kernel).map_err(refuse)?;
             steps_done += 1;
             for line in account.record_step(step, &chained, kernel.state())? {
                 writer.write_line(&line)?;

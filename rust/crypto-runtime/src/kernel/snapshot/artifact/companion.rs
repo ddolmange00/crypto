@@ -104,7 +104,12 @@ impl CapturedKernelState {
             ),
             None => write_checkpoint(root, relative_dir, &view, limits),
         }
-        .map_err(refuse)
+        .map_err(|error| match error {
+            crypto_store::checkpoint::CheckpointError::Limit("file bytes") => {
+                KernelError::CheckpointBudget
+            }
+            error => refuse(error),
+        })
     }
 }
 

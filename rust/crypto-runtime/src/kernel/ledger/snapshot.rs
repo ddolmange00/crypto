@@ -103,6 +103,7 @@ impl VerifiedLedgerCheckpoint {
     pub fn chain(&self) -> HashChain {
         self.chain
     }
+    pub fn accounting(&self) -> Option<ConfirmedAccountingBoundary> { self.accounting }
 }
 
 impl LedgerTask<'_> {

@@ -14,6 +14,62 @@ pub struct PositionedTapeReader<I> {
     verified_eof: bool,
     prefix: TapePrefix,
     recorder: recorder::RecorderTapeState,
+    checkpoint_anchor: Option<u64>,
+}
+
+#[cfg(all(test, feature = "live"))]
+mod checkpoint_capture_tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_suffix_keeps_clock_skew_capture_without_admitting_it_as_input()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::live::normalize::{IngestSequencer, ws::decode_ws_text};
+        let frame = decode_ws_text(
+            r#"{"stream":"btcusdt@markPrice@1s","data":{"e":"markPriceUpdate","E":1791486857000,"s":"BTCUSDT","p":"81460","i":"81502","r":"0.00002344","T":1791504000000}}"#,
+            Ts(1791486856901099),
+        )?;
+        let frame = IngestSequencer::new().assign(frame, CapabilityState::Ready);
+        let record =
+            crate::live::recorder::tape::build_tape_record(&frame).ok_or("mark capture")?;
+        let row = StoredTapeRecord {
+            tape_seq: 1,
+            record,
+        };
+        let mut replay =
+            PositionedTapeReader::new(std::iter::once(Ok(row.clone())), Some((1, 1)), true)?;
+        assert!(replay.next_item().ok_or("strict replay error")?.is_err());
+        let mut sealed = PositionedTapeReader::for_checkpoint_anchor(
+            std::iter::once(Ok(row.clone())),
+            Some((1, 1)),
+            1,
+        )?;
+        assert!(sealed.next_item().ok_or("sealed prefix error")?.is_err());
+        let mut lineage = PositionedTapeReader::for_checkpoint_anchor(
+            std::iter::once(Ok(row.clone())),
+            Some((1, 1)),
+            0,
+        )?;
+        assert!(
+            matches!(
+                lineage.next_item().ok_or("suffix capture")??,
+                PositionedTapeItem::Capture(_)
+            ),
+            "the observation is never a kernel step"
+        );
+        assert!(lineage.next_item().is_none());
+        assert!(lineage.verified_prefix().is_some());
+        let mut corrupt = row;
+        corrupt.record.key.ingest_seq = Some(999);
+        let mut lineage = PositionedTapeReader::for_checkpoint_anchor(
+            std::iter::once(Ok(corrupt)),
+            Some((1, 1)),
+            0,
+        )?;
+        assert!(lineage.next_item().ok_or("key identity error")?.is_err());
+        assert!(lineage.verified_prefix().is_none());
+        Ok(())
+    }
 }
 
 impl<I: Iterator<Item = Result<StoredTapeRecord, TapeError>>> PositionedTapeReader<I> {
@@ -36,7 +92,20 @@ impl<I: Iterator<Item = Result<StoredTapeRecord, TapeError>>> PositionedTapeRead
             verified_eof: false,
             prefix: TapePrefix::new(expected.map_or(1, |(first, _)| first)).map_err(invalid)?,
             recorder: recorder::RecorderTapeState::default(),
+            checkpoint_anchor: None,
         })
+    }
+
+    /// The sealed prefix and every native cut retain ordinary PIT validation. Later raw
+    /// captures are retained hash evidence and are never supplied as kernel inputs.
+    pub(crate) fn for_checkpoint_anchor(
+        records: I,
+        expected: Option<(u64, u64)>,
+        anchor_last_seq: u64,
+    ) -> Result<Self, DecisionTapeError> {
+        let mut reader = Self::new(records, expected, true)?;
+        reader.checkpoint_anchor = Some(anchor_last_seq);
+        Ok(reader)
     }
 
     /// Available only after a successful drain of the entire expected physical range.
@@ -94,7 +163,19 @@ impl<I: Iterator<Item = Result<StoredTapeRecord, TapeError>>> PositionedTapeRead
             self.recorder.validate_worker_fault(&fault)?;
             return Ok(Some(PositionedTapeItem::Capture(first)));
         }
-        if self.allow_capture && self.recorder.is_capture_record(&first.record)? {
+        let capture = if self.allow_capture {
+            if self
+                .checkpoint_anchor
+                .is_some_and(|anchor| first.tape_seq > anchor)
+            {
+                self.recorder.is_checkpoint_suffix_capture(&first.record)?
+            } else {
+                self.recorder.is_capture_record(&first.record)?
+            }
+        } else {
+            false
+        };
+        if capture {
             return Ok(Some(PositionedTapeItem::Capture(first)));
         }
         let policy = DecisionTapePolicy::default();
@@ -110,7 +191,10 @@ impl<I: Iterator<Item = Result<StoredTapeRecord, TapeError>>> PositionedTapeRead
                 let row = self
                     .read_row()?
                     .ok_or_else(|| invalid("decision chunk has no seal"))?;
-                let sealed = version(&row) == Some(DECISION_SEAL_VERSION);
+                let sealed = matches!(
+                    version(&row),
+                    Some(DECISION_SEAL_VERSION | chunks::QUOTE_SEAL_VERSION)
+                );
                 if !sealed && version(&row) != Some(DECISION_CHUNK_VERSION) {
                     return Err(invalid("decision chunk is interrupted by another record"));
                 }

@@ -79,6 +79,9 @@ pub struct ProtectionBookSnapshot {
     pub lines: StopLineHistorySnapshot,
     pub judged_through: Option<Ts>,
     pub evicted_minutes: u64,
+    /// Actual current-quote receipt clocks; these fills do not imply judged minutes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quote_fills: Vec<(u64, Ts)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -14,6 +14,19 @@ pub(in crate::live::recorder) struct RecoveredDecisionSession {
 }
 
 impl RecoveredDecisionSession {
+    pub(in crate::live::recorder) fn bind_selected_minutes(
+        &mut self,
+        bar: Option<(crypto_domain::symbol::Symbol, Ts)>,
+        mark: Option<(crypto_domain::symbol::Symbol, Ts)>,
+    ) -> Result<(), LiveError> {
+        self.check_health()?;
+        let Some(state) = &mut self.state else {
+            return self.missing_state();
+        };
+        state.inputs.bind_selected_minutes(bar, mark);
+        Ok(())
+    }
+
     pub(in crate::live::recorder) fn arm_closed_minute_catchup(
         &mut self,
         kernel: &mut Kernel<'_>,
@@ -121,20 +134,14 @@ impl RecoveredDecisionSession {
         core: &RecorderCore,
     ) -> Result<Self, LiveError> {
         let (seed, boundary, last) = inputs.read_recovered_cursor()?;
-        let advance = cuts
-            .checked_add(1)
-            .and_then(|n| i64::try_from(n).ok())
-            .ok_or_else(|| LiveError::frame("recovered session cut count exhausted"))?;
-        let expected = seed.checked_add(Dur::MINUTE.checked_mul(advance)?)?;
+        super::snapshot::validate_cut_cursor(seed, boundary, last, cuts, position.as_ref(), false)?;
         let confirmation = kernel.confirmation();
         let policy = inputs.read_policy();
         let recorder = core.read_policy();
         let next = core.read_next_input_sequence();
         if (cuts == 0) != position.is_none()
-            || boundary != expected
-            || last != position.as_ref().map(|p| p.decision_at)
             || (position.is_none() && seed != kernel.genesis_at())
-            || kernel.state().last_decision_at != last
+            || kernel.state().last_decision_at != position.as_ref().map(|p| p.decision_at)
             || core.last_decision_position_checked()? != position.as_ref()
             || confirmation.queued_rows != 0
             || confirmation.failed.is_some()

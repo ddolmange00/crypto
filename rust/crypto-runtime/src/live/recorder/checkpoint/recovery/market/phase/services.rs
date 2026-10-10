@@ -146,7 +146,6 @@ impl RecoveryDecisionRun<'_> {
             ));
         }
         self.resident_catchup_checkpointed = true;
-        self.resident_admission_checkpoint_due = false;
         Ok(())
     }
 
@@ -170,26 +169,7 @@ impl RecoveryDecisionRun<'_> {
             Phase::Decision(owner) => owner.prepare_closed_minute_command(guard, maximum_rows, at),
             Phase::Market(_) => Err(missing()),
         };
-        let (command, changed) = self.latch(result)?;
-        self.resident_admission_checkpoint_due |= changed;
-        Ok(command)
-    }
-
-    pub(in crate::live::recorder) fn requires_resident_admission_checkpoint(&self) -> bool {
-        self.resident_admission_checkpoint_due
-    }
-
-    pub(in crate::live::recorder) fn acknowledge_resident_admission_checkpoint(
-        &mut self,
-    ) -> Result<(), LiveError> {
-        self.check_health()?;
-        if !self.close_checkpointed {
-            return Err(LiveError::frame(
-                "resident admission has no genuine checkpoint acknowledgement",
-            ));
-        }
-        self.resident_admission_checkpoint_due = false;
-        Ok(())
+        self.latch(result)
     }
 
     pub(in crate::live::recorder) fn read_closed_minute_confirmed_through(
@@ -283,7 +263,10 @@ impl RecoveryDecisionRun<'_> {
         let result = match self.phase.as_mut().ok_or_else(missing)? {
             Phase::Market(owner) => (|| {
                 if let EventPayload::RetentionAudit(fact) = &body
-                    && owner.recovery.durable_pending.has_pending_retention_audit(fact)?
+                    && owner
+                        .recovery
+                        .durable_pending
+                        .has_pending_retention_audit(fact)?
                 {
                     return Ok(());
                 }
@@ -358,14 +341,13 @@ impl RecoveryDecisionRun<'_> {
                 owner.record_store_checkpoint(root, directory, at, publication)
             }
         };
-        let result = self.latch(result);
+        let result = if matches!(&result, Err(LiveError::CheckpointBudget)) {
+            result
+        } else {
+            self.latch(result)
+        };
         self.close_checkpointed = result.is_ok();
         result
-    }
-
-    pub(in crate::live::recorder) fn requires_close_checkpoint(&self) -> Result<bool, LiveError> {
-        self.check_health()?;
-        Ok(!self.close_checkpointed)
     }
 
     /// Ordinary termination commits the latest joint state first, then releases accepted current
@@ -373,19 +355,43 @@ impl RecoveryDecisionRun<'_> {
     /// this path does not prove catchup, release held rows or append any economic work.
     pub fn close(&mut self, at: Ts) -> Result<SinkCounters, LiveError> {
         self.check_health()?;
-        let result = self.close_owned(at);
+        let result = self.close_owned(at, true);
         self.latch(result)
     }
 
-    fn close_owned(&mut self, at: Ts) -> Result<SinkCounters, LiveError> {
-        if !self.close_checkpointed {
+    /// Stop the resident at a confirmed economic cut without publishing provisional windows.
+    /// The original checkpoint plus fsynced Tape/ledger suffix is the restart authority. Unlike
+    /// `close`, this does not export uncheckpointed Store buffers or attest market continuity.
+    pub(in crate::live::recorder) fn seal_for_restart(
+        &mut self,
+        at: Ts,
+    ) -> Result<SinkCounters, LiveError> {
+        self.check_health()?;
+        let result = self.close_owned(at, false);
+        self.latch(result)
+    }
+
+    fn close_owned(&mut self, at: Ts, publish_windows: bool) -> Result<SinkCounters, LiveError> {
+        if publish_windows && !self.close_checkpointed {
             return Err(LiveError::frame(
                 "recovery close requires the latest joint checkpoint",
+            ));
+        }
+        let confirmation = self.kernel()?.confirmation();
+        if confirmation.queued_rows != 0
+            || confirmation.pending_boundaries != 0
+            || confirmation.failed.is_some()
+        {
+            return Err(LiveError::frame(
+                "restart seal requires a confirmed economic cut",
             ));
         }
         match self.phase.as_ref().ok_or_else(missing)? {
             Phase::Market(owner) => {
                 owner.check_health()?;
+                owner
+                    .validate_decision_writer(self.writer.as_ref().ok_or_else(missing)?)
+                    .map_err(|error| LiveError::frame(error.to_string()))?;
                 if at < owner.started_at || at < owner.core().read_observed_through() {
                     return Err(LiveError::frame("market close precedes observations"));
                 }
@@ -398,12 +404,23 @@ impl RecoveryDecisionRun<'_> {
         let result = match self.phase.take().ok_or_else(missing)? {
             Phase::Market(owner) => {
                 let before = owner.sink.counters().clone();
-                owner.sink.close(at).and_then(|done| {
+                let sealed = if publish_windows {
+                    owner.sink.close(at)
+                } else {
+                    owner.sink.seal_for_restart()
+                };
+                sealed.and_then(|done| {
                     super::super::resume::validate_close_counters(&before, &done)?;
                     Ok(done)
                 })
             }
-            Phase::Decision(owner) => owner.close_store(at),
+            Phase::Decision(owner) => {
+                if publish_windows {
+                    owner.close_store(at)
+                } else {
+                    owner.seal_store_for_restart()
+                }
+            }
         };
         self.writer.take();
         self.close_checkpointed = false;

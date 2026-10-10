@@ -2,6 +2,7 @@
 //! Receipt is preserved; a cut closes at the caller's actual dequeue clock observation.
 mod catchup;
 mod control;
+mod current_quotes;
 mod funding;
 mod liquidation;
 mod marks;
@@ -9,6 +10,7 @@ mod positioning;
 pub(crate) mod reconcile;
 mod recorded_admission;
 mod recorded_sources;
+mod selected_minutes;
 mod snapshot;
 mod trades;
 pub use snapshot::{DecisionInputsSnapshot, InputPolicySnapshot, PendingInputSnapshot};
@@ -137,6 +139,8 @@ impl Pending {
 }
 
 pub struct DecisionInputs {
+    current_quotes: current_quotes::CurrentQuoteInputs,
+    selected_minutes: selected_minutes::SelectedMinutes,
     policy: DecisionInputPolicy,
     seed_at: Ts,
     boundary: Ts,
@@ -174,6 +178,8 @@ impl DecisionInputs {
             ));
         }
         let inputs = Self {
+            current_quotes: Default::default(),
+            selected_minutes: Default::default(),
             policy,
             seed_at,
             boundary: seed_at.checked_add(Dur::MINUTE)?,
@@ -242,6 +248,8 @@ impl DecisionInputs {
     }
 
     pub(in crate::live::recorder) fn apply_restart(&mut self, prepared: PreparedInputRestart) {
+        self.current_quotes = Default::default();
+        self.selected_minutes = Default::default();
         self.recovery_late_through = Some(prepared.boundary);
         self.marks.apply_interruption(prepared.marks);
     }
@@ -602,7 +610,11 @@ impl DecisionInputs {
         }
         let batch =
             build_step_batch(closed, events).map_err(|e| LiveError::frame(e.to_string()))?;
-        Ok(Some(TapeStep { batch, payloads }))
+        Ok(Some(TapeStep {
+            batch,
+            payloads,
+            execution: None,
+        }))
     }
 
     pub(super) fn commit(&mut self, step: &TapeStep) -> Result<(), LiveError> {
@@ -736,7 +748,13 @@ impl FrameObserver for DecisionInputs {
 
     fn observe_frame(&mut self, frame: &SequencedFrame) -> Result<(), LiveError> {
         self.check_failure()?;
+        if self.selected_minutes.contains(frame)? {
+            return Ok(());
+        }
         let result = self.observe(frame);
+        if result.is_ok() {
+            self.current_quotes.observe(frame);
+        }
         if let Err(error) = &result {
             self.failed = Some(error.to_string());
             self.pending.clear();

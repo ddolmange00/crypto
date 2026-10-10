@@ -304,7 +304,7 @@ fn continuation(mode: Mode) -> Fallible<Option<Vec<u8>>> {
         resumed.apply_input(rest_bar(Symbol::BTC, open, covered, "102")?)?;
         assert_eq!(resumed.core().counters().bars, bars + 1);
         assert_eq!(resumed.pending_count()?, 4);
-        resumed.apply_input(rest_bar(Symbol::BTC, open, covered, "102")?)?;
+        resumed.apply_input(rest_bar(Symbol::BTC, open, covered, "105")?)?;
         assert_eq!(resumed.core().counters().bars, bars + 1);
         assert_eq!(resumed.pending_count()?, 4);
         assert_eq!(resumed.committed_cuts()?, inherited_cuts);
@@ -324,7 +324,7 @@ fn continuation(mode: Mode) -> Fallible<Option<Vec<u8>>> {
         let open = Ts(SYNTH_START + MINUTE);
         let chain = *resumed.kernel().chain();
         let bars = resumed.core().counters().bars;
-        resumed.apply_input(rest_bar(Symbol::BTC, open, covered, "102")?)?;
+        resumed.apply_input(rest_bar(Symbol::BTC, open, covered, "106")?)?;
         assert_eq!(resumed.core().counters().bars, bars);
         assert_eq!(resumed.pending_count()?, 0);
         assert!(!resumed.execute_ready(covered)?);

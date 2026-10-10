@@ -22,6 +22,19 @@ impl LedgerWalOwner for DecisionSession<'_, '_> {
         self.try_ledger_wal_maintenance()
     }
 }
+impl LedgerWalOwner for Kernel<'_> {
+    fn read_health(&mut self) -> Result<Option<LedgerHealth>, LiveError> {
+        let result = self.read_ledger_health();
+        if let Err(error) = &result {
+            self.record_ledger_writer_failure(error.to_string());
+        }
+        result.map_err(|error| LiveError::frame(error.to_string()))
+    }
+    fn try_checkpoint(&mut self) -> Result<LedgerWalAttempt, LiveError> {
+        self.try_ledger_wal_maintenance()
+            .map_err(|error| LiveError::frame(error.to_string()))
+    }
+}
 impl LedgerWalOwner for RecoveryDecisionRun<'_> {
     fn read_health(&mut self) -> Result<Option<LedgerHealth>, LiveError> {
         self.probe_ledger_health()

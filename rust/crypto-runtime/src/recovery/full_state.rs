@@ -37,6 +37,7 @@ pub struct FullRecovered<'a> {
     pub(crate) tape_prefix: TapePrefix,
     pub(crate) tape_range: Option<(u64, u64)>,
     pub(crate) read_control: CheckpointReadControl,
+    pub(crate) quote_capture: bool,
 }
 
 impl FullRecovered<'_> {
@@ -337,8 +338,21 @@ fn restore_loaded_observed<'a, O>(
     let base = kernel.chain().count();
     let sink = LedgerReplaySink::resume(*kernel.chain(), heads, matched.clone());
     kernel.replace_sink(Some(Box::new(sink)));
-    let mut cuts = PositionedTapeReader::new(input.tape.records(), input.tape_range, true)
-        .map_err(|e| RecoveryError::Lineage(e.to_string()))?;
+    // A migrated checkpoint authenticates the earlier raw capture prefix. Raw mark clock
+    // skew stays capture-only; every consumed quote is now in a separately PIT-checked cut.
+    let quote_capture = input.ledger.checkpoints()?.iter().any(|(seq, cp)| {
+        *seq <= input.checkpoint_seq
+            && cp
+                .state
+                .as_ref()
+                .is_some_and(|file| file.path.contains("/position-analysis/"))
+    });
+    let mut cuts = if quote_capture {
+        PositionedTapeReader::for_checkpoint_anchor(input.tape.records(), input.tape_range, 0)
+    } else {
+        PositionedTapeReader::new(input.tape.records(), input.tape_range, true)
+    }
+    .map_err(|e| RecoveryError::Lineage(e.to_string()))?;
     let mut observed = 0u64;
     let mut completed_steps = saved_steps;
     let mut last_cut = saved_cut.clone();
@@ -391,7 +405,7 @@ fn restore_loaded_observed<'a, O>(
         }
         let applied = apply;
         let rows = if applied {
-            let rows = kernel.step(&cut.step.batch, &cut.step.payloads)?;
+            let rows = cut.step.apply(&mut kernel)?;
             completed_steps = observed;
             last_cut = Some(cut.position.clone());
             Some(rows)
@@ -439,6 +453,7 @@ fn restore_loaded_observed<'a, O>(
             tape_prefix,
             tape_range: input.tape_range,
             read_control: input.read_control.clone(),
+            quote_capture,
         },
         owner,
     ))

@@ -134,7 +134,7 @@ pub fn bar_step(bar: &Bar) -> Fallible<TapeStep> {
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 
 /// The synthetic kernel's config (BTC spec from the MMR table, no recipes).
@@ -530,7 +530,7 @@ pub fn bars_step(at: Ts, bars: &[crypto_domain::bar::Bar]) -> Fallible<TapeStep>
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 
 /// 2026-09-18T00:00:00Z (FX-0918 day).

@@ -6,13 +6,83 @@ use super::*;
 mod tests;
 
 impl DecisionInputs {
+    /// The economic owner can be newer than the analysis checkpoint. Remove only
+    /// original pending audit facts that match authenticated native applied rows.
+    pub(in crate::live::recorder) fn reconcile_confirmed_retention(
+        &mut self,
+        reader: &crypto_store::ledger::LedgerReader,
+        cursor: crypto_store::retention::RetentionAuditCursor,
+        at: Ts,
+    ) -> Result<(), LiveError> {
+        self.check_failure()?;
+        let mut expected = BTreeMap::new();
+        for pending in &self.pending {
+            if let EventPayload::RetentionAudit(fact) = &pending.body {
+                let next = fact.next_cursor(at).map_err(LiveError::frame)?;
+                if next.line <= cursor.line {
+                    expected.insert(fact.previous.line, pending.body.digest()?);
+                }
+            }
+        }
+        if expected.is_empty() {
+            return Ok(());
+        }
+        let mut matched = std::collections::BTreeSet::new();
+        let mut anchored = false;
+        for row in reader.rows_after(0) {
+            let row = row.map_err(|error| LiveError::frame(error.to_string()))?;
+            if row.kind != crypto_domain::transition::DurableTransitionKind::RetentionApplied
+                || row.available_at > at
+            {
+                continue;
+            }
+            let fact: crypto_store::retention::RetentionAuditFact = match row.external_payload() {
+                Some(reference) => serde_json::from_slice(
+                    &reader
+                        .read_external_payload(&reference)
+                        .map_err(|error| LiveError::frame(error.to_string()))?,
+                ),
+                None => serde_json::from_str(&row.payload),
+            }
+            .map_err(|error| LiveError::frame(error.to_string()))?;
+            let next = fact
+                .next_cursor(row.available_at)
+                .map_err(LiveError::frame)?;
+            anchored |= next == cursor;
+            if let Some(digest) = expected.get(&fact.previous.line) {
+                let line = fact.previous.line;
+                if next.line > cursor.line
+                    || EventPayload::RetentionAudit(fact).digest()? != *digest
+                {
+                    return Err(LiveError::frame(
+                        "pending audit differs from native applied row",
+                    ));
+                }
+                matched.insert(line);
+            }
+        }
+        if !anchored || matched.len() != expected.len() {
+            return Err(LiveError::frame(
+                "pending audit lacks native consumption proof",
+            ));
+        }
+        self.pending.retain(|pending| {
+            !matches!(&pending.body, EventPayload::RetentionAudit(fact)
+                if matched.contains(&fact.previous.line))
+        });
+        self.bytes = self.pending.iter().map(|pending| pending.bytes).sum();
+        Ok(())
+    }
+
     pub(in crate::live::recorder) fn has_pending_retention_audit(
         &self,
         fact: &crypto_store::retention::RetentionAuditFact,
     ) -> Result<bool, LiveError> {
         self.check_failure()?;
         match self.pending.iter().find_map(|pending| match &pending.body {
-            EventPayload::RetentionAudit(old) if old.previous.line == fact.previous.line => Some(old),
+            EventPayload::RetentionAudit(old) if old.previous.line == fact.previous.line => {
+                Some(old)
+            }
             _ => None,
         }) {
             Some(old) if old == fact => Ok(true),

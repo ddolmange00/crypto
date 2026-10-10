@@ -374,15 +374,44 @@ pub fn evaluate_exit_fill(
     if !bar.is_well_formed() {
         return Err(FillError::MalformedBar);
     }
+    evaluate_exit_quote(
+        intent,
+        position_side,
+        qty,
+        bar.open,
+        bar.open_time,
+        slip,
+        tick,
+        fees,
+    )
+}
+
+/// The same reduce-only taker model at an actual public last-trade quote.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_exit_quote(
+    intent: &OrderIntent,
+    position_side: Side,
+    qty: Qty,
+    price: Px,
+    at: Ts,
+    slip: Px,
+    tick: Px,
+    fees: &ShadowFeeSchedule,
+) -> Result<ShadowFill, FillError> {
+    if !intent.body.reduce_only {
+        return Err(FillError::NotReduceOnly);
+    }
+    if price.0 <= 0 {
+        return Err(FillError::MalformedBar);
+    }
     let direction = TradeDirection::of(position_side, true);
-    let px = apply_adverse_slip(bar.open, slip, direction, tick)?;
-    let filled_at = bar.open_time;
+    let px = apply_adverse_slip(price, slip, direction, tick)?;
     build_fill(
         intent.intent_hash,
         qty,
         px,
         FillArm::TradeThrough,
-        filled_at,
+        at,
         Liquidity::Taker,
         fees,
     )

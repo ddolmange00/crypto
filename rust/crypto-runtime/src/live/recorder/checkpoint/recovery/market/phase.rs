@@ -32,7 +32,6 @@ pub struct RecoveryDecisionRun<'a> {
     closed: bool,
     close_checkpointed: bool,
     resident_catchup_checkpointed: bool,
-    resident_admission_checkpoint_due: bool,
     /// Last printed handoff wait (the resident writes no other progress while it waits).
     handoff_wait: Option<String>,
     recovered_operator_receipts: Option<crate::projection::operator::OperatorReceiptCache>,
@@ -51,6 +50,9 @@ impl<'a> RecoveryDecisionRun<'a> {
         let last_confirmed = RecoveryRunReport::capture_market(&market).map_err(lineage)?;
         let recovered_operator_receipts = market.recovery.operator_receipts.take();
         let recovered_activation_receipts = market.recovery.take_recovered_activation_receipts();
+        // An active startup proof already passed full checkpoint/suffix authentication.
+        // Reusing that owner requires no new arm or redundant whole-state publication.
+        let resident_catchup_checkpointed = market.recovery.durable_pending.is_catchup_active();
         Ok(Self {
             phase: Some(Phase::Market(Box::new(market))),
             writer: Some(writer),
@@ -59,8 +61,7 @@ impl<'a> RecoveryDecisionRun<'a> {
             last_confirmed,
             closed: false,
             close_checkpointed: false,
-            resident_catchup_checkpointed: false,
-            resident_admission_checkpoint_due: false,
+            resident_catchup_checkpointed,
             handoff_wait: None,
             recovered_operator_receipts,
             recovered_activation_receipts,

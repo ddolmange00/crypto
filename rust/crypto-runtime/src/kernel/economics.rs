@@ -60,6 +60,9 @@ impl Kernel<'_> {
                 bar.map(|row| (row.bar.close, row.available_at)),
             );
         }
+        for (&symbol, &quote) in &self.current_marks {
+            marks.insert(symbol, Some(quote));
+        }
         let prices = marks
             .iter()
             .map(|(symbol, value)| (*symbol, value.map(|(price, _)| price)))
@@ -75,7 +78,12 @@ impl Kernel<'_> {
         let confirmed = self.confirmation();
         Ok(EconomicReport {
             schema: "crypto.v3.native_economics.v1".into(),
-            as_of_us: at.map(|at| at.0),
+            as_of_us: self
+                .current_marks
+                .values()
+                .map(|(_, at)| at.0)
+                .max()
+                .or(at.map(|at| at.0)),
             equity_init_e16: init.0.to_string(),
             wallet_e16: account.wallet.0.to_string(),
             realized_e16: account.realized.0.to_string(),
@@ -101,7 +109,12 @@ impl Kernel<'_> {
                         .to_string(),
                 })
                 .collect(),
-            mark_basis: "LAST_1M_ADMITTED_AT_COMPLETED_CUT".into(),
+            mark_basis: if self.current_marks.is_empty() {
+                "LAST_1M_ADMITTED_AT_COMPLETED_CUT"
+            } else {
+                "CURRENT_PUBLIC_MARK"
+            }
+            .into(),
             chain_seq: confirmed.chain_seq,
             chain_head: confirmed.chain_head.to_hex(),
             prefix_confirmed: confirmed.failed.is_none()

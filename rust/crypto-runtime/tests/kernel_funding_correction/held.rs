@@ -169,6 +169,7 @@ fn step(at: Ts, bars: &[Bar], command: Option<(i64, OperatorCommandKind)>) -> Fa
         events.push(envelope);
     }
     Ok(TapeStep {
+        execution: None,
         batch: StepBatch::try_from(StepBatchFields {
             decision_at: at,
             boundary: at,

@@ -271,6 +271,14 @@ impl StoreRollupSink {
         Ok(self.counters)
     }
 
+    /// Seal the original durable input stream without releasing uncheckpointed output windows.
+    /// Cold recovery authenticates the original checkpoint, economic suffix and source stream;
+    /// provisional market recurrence is reconciled again before decision ownership is resumed.
+    pub(in crate::live::recorder) fn seal_for_restart(self) -> Result<SinkCounters, LiveError> {
+        self.tape.close().map_err(sink_error)?;
+        Ok(self.counters)
+    }
+
     fn window_start(&self, open_time_us: i64) -> i64 {
         open_time_us.div_euclid(self.config.window.0) * self.config.window.0
     }

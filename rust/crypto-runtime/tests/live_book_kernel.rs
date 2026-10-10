@@ -104,6 +104,7 @@ fn empty_cut(at: Ts) -> Fallible<TapeStep> {
         present_mask: BTreeSet::new(),
     })?;
     Ok(TapeStep {
+        execution: None,
         batch: StepBatch::try_from(StepBatchFields {
             decision_at: at,
             boundary,

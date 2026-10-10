@@ -7,7 +7,7 @@ use crate::live::recorder::inputs::DecisionInputsSnapshot;
 use crypto_domain::snapshot::SnapshotLimits;
 use serde::{Deserialize, Serialize};
 
-const SCHEMA: &str = "crypto.v3.DecisionSession.v2";
+const SCHEMA: &str = "crypto.v3.DecisionSession.v3";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +15,9 @@ pub struct DecisionSessionSnapshot {
     pub schema: String,
     pub captured_at: Ts,
     pub cuts: u64,
+    /// Between-minute physical cuts do not advance the analysis input cursor.
+    #[serde(default)]
+    pub quote_cuts: u64,
     /// Dequeue sequence, distinct from physical Tape row sequence.
     pub next_input_sequence: u64,
     pub last_position: Option<DecisionTapePosition>,
@@ -127,7 +130,10 @@ impl DecisionSessionSnapshot {
             .capture_ledger_snapshot(reference_at)
             .map_err(refuse)?;
         let inputs = inputs.capture_snapshot_checked(at, input_budget(limits, &ledger)?)?;
-        validate_cursor(&inputs, cuts, position)?;
+        let quote_cuts = cuts
+            .checked_sub(analysis_cut_count(inputs.seed_at, inputs.boundary)?)
+            .ok_or_else(|| refuse("analysis count exceeds physical cuts"))?;
+        validate_cursor(&inputs, cuts, quote_cuts, position, false)?;
         if position.is_none() && inputs.seed_at != reference_at {
             return Err(refuse("original input seed and native genesis differ"));
         }
@@ -137,6 +143,7 @@ impl DecisionSessionSnapshot {
             schema: SCHEMA.into(),
             captured_at: at,
             cuts,
+            quote_cuts,
             next_input_sequence,
             last_position: position.cloned(),
             kernel_ledger: ledger,
@@ -152,7 +159,8 @@ impl DecisionSessionSnapshot {
         policy: DecisionInputPolicy,
         limits: SnapshotLimits,
     ) -> Result<PreparedDecisionSession, LiveError> {
-        let legacy = self.schema == "crypto.v3.DecisionSession.v1" && self.last_position.is_some();
+        let legacy = self.schema == "crypto.v3.DecisionSession.v2"
+            || (self.schema == "crypto.v3.DecisionSession.v1" && self.last_position.is_some());
         if (self.schema != SCHEMA && !legacy)
             || self.captured_at != at
             || at < self.reference_at()
@@ -163,7 +171,13 @@ impl DecisionSessionSnapshot {
         {
             return Err(refuse("recorder, cutoff or schema differs"));
         }
-        validate_cursor(&self.inputs, self.cuts, self.last_position.as_ref())?;
+        validate_cursor(
+            &self.inputs,
+            self.cuts,
+            self.quote_cuts,
+            self.last_position.as_ref(),
+            legacy,
+        )?;
         validate_sequence(&self.inputs, self.next_input_sequence)?;
         let limits = input_budget(limits, &self.kernel_ledger)?;
         let inputs =
@@ -256,26 +270,66 @@ fn input_budget(
 fn validate_cursor(
     inputs: &DecisionInputsSnapshot,
     cuts: u64,
+    quote_cuts: u64,
     position: Option<&DecisionTapePosition>,
+    legacy: bool,
 ) -> Result<(), LiveError> {
-    let advance = cuts
-        .checked_add(1)
-        .and_then(|x| i64::try_from(x).ok())
-        .ok_or_else(|| refuse("cut count overflow"))?;
-    let boundary = inputs
-        .seed_at
-        .checked_add(Dur::MINUTE.checked_mul(advance)?)?;
+    if analysis_cut_count(inputs.seed_at, inputs.boundary)?.checked_add(quote_cuts) != Some(cuts)
+        || (legacy && quote_cuts != 0)
+    {
+        return Err(refuse(
+            "analysis and quote counts differ from physical cuts",
+        ));
+    }
+    validate_cut_cursor(
+        inputs.seed_at,
+        inputs.boundary,
+        inputs.last_decision,
+        cuts,
+        position,
+        legacy,
+    )
+}
+
+fn analysis_cut_count(seed: Ts, boundary: Ts) -> Result<u64, LiveError> {
+    let elapsed = boundary
+        .0
+        .checked_sub(seed.0)
+        .ok_or_else(|| refuse("input cursor overflow"))?;
+    if elapsed < Dur::MINUTE.0 || elapsed % Dur::MINUTE.0 != 0 {
+        return Err(refuse("input minute cursor differs"));
+    }
+    u64::try_from(elapsed / Dur::MINUTE.0 - 1).map_err(|_| refuse("minute cursor overflow"))
+}
+
+pub(in crate::live::recorder) fn validate_cut_cursor(
+    seed: Ts,
+    boundary: Ts,
+    last: Option<Ts>,
+    cuts: u64,
+    position: Option<&DecisionTapePosition>,
+    legacy: bool,
+) -> Result<(), LiveError> {
+    let minutes = analysis_cut_count(seed, boundary)?;
     let valid_position = match position {
-        None => cuts == 0 && inputs.last_decision.is_none(),
+        None => cuts == 0 && last.is_none(),
         Some(position) => {
             cuts != 0
-                && inputs.last_decision == Some(position.decision_at)
+                && if legacy {
+                    last == Some(position.decision_at)
+                } else {
+                    last.is_none_or(|at| at <= position.decision_at)
+                }
                 && position.first_seq != 0
                 && position.last_seq >= position.first_seq
                 && position.prefix_first_seq == 1
         }
     };
-    if boundary != inputs.boundary || !valid_position {
+    if minutes > cuts
+        || (legacy && minutes != cuts)
+        || (minutes == 0) != last.is_none()
+        || !valid_position
+    {
         return Err(refuse("input cursor and physical decision cut differ"));
     }
     Ok(())

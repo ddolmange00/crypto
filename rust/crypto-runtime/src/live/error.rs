@@ -7,6 +7,8 @@ use super::endpoint::{RestEndpoint, WsRoute};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LiveError {
+    #[error("checkpoint physical byte budget exhausted before publication")]
+    CheckpointBudget,
     #[error("limit {limit} is outside 1..={max}")]
     LimitOutOfRange { limit: u16, max: u16 },
     #[error("a combined WebSocket subscription needs at least one stream")]

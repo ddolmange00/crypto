@@ -9,6 +9,7 @@ pub(in crate::live::recorder) struct PreparedWalAdoption {
     at: Ts,
     keep: Ts,
     applied_cuts: u64,
+    analysis: bool,
 }
 
 impl CheckpointInputReconciliation {
@@ -21,7 +22,7 @@ impl CheckpointInputReconciliation {
         if self.wal_positions.front() != Some(&cut.position)
             || inputs.boundary != self.durable_boundary
             || inputs.last_decision != self.durable_last_decision
-            || cut.step.batch.boundary != self.durable_boundary
+            || (cut.step.is_analysis() && cut.step.batch.boundary != self.durable_boundary)
             || self
                 .durable_last_decision
                 .is_some_and(|last| cut.step.batch.decision_at <= last)
@@ -31,7 +32,11 @@ impl CheckpointInputReconciliation {
                 "next original WAL position or adopted cursor differs",
             ));
         }
-        let (next, keep) = inputs.commit_cursor()?;
+        let (next, keep) = if cut.step.is_analysis() {
+            inputs.commit_cursor()?
+        } else {
+            (inputs.boundary, inputs.retained_from()?)
+        };
         let at = cut.step.batch.decision_at;
         let events: BTreeMap<_, _> = cut
             .step
@@ -63,7 +68,10 @@ impl CheckpointInputReconciliation {
             {
                 return Err(refuse("WAL pending source identity differs"));
             }
-            if p.close <= inputs.boundary && p.facts.available_at <= at {
+            if (cut.step.is_analysis() || events.contains_key(&seq))
+                && p.close <= inputs.boundary
+                && p.facts.available_at <= at
+            {
                 let envelope = events
                     .get(&seq)
                     .ok_or_else(|| refuse("WAL omits eligible adopted pending"))?;
@@ -81,6 +89,7 @@ impl CheckpointInputReconciliation {
             return Err(refuse("WAL pending byte count differs"));
         }
         Ok(PreparedWalAdoption {
+            analysis: cut.step.is_analysis(),
             consumed,
             bytes,
             next,
@@ -112,15 +121,21 @@ impl CheckpointInputReconciliation {
         });
         inputs.bytes = prepared.bytes;
         inputs.boundary = prepared.next;
-        inputs.last_decision = Some(prepared.at);
-        if let Some(proof) = &mut inputs.catchup
+        if prepared.analysis {
+            inputs.last_decision = Some(prepared.at);
+        }
+        if prepared.analysis
+            && let Some(proof) = &mut inputs.catchup
             && !proof.finished
         {
             proof.through = prepared.confirmed;
         }
         inputs.retain_native_sources(prepared.keep);
         self.durable_boundary = prepared.next;
-        self.durable_last_decision = Some(prepared.at);
+        if prepared.analysis {
+            self.durable_last_decision = Some(prepared.at);
+            self.applied_minutes += 1;
+        }
         self.applied_cuts = prepared.applied_cuts;
         self.write_ahead_cuts -= 1;
         self.wal_positions.pop_front();

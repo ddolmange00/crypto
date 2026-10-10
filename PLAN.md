@@ -1,5 +1,7 @@
 # PLAN — crypto (열린 작업만)
 
+> **2026-10-09 복구 마무리 진행:** 현재가 mark/trade를 원래 Tape cut에 봉인하고 미완결 경제 효과를 공통 cold/WAL 경로로 복구하는 연결, 주기 분석 checkpoint, 분봉/현재가 cursor 구분과 중복 REST 분봉 보존을 보강했다. 합성 원장 중단/재복구·checkpoint·기존 회귀를 검증했으며 최종 release와 운영 적용은 진행 중이다. 18:18 native PID 6572는 기존 release였다. Z5 여유는 18:36 실측 7,153,679 B이므로 새 운영 checkpoint의 저장 가능 여부를 실제 확인해야 한다. 상세=`pipeline/results/session_20261009_recovery_completion.md`. 아래 00:23 정지 기록은 과거 상태다.
+
 > **2026-10-09 종료 지시 후 마감:** owned 복원 직후 기존 revision 정리를 적용했고 관련 통합 확인·release 빌드는 통과했다. 새 release의 00:23 재개는 원래 상태 복원 후 53.074초에 저장 용량 상한으로 실패했다. 원장seq1520·chain1475·DecisionHash는 보존됐고 새 판단/저장0이다. 최종 ctl은 미가동·lease 해제다. 대표님 지시대로 현재 변경을 커밋하고 작업을 종료한다. 뼈대 완료가 아니며 저장 여유 확보·실제 최신 판단/봉인/정상 재개·장기 인수는 남는다. 상세=`pipeline/results/session_20261008_framework_recovery.md`.
 
 > **2026-10-08 19:54 실제 원본 중단 계측:** seq1519의 CP 읽기에5,000ms 측정용 중단을 걸어5,001ms에 후보 반환 없이 종료했다. 원장/CP/config hash 불변. 전체 test target compile·선택 clippy/safety를 마쳤고, 최종 catchup6건도 통과했다. 중단 보강 release는 빌드 중이며 전체 bootstrap120초/운영 재개 증거와 구분한다.

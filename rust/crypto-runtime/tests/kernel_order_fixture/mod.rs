@@ -113,7 +113,7 @@ pub fn late_step(at: Ts, bars: &[Bar]) -> Fallible<TapeStep> {
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 
 /// Re-admit the actual latest capability receipts from the missed Tape, at restart arrival.

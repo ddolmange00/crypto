@@ -33,6 +33,8 @@ use crate::projection::ProjectionPublisher;
 use crate::projection::observation::{ResidentHealthObservation, StorageObservation};
 mod activation;
 mod maintenance;
+#[cfg(test)]
+mod restart_tests;
 mod retention;
 mod tape_maintenance;
 
@@ -53,6 +55,9 @@ pub struct ResidentServices {
     retention_deferred: bool,
     last_control: Option<Ts>,
     last_checkpoint: Option<Ts>,
+    /// Scheduling starts at boot; this is not a newly published checkpoint observation.
+    checkpoint_schedule_at: Option<Ts>,
+    checkpoint_deferred_at: Option<Ts>,
     last_checkpoint_file: Option<crypto_store::ledger::CheckpointFile>,
     fresh_report: Option<FreshConfirmedReport>,
     storage: crypto_store::retention::StoragePolicy,
@@ -60,8 +65,8 @@ pub struct ResidentServices {
     storage_policy_path: Option<PathBuf>,
     architecture: PathBuf,
     repo_root: PathBuf,
-    closed_minute_guard: HoldoutLedger,
-    closed_minute_maximum_rows: u16,
+    pub(super) closed_minute_guard: HoldoutLedger,
+    pub(super) closed_minute_maximum_rows: u16,
     tape_maintenance: tape_maintenance::TapeMaintenanceObservation,
     ledger_wal: maintenance::LedgerWalMaintenance,
     storage_observation: Option<watch::Receiver<StorageObservation>>,
@@ -81,6 +86,29 @@ pub(super) struct FreshConfirmedReport {
 }
 
 impl ResidentServices {
+    pub(super) fn observe_position_ledger(
+        &mut self,
+        kernel: &mut Kernel<'_>,
+        at: Ts,
+        admitted: bool,
+    ) -> bool {
+        self.ledger_wal
+            .observe(kernel, at, admitted, self.control_every)
+    }
+
+    pub(super) fn probe_position_ledger(
+        &mut self,
+        kernel: &mut Kernel<'_>,
+        at: Ts,
+    ) -> Result<(), LiveError> {
+        if self
+            .last_control
+            .is_none_or(|last| at.0.saturating_sub(last.0) >= self.control_every.0)
+        {
+            self.ledger_wal.probe(kernel, at)?;
+        }
+        Ok(())
+    }
     pub(super) fn read_closed_minute_guard(&self) -> &HoldoutLedger {
         &self.closed_minute_guard
     }
@@ -153,6 +181,8 @@ impl ResidentServices {
             retention_deferred: false,
             last_control: None,
             last_checkpoint: None,
+            checkpoint_schedule_at: None,
+            checkpoint_deferred_at: None,
             last_checkpoint_file: None,
             fresh_report: None,
             storage,
@@ -174,7 +204,7 @@ impl ResidentServices {
         self.stop_file = Some(path);
     }
 
-    fn read_stop_requested(&self) -> Result<bool, LiveError> {
+    pub(super) fn read_stop_requested(&self) -> Result<bool, LiveError> {
         self.stop_file.as_ref().map_or(Ok(false), |path| {
             path.try_exists()
                 .map_err(|error| LiveError::frame(format!("resident stop observation: {error}")))
@@ -185,7 +215,7 @@ impl ResidentServices {
         self.storage_observation = Some(observation);
     }
 
-    fn publish_health(&mut self, kernel: &Kernel<'_>, core: &RecorderCore, at: Ts) {
+    pub(super) fn publish_health(&mut self, kernel: &Kernel<'_>, core: &RecorderCore, at: Ts) {
         let storage = self
             .storage_observation
             .as_ref()
@@ -206,13 +236,14 @@ impl ResidentServices {
             activation_receipts: self.activation.as_ref().map(|value| &value.receipts),
             checkpoint_at: self.last_checkpoint,
             checkpoint_writes: self.checkpoint_writes,
+            checkpoint_deferred_at: self.checkpoint_deferred_at,
             checkpoint_file: self.last_checkpoint_file.as_ref(),
             worker_health: core.read_worker_health(),
         };
         let _ = self.publisher.publish_observed(kernel, &observation);
     }
 
-    fn read_control(
+    pub(super) fn read_control(
         &mut self,
         kernel: &Kernel<'_>,
         now: Ts,
@@ -288,8 +319,8 @@ impl ResidentServices {
         Ok(rows)
     }
 
-    fn checkpoint_due(&self, now: Ts) -> bool {
-        self.last_checkpoint
+    pub(in crate::live::recorder) fn checkpoint_due(&self, now: Ts) -> bool {
+        self.checkpoint_schedule_at
             .is_none_or(|last| now.0.saturating_sub(last.0) >= self.checkpoint_every.0)
     }
     pub(super) fn acknowledge_checkpoint(
@@ -302,6 +333,8 @@ impl ResidentServices {
             .checked_add(1)
             .ok_or_else(|| LiveError::frame("checkpoint counter exhausted"))?;
         self.last_checkpoint = Some(now);
+        self.checkpoint_deferred_at = None;
+        self.checkpoint_schedule_at = Some(now);
         eprintln!(
             "recorder checkpoint committed sha256={} bytes={} size_alert={} alert_bytes={}",
             file.sha256.to_hex(),
@@ -321,7 +354,29 @@ impl ResidentServices {
             "alert_bytes": alert,
             "size_alert": self.last_checkpoint_file.as_ref().map(|file| file.bytes > alert),
             "writes": self.checkpoint_writes,
+            "deferred_at_us": self.checkpoint_deferred_at.map(|at| at.0),
+            "deferred_reason": self.checkpoint_deferred_at.map(|_| "PHYSICAL_CHECKPOINT_BYTE_BUDGET"),
         })
+    }
+
+    pub(in crate::live::recorder) fn acknowledge_periodic_checkpoint(
+        &mut self,
+        at: Ts,
+        result: Result<crypto_store::ledger::CheckpointFile, LiveError>,
+    ) -> Result<(), LiveError> {
+        match result {
+            Ok(file) => self.acknowledge_checkpoint(at, file),
+            Err(LiveError::CheckpointBudget) => {
+                self.checkpoint_deferred_at = Some(at);
+                self.checkpoint_schedule_at = Some(at);
+                eprintln!(
+                    "resident checkpoint deferred at_us={} reason=PHYSICAL_CHECKPOINT_BYTE_BUDGET writes={}",
+                    at.0, self.checkpoint_writes
+                );
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn bind_storage_policy_path(&mut self, path: PathBuf) {
@@ -332,6 +387,7 @@ impl ResidentServices {
     pub(super) fn bind_checkpoint_basis(
         &mut self,
         file: &crypto_store::ledger::CheckpointFile,
+        started_at: Ts,
         control: &crypto_store::checkpoint::CheckpointReadControl,
     ) -> Result<(), LiveError> {
         let began = std::time::Instant::now();
@@ -359,6 +415,7 @@ impl ResidentServices {
             began.elapsed().as_millis()
         );
         self.checkpoint_basis = Some(basis);
+        self.checkpoint_schedule_at = Some(started_at);
         Ok(())
     }
 
@@ -540,16 +597,9 @@ impl FreshResidentSession<'_, '_, '_> {
             )?;
             self.session
                 .acknowledge_closed_minute_admission(core, command, receipt)?;
-            let limits = self.services.checkpoint_publication_limits()?;
-            let checkpoint = self.session.record_store_checkpoint(
-                core,
-                sink,
-                &self.services.checkpoint_root,
-                &self.services.checkpoint_directory,
-                at,
-                limits,
-            )?;
-            self.services.acknowledge_checkpoint(at, checkpoint)?;
+            // The authenticated, fsynced Tape marker above is the pre-HTTP authority.
+            // Recovery replays it against the checkpoint's startup proof; another full
+            // snapshot here duplicates history for every bounded backfill page.
         }
         Ok(command)
     }
@@ -657,16 +707,18 @@ impl RecorderConsumer<StoreRollupSink> for FreshResidentSession<'_, '_, '_> {
             && self.session.kernel().confirmation().queued_rows == 0
             && self.session.kernel().confirmation().pending_boundaries == 0
         {
-            let limits = self.services.checkpoint_publication_limits()?;
-            let checkpoint = self.session.record_store_checkpoint(
-                core,
-                sink,
-                &self.services.checkpoint_root,
-                &self.services.checkpoint_directory,
-                now,
-                limits,
-            )?;
-            self.services.acknowledge_checkpoint(now, checkpoint)?;
+            let result = (|| {
+                let limits = self.services.checkpoint_publication_limits()?;
+                self.session.record_store_checkpoint(
+                    core,
+                    sink,
+                    &self.services.checkpoint_root,
+                    &self.services.checkpoint_directory,
+                    now,
+                    limits,
+                )
+            })();
+            self.services.acknowledge_periodic_checkpoint(now, result)?;
         }
         Ok(())
     }
@@ -709,23 +761,11 @@ impl RecorderLoopDriver for ResidentRecovery<'_, '_> {
         {
             return Ok(crate::live::ingest::ClosedMinutePollCommand::Waiting);
         }
-        let command = self.recovery.prepare_closed_minute_command(
+        self.recovery.prepare_closed_minute_command(
             &self.services.closed_minute_guard,
             self.services.closed_minute_maximum_rows,
             at,
-        )?;
-        if self.recovery.requires_resident_admission_checkpoint() {
-            let limits = self.services.checkpoint_publication_limits()?;
-            let checkpoint = self.recovery.record_store_checkpoint(
-                &self.services.checkpoint_root,
-                &self.services.checkpoint_directory,
-                at,
-                limits,
-            )?;
-            self.services.acknowledge_checkpoint(at, checkpoint)?;
-            self.recovery.acknowledge_resident_admission_checkpoint()?;
-        }
-        Ok(command)
+        )
     }
 
     fn read_closed_minute_confirmed_through(&self) -> Result<Option<Ts>, LiveError> {
@@ -805,17 +845,21 @@ impl RecorderLoopDriver for ResidentRecovery<'_, '_> {
         self.services
             .publish_health(self.recovery.kernel()?, self.recovery.core()?, at);
         if !self.services.read_stop_requested()?
+            && self.recovery.phase()
+                == crate::live::recorder::checkpoint::recovery::RecoveryRunPhase::Decision
             && self.services.checkpoint_due(at)
             && self.recovery.kernel()?.confirmation().queued_rows == 0
         {
-            let limits = self.services.checkpoint_publication_limits()?;
-            let checkpoint = self.recovery.record_store_checkpoint(
-                &self.services.checkpoint_root,
-                &self.services.checkpoint_directory,
-                at,
-                limits,
-            )?;
-            self.services.acknowledge_checkpoint(at, checkpoint)?;
+            let result = (|| {
+                let limits = self.services.checkpoint_publication_limits()?;
+                self.recovery.record_store_checkpoint(
+                    &self.services.checkpoint_root,
+                    &self.services.checkpoint_directory,
+                    at,
+                    limits,
+                )
+            })();
+            self.services.acknowledge_periodic_checkpoint(at, result)?;
         }
         Ok(())
     }

@@ -125,6 +125,26 @@ impl RecorderCore {
         Ok(floor.map(|floor| (*symbol, floor)))
     }
 
+    /// Official REST repeats must respect the original selector's completed ownership.
+    pub(in crate::live::recorder) fn read_native_mark_floor(
+        &self,
+        input: &IngestInput,
+    ) -> Result<Option<(Symbol, Ts)>, LiveError> {
+        let IngestInput::RestPolled {
+            endpoint: RestEndpoint::MarkPriceKlines1m,
+            symbol,
+            ..
+        } = input
+        else {
+            return Ok(None);
+        };
+        self.selectors
+            .get(symbol)
+            .map(MarkRowSelector::read_last_emitted_close)
+            .transpose()
+            .map(|floor| floor.flatten().map(|floor| (*symbol, floor)))
+    }
+
     pub(in crate::live::recorder) fn validate_recorded_closed_minute_page(
         &self,
         endpoint: RestEndpoint,

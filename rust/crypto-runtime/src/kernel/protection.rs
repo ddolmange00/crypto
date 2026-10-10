@@ -524,7 +524,7 @@ pub(super) fn evaluate_protection(
 
 /// The `E_rt` stop fill of step ③: `ProtectionTriggered`, the protection-stop reduce, and the
 /// `EMERGENCY` close of a flat campaign (MGMT-01 R2).
-fn book_stop_fill(
+pub(super) fn book_stop_fill(
     state: &mut DecisionState,
     campaign_id: CampaignId,
     stop_fill: &ProtectionFill,

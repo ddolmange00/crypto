@@ -69,6 +69,18 @@ pub enum LedgerWalAttempt {
 pub trait LedgerSink {
     fn append(&mut self, batch: &[TransitionRecord]) -> Result<(), LedgerSinkError>;
 
+    /// Materialized positions use the same writer and accounting transaction.
+    fn persists_positions(&self) -> bool {
+        false
+    }
+    fn stage_position_resume(
+        &mut self,
+        _at: crypto_domain::num::Ts,
+        _bytes: Vec<u8>,
+    ) -> Result<(), LedgerSinkError> {
+        Ok(())
+    }
+
     /// The resident census reaches the single existing writer before its next append.
     fn set_watermark(&mut self, _watermark: Watermark) {}
 
@@ -106,6 +118,18 @@ pub struct WriterSink {
 }
 
 impl LedgerSink for WriterSink {
+    fn persists_positions(&self) -> bool {
+        true
+    }
+    fn stage_position_resume(
+        &mut self,
+        at: crypto_domain::num::Ts,
+        bytes: Vec<u8>,
+    ) -> Result<(), LedgerSinkError> {
+        self.writer
+            .stage_position_resume(at, bytes)
+            .map_err(|error| LedgerSinkError::Failed(error.to_string()))
+    }
     fn set_watermark(&mut self, watermark: Watermark) {
         self.watermark = watermark;
     }
@@ -344,6 +368,17 @@ impl<'a> LedgerTask<'a> {
         self.update_report(0);
     }
 
+    pub(super) fn restore_position_chain(
+        &mut self,
+        chain: HashChain,
+        confirmed: Option<ConfirmedAccountingBoundary>,
+        pending: Digest32,
+    ) {
+        self.restore_chain(chain);
+        self.confirmed_accounting = confirmed;
+        self.pending_sources_digest = Some(pending);
+    }
+
     pub fn report(&self) -> LedgerStepReport {
         self.report
     }
@@ -370,7 +405,7 @@ impl<'a> LedgerTask<'a> {
     pub(super) fn bind_accounting(
         &mut self,
         state: &super::state::DecisionState,
-        run_key: crypto_domain::fingerprint::RunKey,
+        config: &super::KernelConfig,
         at: crypto_domain::num::Ts,
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
@@ -380,8 +415,18 @@ impl<'a> LedgerTask<'a> {
             .map_or(!state.terminal_pending.is_empty(), |previous| {
                 previous != pending
             });
-        if changed || boundary::needs_boundary(work) {
-            let payload = boundary::build_boundary(state, run_key, at, pending, work)?;
+        if changed || work.force_accounting || boundary::needs_boundary(work) {
+            let payload = boundary::build_boundary(state, config.run_key, at, pending, work)?;
+            if let Some(sink) = self.sink.as_mut().filter(|sink| sink.persists_positions()) {
+                let mut candidate = state.clone();
+                candidate.last_decision_at = Some(at);
+                let snapshot =
+                    candidate.capture_snapshot(config, at, super::position_resume::limits())?;
+                let bytes = serde_json::to_vec(&snapshot)
+                    .map_err(|error| KernelError::Ledger(error.to_string()))?;
+                sink.stage_position_resume(at, bytes)
+                    .map_err(|error| KernelError::Ledger(error.to_string()))?;
+            }
             work.push(
                 crypto_domain::transition::DurableTransitionKind::AccountingBoundary,
                 at,

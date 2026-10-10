@@ -33,6 +33,7 @@ pub struct CheckpointInputReconciliation {
     last_decision: Option<Ts>,
     recovery_late_through: Option<Ts>,
     applied_cuts: u64,
+    applied_minutes: u64,
     write_ahead_cuts: u64,
     observed_sequence_lower_bound: Option<u64>,
     consumed_sequences: SequenceConsumption,
@@ -93,6 +94,7 @@ impl CheckpointInputReconciliation {
             last_decision,
             recovery_late_through: inputs.recovery_late_through,
             applied_cuts: 0,
+            applied_minutes: 0,
             write_ahead_cuts: 0,
             observed_sequence_lower_bound: next_sequence.checked_sub(1),
             consumed_sequences: SequenceConsumption::new(max_ranges),
@@ -137,7 +139,7 @@ impl CheckpointInputReconciliation {
         applied: bool,
     ) -> Result<(), LiveError> {
         let step = &cut.step;
-        if step.batch.boundary != self.boundary
+        if (step.is_analysis() && step.batch.boundary != self.boundary)
             || self
                 .last_decision
                 .is_some_and(|last| step.batch.decision_at <= last)
@@ -145,7 +147,11 @@ impl CheckpointInputReconciliation {
         {
             return Err(refuse("suffix boundary or application order differs"));
         }
-        let next = self.boundary.checked_add(Dur::MINUTE)?;
+        let next = if step.is_analysis() {
+            self.boundary.checked_add(Dur::MINUTE)?
+        } else {
+            self.boundary
+        };
         let mut sequences = BTreeSet::new();
         let mut matched = BTreeSet::new();
         let mut maximum = self.observed_sequence_lower_bound;
@@ -179,7 +185,8 @@ impl CheckpointInputReconciliation {
             return Err(refuse("pending, sequence and WAL proof budget exceeded"));
         }
         for (&seq, p) in &self.pending {
-            if p.consumed.is_none()
+            if step.is_analysis()
+                && p.consumed.is_none()
                 && p.close <= self.boundary
                 && p.facts.available_at <= step.batch.decision_at
                 && !matched.contains(&seq)
@@ -207,13 +214,21 @@ impl CheckpointInputReconciliation {
         if applied {
             self.applied_cuts = count;
             self.durable_boundary = next;
-            self.durable_last_decision = Some(step.batch.decision_at);
+            if step.is_analysis() {
+                self.applied_minutes = self
+                    .applied_minutes
+                    .checked_add(1)
+                    .ok_or_else(|| refuse("minute count overflow"))?;
+                self.durable_last_decision = Some(step.batch.decision_at);
+            }
         } else {
             self.write_ahead_cuts = count;
             self.wal_positions.push_back(cut.position.clone());
         }
         self.boundary = next;
-        self.last_decision = Some(step.batch.decision_at);
+        if step.is_analysis() {
+            self.last_decision = Some(step.batch.decision_at);
+        }
         self.observed_sequence_lower_bound = maximum;
         Ok(())
     }
@@ -226,7 +241,7 @@ fn validate_match(
     recovery_late_through: Option<Ts>,
 ) -> Result<(), LiveError> {
     if p.consumed.is_some()
-        || p.close > step.batch.boundary
+        || (step.is_analysis() && p.close > step.batch.boundary)
         || p.facts.available_at > step.batch.decision_at
     {
         return Err(refuse(

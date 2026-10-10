@@ -344,7 +344,7 @@ pub fn recover_kernel<'a>(
         if !checkpoint_due && !rows_due {
             break;
         }
-        kernel.step(&step.batch, &step.payloads)?;
+        step.apply(&mut kernel)?;
         next_step += 1;
         if let Some(body) = checkpoint.as_ref().filter(|b| b.decision_at_us == at.0) {
             validate_checkpoint_state(&kernel, body)?;

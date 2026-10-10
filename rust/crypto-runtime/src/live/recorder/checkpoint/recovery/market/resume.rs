@@ -124,7 +124,7 @@ impl RecoveredDecisionRecorder<'_> {
         guard: &crypto_store::holdout::HoldoutLedger,
         maximum_rows: u16,
         at: Ts,
-    ) -> Result<(crate::live::ingest::ClosedMinutePollCommand, bool), LiveError> {
+    ) -> Result<crate::live::ingest::ClosedMinutePollCommand, LiveError> {
         self.check_health()?;
         let result = self.prepare_closed_minute_admission(guard, maximum_rows, at);
         self.latch(result)
@@ -135,7 +135,7 @@ impl RecoveredDecisionRecorder<'_> {
         guard: &crypto_store::holdout::HoldoutLedger,
         maximum_rows: u16,
         at: Ts,
-    ) -> Result<(crate::live::ingest::ClosedMinutePollCommand, bool), LiveError> {
+    ) -> Result<crate::live::ingest::ClosedMinutePollCommand, LiveError> {
         let command = self.session.prepare_closed_minute_command(
             &mut self.kernel,
             &mut self.core,
@@ -144,7 +144,7 @@ impl RecoveredDecisionRecorder<'_> {
             at,
         )?;
         let Some(pending) = self.session.read_pending_closed_minute_admission()? else {
-            return Ok((command, false));
+            return Ok(command);
         };
         if pending != command {
             return Err(LiveError::frame("recovered pending minute command differs"));
@@ -169,7 +169,7 @@ impl RecoveredDecisionRecorder<'_> {
             command,
             receipt,
         )?;
-        Ok((command, true))
+        Ok(command)
     }
 
     pub(super) fn read_closed_minute_confirmed_through(&self) -> Result<Option<Ts>, LiveError> {
@@ -192,6 +192,12 @@ impl RecoveredDecisionRecorder<'_> {
     pub(super) fn close_store(self, now: Ts) -> Result<SinkCounters, LiveError> {
         let before = self.sink.counters().clone();
         let done = self.sink.close(now)?;
+        validate_close_counters(&before, &done)?;
+        Ok(done)
+    }
+    pub(super) fn seal_store_for_restart(self) -> Result<SinkCounters, LiveError> {
+        let before = self.sink.counters().clone();
+        let done = self.sink.seal_for_restart()?;
         validate_close_counters(&before, &done)?;
         Ok(done)
     }
@@ -246,7 +252,11 @@ impl RecoveredDecisionRecorder<'_> {
             observation_at,
             publication,
         );
-        self.latch(result)
+        if matches!(&result, Err(LiveError::CheckpointBudget)) {
+            result
+        } else {
+            self.latch(result)
+        }
     }
 
     pub(super) fn read_loop_core_mut(&mut self) -> Result<&mut RecorderCore, LiveError> {
@@ -275,6 +285,8 @@ impl RecoveredDecisionRecorder<'_> {
     pub fn apply_input(&mut self, input: IngestInput) -> Result<(), LiveError> {
         self.check_health()?;
         let bar_floor = self.core.read_native_bar_floor(&input)?;
+        self.session
+            .bind_selected_minutes(bar_floor, self.core.read_native_mark_floor(&input)?)?;
         let context_boundary = self.core.read_native_context_boundary(&input)?;
         let mark_boundary = self.core.read_native_mark_boundary(&input)?;
         let mut sink = NativeRecoverySink::new(

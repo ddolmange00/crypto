@@ -160,6 +160,10 @@ pub struct LedgerWriter {
     preflight: Preflight,
     free_space: Box<dyn FreeSpaceProbe + Send>,
     tail: LedgerTail,
+    /// One bounded materialized position owner, committed with its accounting fence.
+    /// This contains no market history and never changes an append-only ledger row.
+    position_resume: Option<(Ts, Vec<u8>)>,
+    position_checkpoint: bool,
     /// Declared last: dropped after the connection closes.
     _lock: LedgerLock,
 }
@@ -201,6 +205,8 @@ impl LedgerWriter {
             preflight: options.preflight,
             free_space: options.free_space,
             tail,
+            position_resume: None,
+            position_checkpoint: false,
             _lock: lock,
         })
     }
@@ -211,6 +217,43 @@ impl LedgerWriter {
 
     pub fn meta(&self) -> &LedgerMeta {
         &self.meta
+    }
+
+    /// Stage the current position owner for its already planned AccountingBoundary.
+    /// A refused/partial append cannot publish this candidate as current inventory.
+    pub fn stage_position_resume(&mut self, at: Ts, bytes: Vec<u8>) -> Result<(), LedgerError> {
+        if self.position_resume.is_some() {
+            return Err(LedgerError::Policy(
+                "previous position fence remains uncommitted".into(),
+            ));
+        }
+        if bytes.is_empty() || bytes.len() as u64 > self.policy.max_bytes_per_commit {
+            return Err(LedgerError::Policy(
+                "position resume exceeds the existing commit byte bound".into(),
+            ));
+        }
+        self.position_resume = Some((at, bytes));
+        self.position_checkpoint = false;
+        Ok(())
+    }
+
+    /// Publish a sealed positions-only artifact and its current-row pointer together.
+    /// The original economic chain stays unchanged; the file is already fsynced.
+    pub fn append_position_checkpoint(
+        &mut self,
+        file: CheckpointFile,
+        at: Ts,
+        bytes: Vec<u8>,
+        watermark: Watermark,
+    ) -> Result<AppendReceipt, LedgerError> {
+        if !file.path.contains("/positions/") {
+            return Err(LedgerError::Policy(
+                "position checkpoint namespace differs".into(),
+            ));
+        }
+        self.stage_position_resume(at, bytes)?;
+        self.position_checkpoint = true;
+        self.append_checkpoint(file, at, watermark)
     }
 
     pub fn path(&self) -> &Path {
@@ -532,6 +575,20 @@ impl LedgerWriter {
     }
 
     fn commit(&mut self, rows: &[PlannedRow]) -> Result<(), LedgerError> {
+        let resume = self.position_resume.as_ref().and_then(|(at, bytes)| {
+            rows.iter()
+                .find(|row| {
+                    (row.kind_name == "AccountingBoundary"
+                        || (self.position_checkpoint && row.kind_name == "Checkpoint"))
+                        && row.available_at == *at
+                })
+                .map(|row| (row, bytes))
+        });
+        if let Some((_, bytes)) = resume {
+            let total =
+                rows.iter().map(|row| row.payload.len() as u64).sum::<u64>() + bytes.len() as u64;
+            self.validate_commit_bounds(rows.len(), total)?;
+        }
         let path = self.path.clone();
         let sqlite = || LedgerError::sqlite(&path);
         let tx = self
@@ -556,7 +613,23 @@ impl LedgerWriter {
                     .map_err(sqlite())?;
             }
         }
-        tx.commit().map_err(sqlite())
+        if let Some((row, bytes)) = resume {
+            // The mutable projection is co-located with its immutable economic evidence.
+            // One row is replaced only by a successfully committed new accounting fence.
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS position_resume (id INTEGER PRIMARY KEY CHECK(id=1), boundary_seq INTEGER NOT NULL, body BLOB NOT NULL, digest BLOB NOT NULL)")
+                .map_err(sqlite())?;
+            let digest =
+                crypto_domain::canonical::tagged_hash("crypto.v3.PositionResume.v1", bytes);
+            tx.execute("INSERT INTO position_resume(id,boundary_seq,body,digest) VALUES(1,?1,?2,?3) ON CONFLICT(id) DO UPDATE SET boundary_seq=excluded.boundary_seq,body=excluded.body,digest=excluded.digest",
+                params![i64::try_from(row.seq).map_err(|_| LedgerError::Policy("position boundary seq overflow".into()))?, bytes, digest.as_slice()])
+                .map_err(sqlite())?;
+        }
+        tx.commit().map_err(sqlite())?;
+        if resume.is_some() {
+            self.position_resume = None;
+            self.position_checkpoint = false;
+        }
+        Ok(())
     }
 }
 

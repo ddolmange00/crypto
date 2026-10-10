@@ -611,7 +611,7 @@ fn command_step(request: PackageActivation, at: Ts, symbol: Option<Symbol>) -> F
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 fn configured_kernel() -> Fallible<KernelConfig> {
     let mut config = kernel_fixture::synthetic_config()?;

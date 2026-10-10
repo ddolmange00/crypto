@@ -20,7 +20,6 @@ impl DecisionSession<'_, '_> {
         let confirmed = boundary.checked_sub(Dur::MINUTE)?;
         let tails = self.kernel.read_native_minute_tails();
         let reconstruction = last.is_none()
-            && self.cuts == 0
             && confirmed == seed
             && self.kernel.read_seed_tail_reconstruction_ready();
         let start = if reconstruction {

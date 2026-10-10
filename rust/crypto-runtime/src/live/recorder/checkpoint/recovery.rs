@@ -402,7 +402,10 @@ fn recover_recorder_with_guard<'a>(
                 // application cut. Return this evidence only after complete prefix checks.
                 cache.observe_consumed_step(&cut.step).map_err(lineage)?;
             }
-            if apply && let crate::decision_tape::PositionedTapeItem::Step(cut) = item {
+            if apply
+                && let crate::decision_tape::PositionedTapeItem::Step(cut) = item
+                && cut.step.is_analysis()
+            {
                 // Both source owners preflight before any native step. The post-step callback
                 // prepares the same unchanged owners again and performs infallible assignments.
                 owners
@@ -427,36 +430,38 @@ fn recover_recorder_with_guard<'a>(
         |owners, cut, applied| {
             owners.inputs.observe_cut(cut, applied).map_err(lineage)?;
             if applied {
-                let sources = owners
-                    .pending
-                    .prepare_recorded_sources(&cut.step)
-                    .map_err(lineage)?;
-                let core = guard
-                    .map(|_| {
-                        owners
-                            .core
-                            .prepare_recorded_closed_minute_sources(&cut.step)
-                    })
-                    .transpose()
-                    .map_err(lineage)?;
-                let buffers = core
-                    .as_ref()
-                    .map(|core| {
-                        prepare_recorded_buffers(
-                            owners.sink.as_ref(),
-                            core,
-                            cut.step.batch.decision_at,
-                            live_limits,
-                        )
-                    })
-                    .transpose()?
-                    .flatten();
-                owners.pending.apply_recorded_sources(sources);
-                if let Some(core) = core {
-                    owners.core.apply_recorded_closed_minute_sources(core);
-                }
-                if let Some(buffers) = buffers {
-                    owners.sink = Some(buffers);
+                if cut.step.is_analysis() {
+                    let sources = owners
+                        .pending
+                        .prepare_recorded_sources(&cut.step)
+                        .map_err(lineage)?;
+                    let core = guard
+                        .map(|_| {
+                            owners
+                                .core
+                                .prepare_recorded_closed_minute_sources(&cut.step)
+                        })
+                        .transpose()
+                        .map_err(lineage)?;
+                    let buffers = core
+                        .as_ref()
+                        .map(|core| {
+                            prepare_recorded_buffers(
+                                owners.sink.as_ref(),
+                                core,
+                                cut.step.batch.decision_at,
+                                live_limits,
+                            )
+                        })
+                        .transpose()?
+                        .flatten();
+                    owners.pending.apply_recorded_sources(sources);
+                    if let Some(core) = core {
+                        owners.core.apply_recorded_closed_minute_sources(core);
+                    }
+                    if let Some(buffers) = buffers {
+                        owners.sink = Some(buffers);
+                    }
                 }
                 if let Some(cache) = &mut owners.activation_receipts {
                     cache.observe_consumed_step(&cut.step).map_err(lineage)?;

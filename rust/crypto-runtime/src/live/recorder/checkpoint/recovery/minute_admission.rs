@@ -172,7 +172,10 @@ impl MinuteRestoration {
                 }
             }
             PositionedTapeItem::Step(cut) => {
-                if !covered && let Some(active) = &self.active {
+                if !covered
+                    && cut.step.is_analysis()
+                    && let Some(active) = &self.active
+                {
                     active.pages.validate_cut(cut)?;
                 }
             }

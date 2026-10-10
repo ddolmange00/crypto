@@ -158,7 +158,7 @@ fn build_step(boundary: i64, close_delay: i64) -> Fallible<TapeStep> {
             closed_at: receipt,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 
 fn record(step: &TapeStep) -> Fallible<TapeRecord> {
@@ -199,6 +199,7 @@ fn large_step(boundary: i64, trades: usize) -> Fallible<TapeStep> {
         fields.events.push(envelope);
     }
     Ok(TapeStep {
+        execution: None,
         batch: StepBatch::try_from(fields)?,
         payloads,
     })

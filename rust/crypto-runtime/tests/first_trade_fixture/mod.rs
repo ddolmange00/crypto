@@ -267,7 +267,7 @@ pub fn step(bars: &[Bar]) -> Fallible<TapeStep> {
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 
 pub fn capability(step: &mut TapeStep, state: CapabilityState, symbol: Symbol) -> Fallible<()> {

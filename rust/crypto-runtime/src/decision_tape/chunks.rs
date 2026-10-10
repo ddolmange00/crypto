@@ -7,6 +7,7 @@ use super::*;
 
 pub const DECISION_CHUNK_VERSION: &str = "crypto.v3.DecisionCutChunk.v2";
 pub const DECISION_SEAL_VERSION: &str = "crypto.v3.DecisionCutSeal.v2";
+pub(super) const QUOTE_SEAL_VERSION: &str = "crypto.v3.DecisionCutSeal.v3";
 /// Digest of canonical JSON `[barrier, [{body, envelope}, ...]]`, independent of chunk sizes.
 pub const DECISION_CONTENT_TAG: &str = "crypto.v3.DecisionCutContent.v2";
 
@@ -36,6 +37,8 @@ struct Seal {
     barrier: BarrierClosed,
     total_events: usize,
     total_chunks: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution: Option<crate::kernel::position_resume::QuoteExecution>,
 }
 
 struct ContentHasher {
@@ -61,9 +64,20 @@ impl ContentHasher {
         self.events += 1;
         Ok(())
     }
-    fn finish(mut self) -> Digest32 {
-        self.hasher.update(b"]]");
-        Digest32(self.hasher.finalize())
+    fn finish(
+        mut self,
+        execution: Option<&crate::kernel::position_resume::QuoteExecution>,
+    ) -> Result<Digest32, DecisionTapeError> {
+        self.hasher.update(b"]");
+        if let Some(execution) = execution {
+            self.hasher.update(b",");
+            self.hasher.update(
+                &encode_canonical(&serde_json::to_value(execution).map_err(invalid)?)
+                    .map_err(invalid)?,
+            );
+        }
+        self.hasher.update(b"]");
+        Ok(Digest32(self.hasher.finalize()))
     }
 }
 
@@ -109,7 +123,7 @@ pub(super) fn encode(
     for (pair, _) in &pairs {
         hasher.append(pair)?;
     }
-    let cut_digest = hasher.finish();
+    let cut_digest = hasher.finish(step.execution.as_ref())?;
     let mut pairs = pairs.into_iter().peekable();
     let mut records = Vec::new();
     let mut first_event = 0;
@@ -162,13 +176,19 @@ pub(super) fn encode(
         ));
     }
     let seal = Seal {
-        version: DECISION_SEAL_VERSION.to_string(),
+        version: if step.execution.is_some() {
+            QUOTE_SEAL_VERSION
+        } else {
+            DECISION_SEAL_VERSION
+        }
+        .to_string(),
         cut_digest,
         barrier: step.batch.barrier.clone(),
         total_events: first_event,
         total_chunks: records.len(),
+        execution: step.execution.clone(),
     };
-    let record = build_typed_record(&seal, step.batch.decision_at, DECISION_SEAL_VERSION)?;
+    let record = build_typed_record(&seal, step.batch.decision_at, &seal.version)?;
     bounds::add_bytes(
         &mut total_bytes,
         bounds::record_bytes(&record, policy.max_record_bytes)?,
@@ -225,12 +245,13 @@ pub(super) fn decode<'a>(
         current = records
             .next()
             .ok_or_else(|| invalid("cut is missing its final seal"))?;
-        if current
-            .payload
-            .get("version")
-            .and_then(serde_json::Value::as_str)
-            != Some(DECISION_SEAL_VERSION)
-        {
+        if !matches!(
+            current
+                .payload
+                .get("version")
+                .and_then(serde_json::Value::as_str),
+            Some(DECISION_SEAL_VERSION | QUOTE_SEAL_VERSION)
+        ) {
             continue;
         }
         bounds::add_bytes(
@@ -243,7 +264,13 @@ pub(super) fn decode<'a>(
             || Some(seal.barrier.closed_at) != at
             || seal.total_events != events.len()
             || seal.total_chunks != chunks
-            || build_typed_record(&seal, seal.barrier.closed_at, DECISION_SEAL_VERSION)? != *current
+            || seal.version
+                != if seal.execution.is_some() {
+                    QUOTE_SEAL_VERSION
+                } else {
+                    DECISION_SEAL_VERSION
+                }
+            || build_typed_record(&seal, seal.barrier.closed_at, &seal.version)? != *current
         {
             return Err(invalid(
                 "cut seal counts, barrier, identity or canonical digest mismatch",
@@ -256,7 +283,11 @@ pub(super) fn decode<'a>(
             barrier: seal.barrier,
         })
         .map_err(invalid)?;
-        let step = TapeStep { batch, payloads };
+        let step = TapeStep {
+            batch,
+            payloads,
+            execution: seal.execution,
+        };
         validate_step(&step)?;
         let mut hasher = ContentHasher::new(&step.batch.barrier)?;
         for envelope in &step.batch.events {
@@ -269,7 +300,7 @@ pub(super) fn decode<'a>(
                 body: body.clone(),
             })?;
         }
-        if hasher.finish() != seal.cut_digest {
+        if hasher.finish(step.execution.as_ref())? != seal.cut_digest {
             return Err(invalid("whole cut content digest mismatch"));
         }
         return Ok(step);

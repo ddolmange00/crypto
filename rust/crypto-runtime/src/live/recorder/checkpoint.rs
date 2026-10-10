@@ -99,6 +99,38 @@ pub(super) fn session_budget(
 }
 
 impl CapturedRecorderCheckpoint {
+    /// The resident position loop owns the same native components as DecisionSession.
+    /// Capture them at one completed physical cut, including between-minute quote cuts.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::live::recorder) fn capture_current(
+        kernel: &crate::kernel::Kernel<'_>,
+        core: &RecorderCore,
+        inputs: &super::inputs::DecisionInputs,
+        cuts: u64,
+        sink: &super::sink::StoreRollupSink,
+        observation_at: Ts,
+        limits: RecorderCheckpointLimits,
+    ) -> Result<Self, LiveError> {
+        core.validate_backfill_binding(inputs.read_backfill_proofs())?;
+        let position = core.last_decision_position_checked()?;
+        sink.validate_checkpoint_position(position, observation_at)?;
+        let buffers = sink.capture_snapshot_checked(observation_at, limits.live)?;
+        let core_snapshot = core.capture_snapshot_checked(observation_at, limits.live)?;
+        let session = DecisionSessionSnapshot::capture_recovery_checked(
+            kernel,
+            core,
+            inputs,
+            cuts,
+            position,
+            observation_at,
+            session_budget(&core_snapshot, Some(&buffers), limits.live)?,
+        )?;
+        let captured = kernel
+            .capture_full_state(session.reference_at(), limits.kernel.campaign)
+            .map_err(refuse)?;
+        Self::from_native(captured, core_snapshot, session, Some(buffers))
+    }
+
     pub(super) fn from_native(
         kernel: CapturedKernelState,
         core: RecorderCoreSnapshot,
@@ -173,7 +205,10 @@ impl CapturedRecorderCheckpoint {
                 limits,
                 basis,
             )
-            .map_err(refuse)?;
+            .map_err(|error| match error {
+                crate::kernel::KernelError::CheckpointBudget => LiveError::CheckpointBudget,
+                error => refuse(error),
+            })?;
         // These are measurements of this actual native encoder pass. Artifact publication
         // precedes the ledger pointer; do not report this line as a committed checkpoint.
         eprintln!(
@@ -250,7 +285,7 @@ pub fn read_recorder_checkpoint(
     })
 }
 
-fn prepare_owners(
+pub(in crate::live::recorder) fn prepare_owners(
     kernel: &LoadedKernelCheckpoint,
     companion: RecorderCompanion,
     seed_at: Ts,
