@@ -1481,3 +1481,30 @@ fn maintain_once_reports_a_lake_root_it_cannot_locate_and_still_runs_the_archive
     );
     Ok(())
 }
+
+/// Seal jobs written by the resident record verbatim sources (`\\?\C:\…`, canonicalized repo
+/// root) while `maintain --once` resolves the root with `std::path::absolute` (plain `C:\…`).
+/// One spelling must not refuse the other's source, and verbatim spelling must not widen the row.
+#[cfg(windows)]
+#[test]
+fn source_location_check_accepts_verbatim_and_plain_spellings_of_one_path() -> TestResult {
+    use crypto_runtime::archive::{find_policy_store, validate_source_locations};
+    let policy = load_storage_policy(&policy_path())?;
+    let h = find_policy_store(&policy, "h")?;
+    let plain_root = PathBuf::from(r"C:\Users\op\crypto");
+    let verbatim_root = PathBuf::from(r"\\?\C:\Users\op\crypto");
+    let plain_src = plain_root.join(r"data\runtime_v3\tape\20261007\17-0000.arrows");
+    let verbatim_src = verbatim_root.join(r"data\runtime_v3\tape\20261007\17-0000.arrows");
+    for root in [&plain_root, &verbatim_root] {
+        for source in [&plain_src, &verbatim_src] {
+            validate_source_locations(h, std::slice::from_ref(source), root)?;
+        }
+        let outside = verbatim_root.join(r"data\runtime_v3\elsewhere\17-0000.arrows");
+        let error = validate_source_locations(h, &[outside], root)
+            .expect_err("a verbatim source outside row h stays refused");
+        assert!(error.to_string().contains("is not under a location of store h"));
+        let other_drive = PathBuf::from(r"\\?\D:\Users\op\crypto\data\runtime_v3\tape\x.arrows");
+        assert!(validate_source_locations(h, &[other_drive], root).is_err());
+    }
+    Ok(())
+}

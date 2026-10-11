@@ -106,7 +106,10 @@ pub fn validate_source_locations(
         .path
         .split(LOCATION_SEPARATOR)
         .filter_map(|location| match compute_location_prefix(location) {
-            LocationPrefix::Relative(prefix) => Some(build_prefix_path(repo_root, &prefix)),
+            LocationPrefix::Relative(prefix) => Some(build_prefix_path(
+                &build_plain_drive_path(repo_root),
+                &prefix,
+            )),
             LocationPrefix::Unmeasured(_) => None,
         })
         .collect();
@@ -119,7 +122,8 @@ pub fn validate_source_locations(
         let climbs = source
             .components()
             .any(|component| component == Component::ParentDir);
-        if climbs || !roots.iter().any(|root| source.starts_with(root)) {
+        let plain = build_plain_drive_path(source);
+        if climbs || !roots.iter().any(|root| plain.starts_with(root)) {
             return Err(StorageCommandError::SourceOutsideStore {
                 store: store.id.clone(),
                 path: source.clone(),
@@ -128,6 +132,31 @@ pub fn validate_source_locations(
         }
     }
     Ok(())
+}
+
+/// The same absolute path without a Windows verbatim prefix (`\\?\C:\x` → `C:\x`,
+/// `\\?\UNC\s\x` → `\\s\x`), so the lexical location check compares one spelling. The resident
+/// canonicalizes its repository root (verbatim) and records seal sources that way, while
+/// `maintain --once` uses `std::path::absolute` (plain): `Path::starts_with` compares the prefix
+/// component, so every Tape source removal was refused (2026-10-07~10 maintain log).
+fn build_plain_drive_path(path: &Path) -> PathBuf {
+    use std::path::Prefix;
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return path.to_path_buf();
+    };
+    let head = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => format!("{}:", char::from(drive)),
+        Prefix::VerbatimUNC(server, share) => format!(
+            r"\\{}\{}",
+            server.to_string_lossy(),
+            share.to_string_lossy()
+        ),
+        _ => return path.to_path_buf(),
+    };
+    let mut plain = PathBuf::from(head);
+    plain.extend(components);
+    plain
 }
 
 /// The row's ARCHITECTURE.md §3-2 comparison, exactly as `maintain --plan` reports it (id, name,

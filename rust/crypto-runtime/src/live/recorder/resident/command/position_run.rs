@@ -528,6 +528,47 @@ fn authenticate_analysis_prefix(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Restart the analysis input owner and its closed-minute catchup. A startup proof that is still
+/// active in the restored checkpoint (the genesis initial checkpoint, or any capture taken during
+/// catch-up) already binds its sources and the recorder core's backfill; it is reused exactly as
+/// the common recovery owner does (`RecoveryDecisionRun::new`). Arming a second proof refused
+/// every such restart ("consumed seed cannot reconstruct its original tail again", 2026-10-10
+/// 17:45 restart from the genesis initial checkpoint).
+pub(in crate::live::recorder) fn arm_restart_catchup(
+    kernel: &Kernel<'_>,
+    core: &mut crate::live::recorder::core::RecorderCore,
+    inputs: &mut crate::live::recorder::inputs::DecisionInputs,
+    started: Ts,
+) -> Result<(), LiveError> {
+    let restart = inputs.prepare_restart(started)?;
+    if inputs.is_catchup_active() {
+        inputs.apply_restart(restart);
+        return Ok(());
+    }
+    let (seed, boundary, last) = inputs.read_recovered_cursor()?;
+    let confirmed = boundary.checked_sub(Dur::MINUTE)?;
+    let reconstruction =
+        last.is_none() && confirmed == seed && kernel.read_seed_tail_reconstruction_ready();
+    let start = if reconstruction {
+        seed.checked_sub(Dur::MINUTE)?
+    } else {
+        confirmed
+    };
+    let tails = kernel.read_native_minute_tails();
+    if !inputs.accepts_native_tails(&tails, start, reconstruction, started)? {
+        return Err(fail(
+            "analysis history differs from its confirmed input cursor",
+        ));
+    }
+    inputs.apply_restart(restart);
+    let prefixes = core.read_backfill_source_prefixes(start)?;
+    let arm = inputs.prepare_catchup_arm(start, reconstruction, started, &prefixes)?;
+    let source = core.prepare_backfill_arm(&arm.sources, started)?;
+    core.apply_backfill(source);
+    inputs.apply_catchup_arm(arm);
+    Ok(())
+}
+
 pub(super) async fn try_resume_positions(
     command: &ResidentRunCommand,
     config: &ResidentConfig,
@@ -586,7 +627,7 @@ pub(super) async fn try_resume_positions(
     // Economic ownership remains current while the original analysis checkpoint
     // and its bounded minute coordinator resume in this same kernel.
     read_control.check().map_err(fail)?;
-    let capture_id = format!("resident-{}", started.0);
+    let capture_id = build_capture_id(original.genesis());
     let mut writer = open_writer(
         config,
         original.genesis(),
@@ -729,30 +770,7 @@ pub(super) async fn try_resume_positions(
     );
     services.observe_storage(observer);
     let mut latest = first;
-    let (seed, boundary, last) = inputs.read_recovered_cursor()?;
-    let confirmed = boundary.checked_sub(Dur::MINUTE)?;
-    let reconstruction =
-        last.is_none() && confirmed == seed && kernel.read_seed_tail_reconstruction_ready();
-    let start = if reconstruction {
-        seed.checked_sub(Dur::MINUTE)?
-    } else {
-        confirmed
-    };
-    let tails = kernel.read_native_minute_tails();
-    if tails.len() != crypto_domain::symbol::CORE_SYMBOLS.len()
-        || tails.values().any(|tail| *tail != Some(start))
-    {
-        return Err(fail(
-            "analysis history differs from its confirmed input cursor",
-        ));
-    }
-    let restart = inputs.prepare_restart(started)?;
-    inputs.apply_restart(restart);
-    let prefixes = core.read_backfill_source_prefixes(start)?;
-    let arm = inputs.prepare_catchup_arm(start, reconstruction, started, &prefixes)?;
-    let source = core.prepare_backfill_arm(&arm.sources, started)?;
-    core.apply_backfill(source);
-    inputs.apply_catchup_arm(arm);
+    arm_restart_catchup(&kernel, &mut core, &mut inputs, started)?;
     let (result, reason, marks, cuts, pending, catchup) = {
         let mut driver = PositionDriver {
             kernel: &mut kernel,

@@ -38,6 +38,9 @@ mod restart_tests;
 mod retention;
 mod tape_maintenance;
 
+/// Committed checkpoints kept besides their basis: the latest, and its predecessor as a fallback.
+pub const RETAINED_CHECKPOINTS: usize = 2;
+
 pub struct ResidentServices {
     pub publisher: ProjectionPublisher,
     pub control: ControlReader,
@@ -59,6 +62,14 @@ pub struct ResidentServices {
     checkpoint_schedule_at: Option<Ts>,
     checkpoint_deferred_at: Option<Ts>,
     last_checkpoint_file: Option<crypto_store::ledger::CheckpointFile>,
+    /// Standalone basis every checkpoint of this process references (bound at boot).
+    checkpoint_basis_file: Option<crypto_store::ledger::CheckpointFile>,
+    /// The latest committed checkpoints (at most [`RETAINED_CHECKPOINTS`]), seeded at boot with the
+    /// checkpoint this process restored from; recovery always reads the latest one.
+    retained_checkpoints: Vec<crypto_store::ledger::CheckpointFile>,
+    checkpoint_retired: u64,
+    checkpoint_retired_bytes: u64,
+    checkpoint_retirement_error: Option<String>,
     fresh_report: Option<FreshConfirmedReport>,
     storage: crypto_store::retention::StoragePolicy,
     /// The policy file, re-read with ARCHITECTURE.md at each checkpoint check (see below).
@@ -184,6 +195,11 @@ impl ResidentServices {
             checkpoint_schedule_at: None,
             checkpoint_deferred_at: None,
             last_checkpoint_file: None,
+            checkpoint_basis_file: None,
+            retained_checkpoints: Vec::new(),
+            checkpoint_retired: 0,
+            checkpoint_retired_bytes: 0,
+            checkpoint_retirement_error: None,
             fresh_report: None,
             storage,
             storage_policy_path: None,
@@ -342,7 +358,13 @@ impl ResidentServices {
             file.bytes > crypto_store::checkpoint::CheckpointRetentionPolicy::INITIAL.alert_bytes,
             crypto_store::checkpoint::CheckpointRetentionPolicy::INITIAL.alert_bytes
         );
+        self.retained_checkpoints.push(file.clone());
+        if self.retained_checkpoints.len() > RETAINED_CHECKPOINTS {
+            let excess = self.retained_checkpoints.len() - RETAINED_CHECKPOINTS;
+            self.retained_checkpoints.drain(..excess);
+        }
         self.last_checkpoint_file = Some(file);
+        self.retire_superseded_checkpoints(now);
         Ok(())
     }
 
@@ -356,6 +378,10 @@ impl ResidentServices {
             "writes": self.checkpoint_writes,
             "deferred_at_us": self.checkpoint_deferred_at.map(|at| at.0),
             "deferred_reason": self.checkpoint_deferred_at.map(|_| "PHYSICAL_CHECKPOINT_BYTE_BUDGET"),
+            "retained": self.retained_checkpoints.len(),
+            "retired": self.checkpoint_retired,
+            "retired_bytes": self.checkpoint_retired_bytes,
+            "retirement_error": self.checkpoint_retirement_error,
         })
     }
 
@@ -415,8 +441,51 @@ impl ResidentServices {
             began.elapsed().as_millis()
         );
         self.checkpoint_basis = Some(basis);
+        self.checkpoint_basis_file = Some(pointer);
+        if !self.retained_checkpoints.contains(file) {
+            self.retained_checkpoints.push(file.clone());
+        }
         self.checkpoint_schedule_at = Some(started_at);
         Ok(())
+    }
+
+    /// Superseded checkpoints are not evidence (the ledger and Tape are) and recovery reads only
+    /// the latest; keep the latest two and their standalone basis, retire every other resident
+    /// checkpoint file (대표님 2026-10-11). A failure leaves the files and is reported, never fatal.
+    fn retire_superseded_checkpoints(&mut self, now: Ts) {
+        let Some(basis) = self.checkpoint_basis_file.clone() else {
+            return;
+        };
+        let mut keep = self.retained_checkpoints.clone();
+        keep.push(basis);
+        let analysis = format!("{}/position-analysis", self.checkpoint_directory);
+        let result = crypto_store::checkpoint::retire_superseded_checkpoints(
+            &self.checkpoint_root,
+            &[self.checkpoint_directory.as_str(), analysis.as_str()],
+            &self.checkpoint_directory,
+            &keep,
+            now.0.div_euclid(1000),
+        );
+        match result {
+            Ok(outcome) => {
+                self.checkpoint_retired += outcome.retired.len() as u64;
+                self.checkpoint_retired_bytes =
+                    self.checkpoint_retired_bytes.saturating_add(outcome.retired_bytes);
+                self.checkpoint_retirement_error = None;
+                if !outcome.retired.is_empty() {
+                    eprintln!(
+                        "recorder checkpoint retired superseded files={} bytes={} kept={}",
+                        outcome.retired.len(),
+                        outcome.retired_bytes,
+                        keep.len()
+                    );
+                }
+            }
+            Err(error) => {
+                eprintln!("recorder checkpoint retirement failed (files kept): {error}");
+                self.checkpoint_retirement_error = Some(error.to_string());
+            }
+        }
     }
 
     pub(super) fn checkpoint_publication_limits(

@@ -211,6 +211,31 @@ impl DecisionInputs {
         self.pending.len()
     }
 
+    /// Diagnostic only: the pending native minute bar count and the first 20 as
+    /// (symbol, open, close, available_at); catch-up can hold hundreds.
+    pub(in crate::live::recorder) fn describe_pending_bars(
+        &self,
+    ) -> (usize, Vec<(String, i64, i64, i64)>) {
+        let bars = || {
+            self.pending
+                .iter()
+                .filter(|p| matches!(&p.body, EventPayload::Bar(_)))
+        };
+        let shown = bars()
+            .take(20)
+            .filter_map(|p| match &p.body {
+                EventPayload::Bar(bar) => Some((
+                    format!("{:?}", p.facts.symbol),
+                    bar.open_time.0,
+                    p.close.0,
+                    p.facts.available_at.0,
+                )),
+                _ => None,
+            })
+            .collect();
+        (bars().count(), shown)
+    }
+
     pub(in crate::live::recorder) fn read_recovered_cursor(
         &self,
     ) -> Result<(Ts, Ts, Option<Ts>), LiveError> {

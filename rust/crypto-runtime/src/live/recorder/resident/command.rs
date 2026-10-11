@@ -19,6 +19,8 @@ pub use packing::{
     CheckpointPackCommand, PackedCheckpointPublication, publish_checkpoint_packed_copy,
 };
 use preparation::{checkpoint_limits, prepare, publish_original_inputs, read_pinned};
+#[cfg(test)]
+pub(super) use position_run::arm_restart_catchup;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -196,6 +198,15 @@ fn open_writer(
     Ok(WriterSink { writer, watermark })
 }
 
+/// One capture identity per genesis lineage. Every path that writes this lineage (fresh, common
+/// recovery, position resume) must use it: the store sink checkpoints it and the common recovery
+/// refuses a buffer of another capture ("buffer root/policy/source/cutoff differs", 2026-10-10
+/// 20:16, after position resume had used a per-start id), and lake publication history is scoped
+/// by it (`source_revision`).
+pub(super) fn build_capture_id(genesis: &ResidentGenesis) -> String {
+    format!("resident-{}", genesis.run_key().0.to_hex())
+}
+
 pub async fn execute_resident_run(
     command: &ResidentRunCommand,
 ) -> Result<ResidentRunReport, LiveError> {
@@ -252,7 +263,7 @@ pub async fn execute_resident_run(
     progress.enter("ledger-and-store-attachment")?;
     let genesis = prepared.genesis().clone();
     let policy = prepared.policy().clone();
-    let capture_id = format!("resident-{}", genesis.run_key().0.to_hex());
+    let capture_id = build_capture_id(&genesis);
     std::fs::create_dir_all(
         config
             .genesis_path
@@ -348,17 +359,54 @@ pub async fn execute_resident_run(
         progress.enter("initial-checkpoint")?;
         kernel.replace_sink(Some(Box::new(writer)));
         let mut sink = sink;
+        // The lake owns every minute before the seed. The genesis catch-up reconstructs the
+        // seed-tail minute (seed - 1 min) and must find it AlreadyPublished there instead of
+        // staging a second original with a later receipt, which every later recovery refuses as
+        // "duplicate publication identity differs" (2026-10-10 22:34, 08:59 vs lake 09:00:00.25).
+        // Rows from the seed onward are this lineage's own publications (window end = seed).
+        let seed = genesis.seed_at();
+        let pre_seed = seed.checked_sub(Dur::MINUTE).map_err(fail)?;
+        sink.reconcile_publications(
+            PublicationHistory::load_for_capture_controlled(
+                &PublicationRequest {
+                    lake_root: &config.lake_root,
+                    window: StagingWindow {
+                        t0_us: pre_seed.0.div_euclid(Dur::HOUR.0) * Dur::HOUR.0,
+                        t1_us: seed.0,
+                    },
+                    cutoff_us: started.0,
+                    budget: PublicationBudget {
+                        max_rows: config.max_snapshot_entries,
+                        max_files: config.max_snapshot_entries,
+                        max_jobs: config.max_snapshot_entries,
+                        max_bytes: config.max_checkpoint_file_bytes,
+                    },
+                },
+                &HoldoutLedger::load(&config.holdout_ledger).map_err(fail)?,
+                &capture_id,
+                started.0,
+                &read_control,
+            )
+            .map_err(fail)?,
+        )?;
         let mut core = RecorderCore::new(policy.live.clone(), policy.recorder.clone(), started);
         let mut session = DecisionSession::new(&mut kernel, genesis.seed_at(), policy.inputs)?;
         session.arm_closed_minute_catchup(&mut core, started)?;
         services.refresh_fresh_report(&core, &session)?;
         // Genuine zero-cut state is durable before any market/control intake or transport.
         let publication_limits = services.checkpoint_publication_limits()?;
+        // A genesis checkpoint already binds current positions and analysis in one full state, so
+        // it is published in the migrated `position-analysis/` namespace. That namespace routes
+        // every restart of this lineage to the common recovery owner (`try_resume_positions`) and
+        // selects the anchored Tape reader (`recovery::full_state`). Without it the one-time legacy
+        // position handoff ran on each fresh lineage's first restart and, lacking the lineage's
+        // publication history, re-published staged windows under the same capture (2026-10-10
+        // 20:41 "duplicate publication identity differs").
         let checkpoint = session.record_store_checkpoint(
             &mut core,
             &sink,
             &config.checkpoint_root,
-            &config.checkpoint_directory,
+            &format!("{}/position-analysis", config.checkpoint_directory),
             started,
             publication_limits,
         )?;
@@ -480,6 +528,18 @@ pub async fn execute_resident_run(
             started,
             &read_control,
         )?;
+        eprintln!(
+            "native recovery cursor completed_steps={} applied_cuts={} write_ahead_cuts={} tails={:?}",
+            recovery.completed_steps(),
+            recovery.inputs().applied_cuts(),
+            recovery.inputs().write_ahead_cuts(),
+            recovery
+                .kernel()
+                .read_native_minute_tails()
+                .values()
+                .map(|tail| tail.map(|at| at.0))
+                .collect::<Vec<_>>(),
+        );
         progress.enter("write-ahead-recovery")?;
         let writer = if recovery.inputs().write_ahead_cuts() > 0 {
             recovery = recovery

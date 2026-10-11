@@ -261,7 +261,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | 원장 | SQLite WAL | `data/runtime_v3/ledger.sqlite3` | §6-1 durable 전이만(순수 append) |
 | 체크포인트 | Arrow IPC + zstd | `data/runtime_v3/checkpoints/` | 도메인 상태만. 원장에는 포인터 1행 |
 | readmodel | Arrow IPC 세대 파일 | `data/runtime_v3/readmodel/` | 화면 투영(캐시) |
-| 보관(로컬) | Parquet + ZSTD 고압축 | `data/archive/` | 기간 경과 SOR·체결 슬라이스·월 체크포인트·outbox·trace 롤업 |
+| 보관(로컬) | Parquet + ZSTD 고압축 | `data/archive/` | 기간 경과 SOR·체결 슬라이스·outbox·trace 롤업 |
 | COLD | 봉인 파일 복제 | 외장/NAS — **매체 지정 = 대표님 결정 대기(B7, OWN-G)** | 런타임 의존 없음 |
 | 카탈로그 | DuckDB VIEW | `data/lake/_catalog/gen-<n>.duckdb` + `CURRENT` | 연구 조회 전용 |
 | 선언 | TOML → 정준 JSON | `strategies/packages/<ID>/<VER>/`, `config/v3/*.toml` | 레시피 패키지·정책 값(`config_hash`) |
@@ -273,7 +273,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | # | 저장소 | 위치 · 형식 | writer(1) | reader | 클래스 | 활성 보존 | GB 상한(구역) | 기간 경과 처리(§3-6) | 상한 도달 시 | 시험 |
 |---|---|---|---|---|---|---|---|---|---|---|
 | a | 원장 | `data/runtime_v3/ledger.sqlite3` **단일 파일**, 순수 append, 행 ≤ 16KB(초과 = content-addressed 파일 + digest 행) | runtime 원장 태스크(`crypto-store::ledger::writer`, lockfile(pid·boot_id) + `BEGIN EXCLUSIVE`) | runtime · 감사 도구(RO) | SOR_PERMANENT | 영구 | 1GB 경보(Z5) | **회전 조건**: I34-a 뒤 30일 실측 성장 × 365 ≥ 1GB이면 I34-b에서 UTC 월 세그먼트 회전 구현 의무, 미만이면 회전 구현 0. 회전 시 봉인 세그먼트 → Parquet+ZSTD 사본 → 보관 → 체인 재계산 일치 → SQLite 원본은 COLD 해시 일치 뒤에만 로컬 제거 | 경보·워터마크만. 삭제 0 | T116·T117·T121 |
-| b | 체크포인트 | `data/runtime_v3/checkpoints/<sha256>.arrow.zst`(원장 밖) + 원장 포인터 1행 | runtime | runtime | DERIVED(월 1개 = SOR) | 최근 48개 + 일 1개 × 30일 | ≤ 8MB/개(초과 경보), Z5 | 30일 지난 일 체크포인트 삭제. 월 1개는 보관 계층 영구 | 경보 | T122 |
+| b | 체크포인트 | `data/runtime_v3/checkpoints/<sha256>.arrow.zst`(원장 밖) + 원장 포인터 1행 | runtime | runtime | DERIVED(월 1개 = SOR) | 최신 2개 + 그 basis(대표님 2026-10-11: 복구는 최신 1개만 읽고 증거는 원장·Tape) | ≤ 8MB/개(초과 경보), Z5 | 상주가 새 체크포인트 저장 직후 나머지를 `retired.jsonl`에 기록하고 삭제(`original/` 입력·basis 제외). 월 보관 없음 | 경보 | T122 |
 | c | readmodel | `data/runtime_v3/readmodel/<axis>/gen-<n>.arrow`(새 이름으로만 생성, 덮어쓰기 0) | runtime::projection | surface | EPHEMERAL | 최근 2세대 | 합 ≤ 50MB(Z6) | 새 세대 생성 뒤 3번째 세대 삭제 | 투영 중지 + 경보(매매 영향 0) | — |
 | d | holdout 원장 | `config/v3/holdout_ledger.jsonl`(git 추적, 행마다 `prev_sha256`). config_hash 입력 아님 | 시드 = `crypto_etl holdout seed` 1회(I21-a) → 이후 `crypto-runtime holdout {open,freeze,declare-forward}` 단일 writer(lockfile) | crypto-store::holdout(로더 거부) · Python RO | SOR_PERMANENT | 영구(git) | ≤ 1MB(`# unverified initial`) | 없음(git 이력이 보관) | — | T123 |
 | e | 운영자 inbox | `data/runtime_v3/control_inbox.sqlite3` + WAL/SHM/rollback journal/소유 lock | `crypto_contracts.operator_inbox` 공유 단일 local writer(§4-3) | runtime RO | SOR_PERMANENT | 영구 | DB·WAL·SHM·rollback journal·lock 및 쓰기 peak 합 ≤ 50MB(native reader 기존 상한), 64KB 경보(Z5) | 없음 | 기존 Z5·preflight·총 물리 상한으로 쓰기 전 거부. 기존 행 삭제·한도 완화 0 | T127·T128 |

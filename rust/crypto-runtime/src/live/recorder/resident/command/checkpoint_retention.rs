@@ -86,9 +86,16 @@ pub(super) fn build_checkpoint_maintenance_plan_locked(
     let as_of = Ts(now_ms
         .checked_mul(1000)
         .ok_or_else(|| fail("checkpoint plan time overflow"))?);
-    let selected =
+    // Files the resident retired itself (journaled, superseded) are not plan inputs.
+    let retired = crypto_store::checkpoint::read_retired_checkpoints(
+        &config.checkpoint_root,
+        &config.checkpoint_directory,
+    )
+    .map_err(fail)?;
+    let mut selected =
         select_checkpoint_retention(read_pointers(ledger, policy.max_pointers)?, as_of, policy)
             .map_err(fail)?;
+    selected.retain(|row| !retired.contains(&row.checkpoint.file.path));
     let latest = selected
         .last()
         .ok_or_else(|| fail("checkpoint plan has no full checkpoint"))?

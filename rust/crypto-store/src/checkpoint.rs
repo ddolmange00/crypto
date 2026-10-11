@@ -11,6 +11,7 @@ mod read_control;
 mod retention;
 mod retirement;
 mod reuse;
+mod superseded;
 mod token;
 
 pub use artifact::{
@@ -38,6 +39,10 @@ pub use retirement::{
     CheckpointRetirementCancellationRequest, CheckpointRetirementOutcome,
     CheckpointRetirementRequest, cancel_checkpoint_retirement, execute_checkpoint_retirement,
     read_checkpoint_retirement_cancellation,
+};
+pub use superseded::{
+    MAX_RETIRED_JOURNAL_BYTES, RETIRED_CHECKPOINT_JOURNAL, RetiredCheckpoint,
+    SupersededRetirement, read_retired_checkpoints, retire_superseded_checkpoints,
 };
 pub use reuse::{
     CheckpointBasis, CheckpointReuseMeasurement, checkpoint_dependencies,

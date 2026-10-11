@@ -250,12 +250,10 @@ impl SealSupervisor {
     }
 
     /// Shorter yield limit for a fixture that holds P0 busy on purpose.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "tests/live_tape_seal.rs includes this file and holds P0 busy"
-        )
+    // Unused by the library and its unit tests; tests/live_tape_seal.rs includes this file.
+    #[allow(
+        dead_code,
+        reason = "tests/live_tape_seal.rs includes this file and holds P0 busy"
     )]
     pub fn with_p0_yield_limit(mut self, limit: Duration) -> Self {
         self.admission.p0_yield = limit;

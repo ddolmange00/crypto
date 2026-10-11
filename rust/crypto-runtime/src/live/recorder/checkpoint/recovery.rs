@@ -94,9 +94,23 @@ impl RecorderRecovery<'_> {
     /// Earliest authenticated buffer/proof. The current file proof must include this origin;
     /// retention or a later pending cursor cannot silently shorten historical reconciliation.
     pub fn required_publication_start(&self) -> Option<Ts> {
-        self.checkpoint_buffers
+        let buffers = self
+            .checkpoint_buffers
             .as_ref()
-            .and_then(PreparedStoreBuffers::required_publication_start)
+            .and_then(PreparedStoreBuffers::required_publication_start);
+        // An active startup proof is reused, not re-armed, and admits its rows again from its
+        // `start`; a genesis proof starts at the seed-tail reconstruction minute, one minute
+        // before the seed (2026-10-10 22:13: mark_1m 08:59 published at genesis was refused as
+        // "historical publication evidence unavailable" against a history window from 09:00).
+        let catchup = self
+            .durable_pending
+            .read_catchup_proof()
+            .filter(|proof| !proof.finished)
+            .map(|proof| proof.start);
+        match (buffers, catchup) {
+            (Some(buffers), Some(catchup)) => Some(buffers.min(catchup)),
+            (buffers, catchup) => buffers.or(catchup),
+        }
     }
 
     /// Retained authenticated store state; legacy artifacts cannot attest output continuity.

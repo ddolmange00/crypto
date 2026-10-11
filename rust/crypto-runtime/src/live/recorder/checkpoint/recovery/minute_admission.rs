@@ -286,10 +286,11 @@ impl MinuteRestoration {
             ));
         }
         let tails = cursor.kernel.read_native_minute_tails();
-        if tails.len() != crypto_domain::symbol::CORE_SYMBOLS.len()
-            || crypto_domain::symbol::CORE_SYMBOLS
-                .iter()
-                .any(|symbol| tails.get(symbol) != Some(&Some(a.confirmed_through)))
+        // Same rule as the live arm: a tail one step behind is ordinary when its received
+        // minute still waits in pending (`DecisionInputs::accepts_native_tails`).
+        if !pending
+            .accepts_native_tails(&tails, a.confirmed_through, false, a.observed_at)
+            .map_err(lineage)?
         {
             return Err(lineage(
                 "minute admission consumer differs from actual CORE5 native history tail",

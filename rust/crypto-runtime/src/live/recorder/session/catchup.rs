@@ -27,14 +27,26 @@ impl DecisionSession<'_, '_> {
         } else {
             confirmed
         };
-        if tails
-            .iter()
-            .any(|(symbol, tail)| !CORE_SYMBOLS.contains(symbol) || *tail != Some(start))
-            || tails.len() != CORE_SYMBOLS.len()
+        if !self
+            .inputs
+            .accepts_native_tails(&tails, start, reconstruction, at)?
         {
-            return Err(LiveError::frame(
-                "startup native history tail differs from confirmed cut; explicit seed reconstruction required",
-            ));
+            return Err(LiveError::frame(format!(
+                "startup native history tail differs from confirmed cut; explicit seed reconstruction required: start={} seed={} boundary={} last={:?} reconstruction={reconstruction} tails={:?} pending_bars={:?} prefixes={:?}",
+                start.0,
+                seed.0,
+                boundary.0,
+                last.map(|at| at.0),
+                tails
+                    .iter()
+                    .map(|(symbol, tail)| (format!("{symbol:?}"), tail.map(|at| at.0)))
+                    .collect::<Vec<_>>(),
+                self.inputs.describe_pending_bars(),
+                core.read_backfill_source_prefixes(start).map(|prefixes| prefixes
+                    .iter()
+                    .map(|(symbol, prefix)| (format!("{symbol:?}"), prefix.bar_through.0, prefix.mark_through.0))
+                    .collect::<Vec<_>>()),
+            )));
         }
         let prefixes = core.read_backfill_source_prefixes(start)?;
         let proof = self

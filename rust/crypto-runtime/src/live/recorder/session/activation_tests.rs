@@ -545,3 +545,58 @@ fn full_original_body_scope_and_escaped_proof_consume_native_receipt_budget() ->
     assert!(serde_json::to_vec(&rows)?.len() + body_bytes <= limits().inbox.max_text_bytes);
     Ok(())
 }
+
+/// A REST minute that missed its own barrier waits in pending for the next step. A restart in
+/// that one-step lag (2026-10-11 00:02 checkpoint: tails 00:01, cursor confirmed 00:02, the five
+/// 00:01 bars received 00:02:08 in pending) may arm catch-up; a tail lag without the pending bar
+/// is still refused.
+#[test]
+fn native_tail_one_step_behind_is_accepted_only_when_the_minute_waits_in_pending() -> Fallible<()>
+{
+    let mut inputs = DecisionInputs::new(Ts(SYNTH_START), input_policy())?;
+    let mut sequencer = crate::live::normalize::IngestSequencer::new();
+    let open = Ts(SYNTH_START);
+    let receipt = Ts(SYNTH_START + MINUTE + 8 * Dur::SECOND.0);
+    for symbol in CORE_SYMBOLS {
+        let IngestInput::RestPolled { frames, .. } = original_rest_bar(symbol, open, receipt)?
+        else {
+            return Err("REST frames".into());
+        };
+        for frame in frames {
+            inputs.observe_frame(&sequencer.assign(frame, CapabilityState::Ready))?;
+        }
+    }
+    let tail = Ts(SYNTH_START);
+    let start = Ts(SYNTH_START + MINUTE);
+    let at = Ts(SYNTH_START + MINUTE + 12 * Dur::SECOND.0);
+    let lagging: std::collections::BTreeMap<_, _> =
+        CORE_SYMBOLS.iter().map(|&symbol| (symbol, Some(tail))).collect();
+    assert!(inputs.accepts_native_tails(&lagging, start, false, at)?);
+    let exact: std::collections::BTreeMap<_, _> =
+        CORE_SYMBOLS.iter().map(|&symbol| (symbol, Some(start))).collect();
+    assert!(inputs.accepts_native_tails(&exact, start, false, at)?);
+    // Some symbols consumed their minute on time, the others wait one step (00:01 BTC/ETH only).
+    let mut mixed = lagging.clone();
+    mixed.insert(Symbol::BTC, Some(start));
+    mixed.insert(Symbol::ETH, Some(start));
+    assert!(inputs.accepts_native_tails(&mixed, start, false, at)?);
+    // Two minutes behind: the earlier minute is not pending, so the lag is a hole.
+    let hole: std::collections::BTreeMap<_, _> = CORE_SYMBOLS
+        .iter()
+        .map(|&symbol| (symbol, Some(Ts(SYNTH_START - MINUTE))))
+        .collect();
+    assert!(!inputs.accepts_native_tails(&hole, start, false, at)?);
+    // The pending bar was not yet available at an earlier arm time.
+    assert!(!inputs.accepts_native_tails(&lagging, start, false, Ts(receipt.0 - 1))?);
+    // A seed-tail reconstruction and a tail ahead of the cursor stay exact-only.
+    assert!(!inputs.accepts_native_tails(&lagging, start, true, at)?);
+    let ahead: std::collections::BTreeMap<_, _> = CORE_SYMBOLS
+        .iter()
+        .map(|&symbol| (symbol, Some(Ts(SYNTH_START + 2 * MINUTE))))
+        .collect();
+    assert!(!inputs.accepts_native_tails(&ahead, start, false, at)?);
+    let mut missing = lagging.clone();
+    missing.remove(&Symbol::BNB);
+    assert!(!inputs.accepts_native_tails(&missing, start, false, at)?);
+    Ok(())
+}

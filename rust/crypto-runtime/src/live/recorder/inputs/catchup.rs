@@ -21,6 +21,58 @@ pub(in crate::live::recorder) struct PreparedCatchupAcknowledgement {
 }
 
 impl DecisionInputs {
+    /// Whether the restored native minute tails can start a catch-up at `start`. A tail may be
+    /// behind the confirmed cursor only when the barrier closed before that minute's REST bar
+    /// arrived and the received bar still waits in pending for the next step (late input):
+    /// every close in `(tail, start]` must be an original pending bar of that symbol. REST bars
+    /// regularly miss their own barrier (2026-10-11 00:01 BTC/ETH only, 00:02 none), so a
+    /// checkpoint or stop inside that one-step lag is ordinary, not a lost minute.
+    pub(in crate::live::recorder) fn accepts_native_tails(
+        &self,
+        tails: &std::collections::BTreeMap<Symbol, Option<Ts>>,
+        start: Ts,
+        reconstruction: bool,
+        at: Ts,
+    ) -> Result<bool, LiveError> {
+        if tails.len() != CORE_SYMBOLS.len() {
+            return Ok(false);
+        }
+        for (&symbol, tail) in tails {
+            if !CORE_SYMBOLS.contains(&symbol) {
+                return Ok(false);
+            }
+            let Some(tail) = *tail else {
+                return Ok(false);
+            };
+            if tail == start {
+                continue;
+            }
+            if reconstruction || tail > start {
+                return Ok(false);
+            }
+            let mut close = tail.checked_add(Dur::MINUTE)?;
+            while close <= start {
+                let open = close.checked_sub(Dur::MINUTE)?;
+                let waiting = self.pending.iter().any(|p| {
+                    p.close == close
+                        && p.facts.symbol == Some(symbol)
+                        && p.facts.available_at <= at
+                        && matches!(&p.body, EventPayload::Bar(bar)
+                            if bar.open_time == open
+                                && self.bars.get(&(symbol, open)).is_some_and(|identity| {
+                                    identity.pending
+                                        && p.body.digest().is_ok_and(|actual| actual == identity.digest)
+                                }))
+                });
+                if !waiting {
+                    return Ok(false);
+                }
+                close = close.checked_add(Dur::MINUTE)?;
+            }
+        }
+        Ok(true)
+    }
+
     pub(in crate::live::recorder) fn is_catchup_active(&self) -> bool {
         self.catchup.as_ref().is_some_and(|proof| !proof.finished)
     }

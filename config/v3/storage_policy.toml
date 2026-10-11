@@ -207,14 +207,15 @@ path = "data/runtime_v3/checkpoints/<sha256>.arrow.zst"
 format = "Arrow IPC + zstd(원장 밖) + 원장 포인터 1행"
 writer = "runtime"
 readers = ["runtime"]
-# The only archive target of this row is the monthly checkpoint (SOR). Deleting daily checkpoints
-# after 30 days is the maintenance task's separate TTL action, not an archive job.
+# Recovery reads only the latest full checkpoint; the ledger and Tape are the evidence. The
+# resident keeps the latest two and their basis and retires the rest itself (대표님 2026-10-11).
+# No archive job uses this row; SOR_PERMANENT keeps maintain --once from unlinking anything here.
 class = "SOR_PERMANENT"
-arch_override = "ARCH 클래스 칸 'DERIVED(월 1개 = SOR)': 보관 대상은 월 체크포인트 1개(SOR)뿐이라 행 클래스 = SOR_PERMANENT. 일 체크포인트 30일 삭제는 정비 태스크의 별도 TTL 동작"
-active_ttl = { lifecycle = "최근 48개 + 일 1개 × 30일" }
+arch_override = "ARCH 클래스 칸 'DERIVED(월 1개 = SOR)': 정비 태스크(archive/maintain)는 이 행 원본을 지우지 않게 SOR_PERMANENT. 퇴역은 상주가 저장 직후 직접(최신 2개 + basis 유지, retired.jsonl 기록)"
+active_ttl = { lifecycle = "최신 2개 + basis" }
 cap = { zone = "Z5" }
 zone = "Z5"
-on_expiry = "30일 지난 일 체크포인트 삭제. 월 1개는 보관 계층 영구"
+on_expiry = "상주가 새 체크포인트 저장 직후 나머지를 retired.jsonl에 기록하고 삭제(original/·basis 제외). 월 보관 없음"
 on_cap = "경보(≤ 8MB/개, 초과 경보)"
 tests = ["T122"]
 

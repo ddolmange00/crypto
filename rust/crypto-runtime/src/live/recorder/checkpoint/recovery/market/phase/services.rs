@@ -189,15 +189,16 @@ impl RecoveryDecisionRun<'_> {
                 "resident market reconciliation lacks CORE5 native tails",
             ));
         }
-        let mut common = None;
+        // REST minutes regularly miss their own barrier for some symbols (2026-10-11 00:01 step:
+        // BTC/ETH only), so a checkpoint may hold tails one step apart. Publication waits above
+        // the least advanced tail; rows of the symbols ahead were already published below their
+        // own tail and are re-assessed as AlreadyPublished against the history.
+        let mut lowest: Option<Ts> = None;
         for tail in tails.values() {
             let tail = tail.ok_or_else(|| LiveError::frame("resident native tail is unknown"))?;
-            if common.is_some_and(|expected| expected != tail) {
-                return Err(LiveError::frame("resident native minute tails differ"));
-            }
-            common = Some(tail);
+            lowest = Some(lowest.map_or(tail, |old| old.min(tail)));
         }
-        common.ok_or_else(missing)
+        lowest.ok_or_else(missing)
     }
 
     pub(in crate::live::recorder) fn apply_resident_input(

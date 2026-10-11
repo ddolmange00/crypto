@@ -420,12 +420,20 @@ impl<'a> Kernel<'a> {
         root: &std::path::Path,
         artifact_limits: crypto_store::checkpoint::CheckpointLimits,
     ) -> Result<bool, KernelError> {
-        let Some((state, chain, confirmed)) =
+        let Some((mut state, chain, confirmed)) =
             read_current_positions(reader, self.config, root, artifact_limits)?
         else {
             return Ok(false);
         };
         self.ledger.validate_writer_health()?;
+        // Market capabilities belong to the attached analysis owner: each step pairs them with
+        // the lane cursors (`market::record_states`) and every capture re-validates that pair
+        // (`input_snapshot`). The position row is only refreshed at accounting boundaries, so it
+        // can be older than the analysis checkpoint (2026-10-10: boundary 507 at 17:55 with all
+        // RECOVERING vs analysis 2308 at 18:48 READY) and its capabilities would make the
+        // handoff checkpoint unrestorable. Economic and P0 rows after that boundary are refused
+        // by `read_current_positions`, so no position, order or authority fact is replaced here.
+        state.capabilities = std::mem::take(&mut self.state.capabilities);
         self.last_decision_at = state.last_decision_at;
         self.state = state;
         self.ledger.restore_position_chain(

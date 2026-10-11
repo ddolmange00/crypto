@@ -130,6 +130,35 @@ fn current_positions_and_original_analysis_resume_together() -> Fallible<()> {
         });
         payloads.insert(envelope.event_id, body);
     }
+    // The position row diverges from the analysis lanes in a market capability only, as the
+    // 2026-10-10 boundary taken during catch-up did (all RECOVERING vs analysis READY).
+    let recovering = crate::kernel::event::EventPayload::Capability(
+        crate::kernel::event::CapabilityFact {
+            capability: crypto_domain::capability::Capability::OrderbookL2,
+            state: crypto_domain::capability::CapabilityState::Recovering,
+        },
+    );
+    let envelope = crate::kernel::event::build_envelope(
+        crate::kernel::event::EnvelopeFacts {
+            venue: Venue::BinanceUm,
+            symbol: Some(crypto_domain::symbol::Symbol::BTC),
+            source_event_time: Some(now),
+            available_at: now,
+            ingest_seq: Some(3),
+            provenance: crypto_domain::envelope::Provenance::ADirect,
+        },
+        &recovering,
+    )?;
+    events.push(crypto_data::barrier::ClassifiedEvent {
+        envelope: envelope.clone(),
+        class: recovering.class(),
+        tf: None,
+    });
+    payloads.insert(envelope.event_id, recovering);
+    let orderbook = (
+        Some(crypto_domain::symbol::Symbol::BTC),
+        crypto_domain::capability::Capability::OrderbookL2,
+    );
     let batch = crypto_data::barrier::build_step_batch(
         kernel_fixture::bars_step(now, &[])?.batch.barrier.clone(),
         events,
@@ -146,6 +175,11 @@ fn current_positions_and_original_analysis_resume_together() -> Fallible<()> {
         &[],
     )?;
     assert_eq!(kernel.state().retention_audit.line, 2);
+    assert_eq!(
+        kernel.state().capabilities.get(&orderbook),
+        Some(&crypto_domain::capability::CapabilityState::Recovering),
+        "the staged position row carries the diverging capability"
+    );
     assert_eq!(
         kernel
             .state()
@@ -202,8 +236,18 @@ fn current_positions_and_original_analysis_resume_together() -> Fallible<()> {
             .inventory(),
         crypto_domain::num::Qty(1_00000000)
     );
+    let analysis_capabilities = restarted.state().capabilities.clone();
+    assert_ne!(
+        analysis_capabilities.get(&orderbook),
+        Some(&crypto_domain::capability::CapabilityState::Recovering)
+    );
     assert!(restarted.restore_current_positions(&reader, root.path(), limits().artifact)?);
     assert_eq!(restarted.state().retention_audit.line, 2);
+    assert_eq!(
+        restarted.state().capabilities,
+        analysis_capabilities,
+        "market capabilities stay paired with the analysis lanes, not the older position row"
+    );
     let cursor = inputs.read_recovered_cursor()?;
     let mut changed =
         crate::live::recorder::inputs::DecisionInputs::new(Ts(SYNTH_START), input_policy())?;
@@ -671,6 +715,12 @@ fn assert_restart_cycle(stop_in_market: bool) -> Fallible<()> {
         recorder: RecorderPolicy::initial(),
     };
     let recovered = recover(&config, root.path(), &ledger, checkpoint_seq, &policy)?;
+    assert!(
+        recovered
+            .required_publication_start()
+            .is_some_and(|start| start <= pending.start),
+        "publication history must cover the reused startup proof from its start"
+    );
     assert_eq!(
         serde_json::to_vec(&recovered.kernel().state().capture_snapshot(
             &config,
@@ -870,6 +920,151 @@ fn assert_restart_cycle(stop_in_market: bool) -> Fallible<()> {
         ledger.verify()?,
         committed,
         "another restart cannot repeat the protective fill"
+    );
+    Ok(())
+}
+
+/// The genesis initial checkpoint (and any capture taken during catch-up) holds an active startup
+/// proof. Position resume must reuse it like the common recovery owner; arming a second proof
+/// refused the 2026-10-10 17:45 restart ("consumed seed cannot reconstruct its original tail").
+#[test]
+fn position_restart_reuses_the_active_startup_proof_of_its_checkpoint() -> Fallible<()> {
+    let root = tempfile::Builder::new()
+        .prefix("crypto-restart-")
+        .tempdir()?;
+    std::fs::create_dir(root.path().join("lake"))?;
+    let config = config()?;
+    let path = root.path().join("ledger.sqlite3");
+    let writer = WriterSink {
+        writer: kernel_fixture::open_ledger_writer(&path, config.run_key)?,
+        watermark: Watermark::W0,
+    };
+    let mut kernel = Kernel::create_owned(&config, sources()?, Some(Box::new(writer)))?;
+    let mut core = RecorderCore::new(
+        LivePolicy::initial(),
+        RecorderPolicy::initial(),
+        Ts(SYNTH_START),
+    );
+    let sink = store(root.path())?;
+    let mut session = DecisionSession::new(&mut kernel, Ts(SYNTH_START), input_policy())?;
+    let arm = Ts(SYNTH_START + Dur::SECOND.0);
+    session.arm_closed_minute_catchup(&mut core, arm)?;
+    let armed = session
+        .read_closed_minute_catchup_proof()?
+        .ok_or("armed startup proof")?;
+    session.record_store_checkpoint(&mut core, &sink, root.path(), "state", arm, limits())?;
+    drop(session);
+    drop(kernel);
+    drop(core);
+    let ledger = LedgerReader::open(&path, &LedgerPolicy::default())?;
+    let seq = ledger.verify()?.last_seq;
+    let control = CheckpointReadControl::default();
+    let loaded = crate::kernel::snapshot::artifact::read_kernel_checkpoint_with_companion_bounded_controlled::<
+        crate::live::recorder::checkpoint::RecorderCompanion,
+    >(
+        root.path(),
+        &ledger,
+        seq,
+        config.run_key,
+        limits().artifact,
+        limits().kernel.owner,
+        &control,
+    )?;
+    let (checkpoint, companion) = loaded.into_parts();
+    let policy = ResidentPolicy {
+        stream: sources()?[0].limits,
+        inputs: input_policy(),
+        live: LivePolicy::initial(),
+        recorder: RecorderPolicy::initial(),
+    };
+    let (mut core, session, _) = crate::live::recorder::checkpoint::prepare_owners(
+        &checkpoint,
+        companion,
+        Ts(SYNTH_START),
+        &policy,
+        limits().live,
+    )?;
+    let mut inputs = session.into_checkpoint_inputs();
+    let kernel = Kernel::restore_captured_owned_state_controlled(
+        &config,
+        sources()?,
+        checkpoint.into_captured(),
+        &ledger,
+        seq,
+        limits().kernel,
+        &control,
+    )?;
+    let started = Ts(SYNTH_START + 2 * MINUTE);
+    super::super::command::arm_restart_catchup(&kernel, &mut core, &mut inputs, started)?;
+    assert!(inputs.is_catchup_active());
+    assert_eq!(inputs.read_catchup_proof(), Some(&armed));
+    Ok(())
+}
+
+/// Committed checkpoints rotate: the basis, the restored checkpoint until it is superseded and
+/// the latest two stay; every other resident checkpoint file is journaled and removed.
+#[test]
+fn committed_checkpoints_keep_the_latest_two_and_their_basis() -> Fallible<()> {
+    let root = tempfile::Builder::new()
+        .prefix("crypto-retire-")
+        .tempdir()?;
+    let config = config()?;
+    let path = root.path().join("ledger.sqlite3");
+    let writer = WriterSink {
+        writer: kernel_fixture::open_ledger_writer(&path, config.run_key)?,
+        watermark: Watermark::W0,
+    };
+    let mut kernel = Kernel::create_owned(&config, sources()?, Some(Box::new(writer)))?;
+    let mut core = RecorderCore::new(
+        LivePolicy::initial(),
+        RecorderPolicy::initial(),
+        Ts(SYNTH_START),
+    );
+    let sink = store(root.path())?;
+    let mut session = DecisionSession::new(&mut kernel, Ts(SYNTH_START), input_policy())?;
+    let arm = Ts(SYNTH_START + Dur::SECOND.0);
+    session.arm_closed_minute_catchup(&mut core, arm)?;
+    let basis =
+        session.record_store_checkpoint(&mut core, &sink, root.path(), "state", arm, limits())?;
+    let mut services = services(root.path())?;
+    services.bind_checkpoint_basis(&basis, arm, &CheckpointReadControl::default())?;
+    let stale = |name: char, dir: &str| -> Fallible<crypto_store::ledger::CheckpointFile> {
+        let relative = format!("{dir}/{}.cpipc", name.to_string().repeat(64));
+        let file = root.path().join(&relative);
+        std::fs::create_dir_all(file.parent().ok_or("parent")?)?;
+        std::fs::write(&file, b"old")?;
+        Ok(crypto_store::ledger::CheckpointFile {
+            sha256: Digest32([9; 32]),
+            path: relative,
+            bytes: 3,
+        })
+    };
+    // Each committed file is written immediately before its acknowledgement, as in operation.
+    let leftover = stale('1', "state")?;
+    let original = stale('5', "state/original")?;
+    let at = |minutes: i64| Ts(SYNTH_START + minutes * MINUTE);
+    let first = stale('2', "state/position-analysis")?;
+    services.acknowledge_checkpoint(at(10), first.clone())?;
+    let exists = |file: &crypto_store::ledger::CheckpointFile| root.path().join(&file.path).exists();
+    assert!(!exists(&leftover), "an unretained earlier file is retired");
+    assert!(exists(&basis) && exists(&first));
+    let second = stale('3', "state")?;
+    services.acknowledge_checkpoint(at(20), second.clone())?;
+    assert!(exists(&basis), "basis {}", basis.path);
+    assert!(exists(&first), "first {}", first.path);
+    assert!(exists(&second), "second {}", second.path);
+    let third = stale('4', "state")?;
+    services.acknowledge_checkpoint(at(30), third.clone())?;
+    assert!(!exists(&first), "the third commit supersedes the first");
+    assert!(exists(&basis) && exists(&second) && exists(&third) && exists(&original));
+    let report = services.read_checkpoint_report();
+    assert_eq!(report["retained"], 2);
+    assert_eq!(report["retired"], 2);
+    assert_eq!(report["retirement_error"], serde_json::Value::Null);
+    let journal = crypto_store::checkpoint::read_retired_checkpoints(root.path(), "state")?;
+    assert_eq!(
+        journal,
+        [leftover.path, first.path].into_iter().collect::<std::collections::BTreeSet<_>>()
     );
     Ok(())
 }
