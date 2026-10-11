@@ -223,7 +223,11 @@ fn real_policy_matches_architecture_without_defects() -> TestResult {
     assert_eq!(plan.consumer_exempt, EXEMPT_IDS);
     assert_eq!(plan.summary().to_string(), CLEAN_SUMMARY);
     let ids: Vec<&str> = plan.rows.iter().map(|row| row.id.as_str()).collect();
-    let expected: Vec<String> = ('a'..='y').map(String::from).collect();
+    // Rows a~y plus z (피드) and ab (매크로), added 2026-10-07.
+    let expected: Vec<String> = ('a'..='z')
+        .map(String::from)
+        .chain(["ab".to_string()])
+        .collect();
     assert_eq!(ids, expected);
     assert_eq!(plan.zones.len(), 12);
     assert_eq!(plan.budget_total, 76 * (1 << 30) + (1 << 29));
@@ -292,7 +296,7 @@ fn readers_follow_the_arch_cell_build_artifacts_are_exempt_and_a_deleted_row_is_
         plan.arch_mismatches
     );
 
-    // Row f receives registry streams R1, R3~R6, R9, R10, R12, R13, R14, R15 (§3-3): removing it
+    // Row f receives registry streams R1, R3~R6, R9, R10, R12~R19 (§3-3): removing it
     // also unroutes them.
     let unrouted = write_edited_policy(dir.path(), "unrouted.toml", |table| {
         remove_store(table, "f")
@@ -300,7 +304,7 @@ fn readers_follow_the_arch_cell_build_artifacts_are_exempt_and_a_deleted_row_is_
     let plan = build_plan(&unrouted, &arch_path(), dir.path())?;
     assert_eq!(
         plan.summary().arch_mismatch,
-        1 + 11,
+        1 + 15,
         "{:?}",
         plan.arch_mismatches
     );
@@ -921,7 +925,7 @@ fn plan_json_carries_rows_zones_budget_summary_and_unattributed() -> TestResult 
     assert_eq!(value["summary"]["arch_mismatch"], 0);
     assert_eq!(value["summary"]["unattributed_bytes"], 23);
     let rows = value["rows"].as_array().ok_or("rows")?;
-    assert_eq!(rows.len(), 25);
+    assert_eq!(rows.len(), 27);
     assert_eq!(
         (&rows[0]["id"], &rows[0]["bytes"], &rows[0]["alarm_bytes"]),
         (&json!("a"), &json!(5), &json!(GB))
