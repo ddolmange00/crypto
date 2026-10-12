@@ -17,7 +17,7 @@ export async function startDesk() {
   const roomText = (v, n = 2) => v == null ? '미확인' : `${v.toFixed(n)}R`;
   const fp = (s, v) => v == null || !isFinite(v) ? '—' : v.toLocaleString('en-US', { minimumFractionDigits: dg(s), maximumFractionDigits: dg(s) });
   const pct = (v, k = 2) => v == null || !isFinite(v) ? '—' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(k) + '%';
-  const cls = v => v >= 0 ? 'up' : 'down';
+  const cls = v => v == null || !isFinite(v) ? 'faint' : v >= 0 ? 'up' : 'down';
   const last = s => S[s].m1[S[s].m1.length - 1][4];
   const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
   const ns = 'http://www.w3.org/2000/svg';
