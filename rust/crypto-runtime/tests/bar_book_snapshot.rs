@@ -180,3 +180,76 @@ fn refuses_wrong_identity_future_order_unread_and_resource_bounds() {
         .is_err()
     );
 }
+
+/// D-50: a book that keeps 15m bars captures them as a sixth timeframe entry, restores them
+/// (including the derived 15m start) and keeps tracking new 15m closes exactly like the original;
+/// the five map entries are byte-identical to a book without 15m.
+#[test]
+fn m15_section_roundtrips_and_leaves_the_map_entries_byte_identical() {
+    let mut plain = BarBook::new(Venue::BinanceUm, Symbol::BTC).unwrap();
+    let mut original = BarBook::create_with_m15(Venue::BinanceUm, Symbol::BTC, Ts(0)).unwrap();
+    for index in 0..125 {
+        plain.apply_minute(minute(index)).unwrap();
+        original.apply_minute(minute(index)).unwrap();
+    }
+    let boundary = Ts(120 * Dur::MINUTE.0);
+    plain.materialize_through(boundary).unwrap();
+    original.materialize_through(boundary).unwrap();
+    let at = Ts(125 * Dur::MINUTE.0);
+    let m15_bars = |book: &BarBook, at: Ts| book.read_closed(Tf::M15, Ts(0), at).unwrap().to_vec();
+    assert_eq!(m15_bars(&original, at).len(), 8);
+    assert!(plain.read_closed(Tf::M15, Ts(0), at).is_none());
+
+    let plain_cut = plain.capture_snapshot_checked(at).unwrap();
+    let cut = original.capture_snapshot_checked(at).unwrap();
+    assert_eq!(plain_cut.series.len(), MAP_TFS.len());
+    assert_eq!(cut.series.len(), MAP_TFS.len() + 1);
+    assert_eq!(cut.series[MAP_TFS.len()].tf, Tf::M15);
+    let mut without_m15 = cut.clone();
+    without_m15.series.pop();
+    assert_eq!(
+        serde_json::to_vec(&without_m15).unwrap(),
+        serde_json::to_vec(&plain_cut).unwrap(),
+        "the five map entries are produced by the unchanged path"
+    );
+
+    let mut restored = restore(cut.clone());
+    assert!(restored.is_tracking_m15());
+    assert!(!restore(plain_cut).is_tracking_m15());
+    compare(&original, &restored, at);
+    assert_eq!(m15_bars(&original, at), m15_bars(&restored, at));
+    // A missing minute (125) gaps the 15m interval [120, 135); later closes keep tracking.
+    for index in 126..180 {
+        original.apply_minute(minute(index)).unwrap();
+        restored.apply_minute(minute(index)).unwrap();
+    }
+    let at = Ts(180 * Dur::MINUTE.0);
+    assert_eq!(
+        original.materialize_through(at).unwrap(),
+        restored.materialize_through(at).unwrap()
+    );
+    compare(&original, &restored, at);
+    assert_eq!(m15_bars(&original, at), m15_bars(&restored, at));
+    assert_eq!(m15_bars(&restored, at).len(), 11);
+
+    // A sixth entry that is not 15m, or a seventh entry, is refused.
+    let rejects = |s: BarBookSnapshot| {
+        assert!(
+            BarBook::restore_snapshot_checked(
+                s,
+                Venue::BinanceUm,
+                Symbol::BTC,
+                Ts(125 * Dur::MINUTE.0),
+                LIMITS
+            )
+            .is_err()
+        )
+    };
+    let mut s = cut.clone();
+    s.series[MAP_TFS.len()].tf = Tf::H1;
+    rejects(s);
+    let mut s = cut.clone();
+    let extra = s.series[MAP_TFS.len()].clone();
+    s.series.push(extra);
+    rejects(s);
+}

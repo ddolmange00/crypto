@@ -1,13 +1,19 @@
 //! History ownership for the same scenario driver: immutable replay range or admitted live bars.
 //! The live owner updates the existing bar SSOT and persistent producer reducer; it does not
 //! rebuild the producer timeline at each close or read future preloaded bars.
+//!
+//! 15m sTF (STRATEGY D-50): an owned lane set with 15m runs on a book that keeps 15m bars
+//! ([`BarBook::create_with_m15`]) and a producer stream that owns a 15m series
+//! ([`MapStream::create_with_m15`]); 15m bars then flow from the book to the stream like every
+//! map timeframe ([`BarBook::read_tracked_tfs`]) and are bounded by the same `max_bars_per_tf`.
+//! Without 15m nothing here changes.
 use crypto_domain::bar::Bar;
 use crypto_domain::num::Ts;
 use crypto_map::producers::{MapStream, PitFacts, StreamLimits};
 
 use super::ReplaySettings;
 use crate::dump::DumpError;
-use crate::dump::book::{BarBook, MAP_TFS};
+use crate::dump::book::BarBook;
 use crate::dump::map_close::{
     FactsMemo, FactsSource, MapSettings, ReplayGroup, compute_warm_up_months,
 };
@@ -91,8 +97,9 @@ impl<'a> DriverHistory<'a> {
         limits: StreamLimits,
     ) -> Result<Self, DumpError> {
         let mut history = Self::owned_restore_base(book, settings, seed_at, limits)?;
-        let seed: Vec<Bar> = MAP_TFS
-            .into_iter()
+        let seed: Vec<Bar> = history
+            .book()
+            .read_tracked_tfs()
             .flat_map(|tf| {
                 history
                     .book()
@@ -135,10 +142,12 @@ impl<'a> DriverHistory<'a> {
                 "owned history identity or seed interval does not match its lane",
             ));
         }
-        if settings.stfs.contains(&crypto_domain::time::Tf::M15) || book.is_tracking_m15() {
-            // D-50: the owned producer stream holds no 15m series and its checkpoint no 15m
-            // section; a 15m lane is replay-only until a bounded 15m stream exists.
-            return Err(refuse("owned (resident) history has no 15m sTF"));
+        let m15 = settings.stfs.contains(&crypto_domain::time::Tf::M15);
+        if m15 != book.is_tracking_m15() {
+            // D-50: a 15m lane needs the seed's 15m bars, and only a 15m lane may keep them.
+            return Err(refuse(
+                "owned history 15m bars do not match its 15m sTF (D-50)",
+            ));
         }
         if book
             .latest_minute_close()
@@ -155,8 +164,12 @@ impl<'a> DriverHistory<'a> {
         } else {
             None
         };
-        let stream =
-            MapStream::new(settings.symbol, settings.tick, settings.map, limits).map_err(refuse)?;
+        let stream = if m15 {
+            MapStream::create_with_m15(settings.symbol, settings.tick, settings.map, limits)
+        } else {
+            MapStream::new(settings.symbol, settings.tick, settings.map, limits)
+        }
+        .map_err(refuse)?;
         let map = MapSettings {
             venue: settings.venue,
             symbol: settings.symbol,
@@ -256,7 +269,7 @@ impl<'a> DriverHistory<'a> {
             book.materialize_through(close)?
         };
         for record in records {
-            if !MAP_TFS.contains(&record.tf()) {
+            if !book.read_tracked_tfs().any(|tf| tf == record.tf()) {
                 continue;
             }
             if record.is_revision() && !reconstruct {
@@ -270,7 +283,7 @@ impl<'a> DriverHistory<'a> {
                 pending.push(bar.clone());
             }
         }
-        for tf in MAP_TFS {
+        for tf in book.read_tracked_tfs() {
             if book
                 .read_closed(tf, Ts(i64::MIN), close)
                 .is_some_and(|bars| bars.len() > limits.max_bars_per_tf)
@@ -278,7 +291,8 @@ impl<'a> DriverHistory<'a> {
                 return Err(refuse("owned history capacity reached; rebase required"));
             }
         }
-        if pending.len() > limits.max_bars_per_tf.saturating_mul(MAP_TFS.len()) {
+        let tracked = book.read_tracked_tfs().count();
+        if pending.len() > limits.max_bars_per_tf.saturating_mul(tracked) {
             return Err(refuse(
                 "owned pending history capacity reached; decision cut required",
             ));

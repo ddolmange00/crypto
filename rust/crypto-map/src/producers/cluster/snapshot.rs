@@ -161,13 +161,16 @@ fn validate_zone(
         // Borrowed replay indices address the full immutable range, including future bars;
         // mutable cursors reach only the prefix closed at this exact producer cut. For the
         // streaming owner every retained bar is already closed, so this remains its full length.
+        // A dissolved zone is never re-measured (`ZoneBook::apply_bar_close`), so its intact
+        // cursor stays where its last member retired; only 15m-tier swing zones dissolve (D-50
+        // pivot lifetime), every other swing zone keeps the exact current-cursor check.
         let closed = source.closed_count(at);
         require(
             z.producer == LevelProducer::SwingPivot
                 && h.facts.held_at <= at
                 && h.next_index <= closed
                 && if h.facts.intact {
-                    h.run < policy.held_break_closes && h.next_index == closed
+                    h.run < policy.held_break_closes && (z.dissolved || h.next_index == closed)
                 } else {
                     h.run == policy.held_break_closes
                 },

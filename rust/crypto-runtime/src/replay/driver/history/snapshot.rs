@@ -107,6 +107,10 @@ impl<'a> DriverHistory<'a> {
         }
         let book =
             BarBook::restore_snapshot_checked(s.book, settings.venue, settings.symbol, at, budget)?;
+        // D-50: the book's and the stream's 15m sections exist exactly for a 15m lane.
+        if book.is_tracking_m15() != settings.stfs.contains(&crypto_domain::time::Tf::M15) {
+            return Err(refuse("owned history 15m section differs from its 15m sTF"));
+        }
         if let Some(tail) = s.seed_native_tail
             && (tail.checked_add(crypto_domain::num::Dur::MINUTE)? != s.seed_at
                 || (!s.seed_tail_consumed && !book.read_seed_tail_reconstruction_ready(s.seed_at))
@@ -126,6 +130,11 @@ impl<'a> DriverHistory<'a> {
             budget,
         )
         .map_err(refuse)?;
+        if stream.is_tracking_m15() != book.is_tracking_m15() {
+            return Err(refuse(
+                "owned producer 15m series differs from its bar book",
+            ));
+        }
         let producer_at = stream
             .read_applied_at()
             .ok_or_else(|| refuse("missing owned producer cut"))?;
@@ -142,7 +151,7 @@ impl<'a> DriverHistory<'a> {
         let mut last_pending = std::collections::BTreeMap::new();
         for bar in &s.pending {
             let close = bar.close_time()?;
-            if !MAP_TFS.contains(&bar.tf)
+            if !book.read_tracked_tfs().any(|tf| tf == bar.tf)
                 || close <= producer_at
                 || close > at
                 || pending.insert((bar.tf, bar.open_time), bar).is_some()
@@ -155,7 +164,7 @@ impl<'a> DriverHistory<'a> {
         }
         // Every known history bar is either already in the exact producer prefix or pending;
         // a dropped pending close would silently omit a future level arrival after restore.
-        for tf in MAP_TFS {
+        for tf in book.read_tracked_tfs() {
             let all = book
                 // Seed trimming already selected the origin. A newly completed week/month
                 // can open before that origin and is nevertheless a native pending input.

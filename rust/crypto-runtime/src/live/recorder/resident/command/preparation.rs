@@ -143,6 +143,8 @@ fn prepare_with_locations(
             setup.read_selected_context_providers().map_err(fail)?,
         )
         .apply(&mut spec.policies.context);
+        // Lanes = configured sTFs ∪ every active binding's `scenario_tfs` (D-50, as perf replay).
+        spec.stfs = setup.compute_run_stfs(&spec.stfs);
         let auxiliary = OriginalAuxiliaryInputs::load_with_registry(&spec, setup).map_err(fail)?;
         (
             ResidentSeed::load(&spec, config.starts()).map_err(fail)?,
@@ -181,6 +183,8 @@ pub(super) fn publish_original_inputs(
         setup.read_selected_context_providers().map_err(fail)?,
     )
     .apply(&mut spec.policies.context);
+    // Lanes = configured sTFs ∪ every active binding's `scenario_tfs` (D-50, as perf replay).
+    spec.stfs = setup.compute_run_stfs(&spec.stfs);
     let mut seed = ResidentSeed::load(&spec, config.starts()).map_err(fail)?;
     let auxiliary = OriginalAuxiliaryInputs::load_with_registry(&spec, setup).map_err(fail)?;
     let limits = checkpoint_limits(config);

@@ -1,7 +1,7 @@
 //! Bounded owner identity from the actual original seed, never the growing whole lake seal.
 use super::{ResidentSourceIdentity, refuse};
 use crate::dump::book::BarBook;
-use crate::dump::map_close::{MapSettings, compute_warm_up_months};
+use crate::dump::map_close::{MapSettings, compute_m15_history_start, compute_warm_up_months};
 use crate::dump::{DumpSource, LakeMonths};
 use crate::replay::context::ContextSeries;
 use crate::replay::kernel_run::KernelRunSpec;
@@ -62,13 +62,21 @@ impl ResidentSeed {
                 to_us: spec.from_us,
             };
             let lake = LakeMonths::open(&source, &guard)?;
+            // A 15m lane (D-50: an active binding's `scenario_tfs`, `KernelRunSpec::stfs`) keeps
+            // the 15m bars of its `A_s` window and trend bars before the seed cut, as in replay.
+            let m15_from = compute_m15_history_start(
+                &spec.stfs,
+                &spec.policies.map,
+                Ts(spec.from_us),
+                usize::try_from(spec.trend_bars).unwrap_or(usize::MAX),
+            )?;
             books.insert(
                 symbol,
                 crate::dump::lsm::load_history_book(
                     &lake,
                     &source,
                     (start, Ts(spec.from_us)),
-                    None,
+                    m15_from,
                 )?,
             );
             contexts.insert(

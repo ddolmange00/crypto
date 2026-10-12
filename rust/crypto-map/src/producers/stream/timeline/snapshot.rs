@@ -46,7 +46,13 @@ impl DeltaTimeline {
         let mut naked = BTreeSet::new();
         for o in book.observations() {
             match o.key.source {
-                MemberSource::SwingPivot => {}
+                // A 15m pivot (D-50) is scheduled to retire at its `retires_at`; every other pivot
+                // lives through the history and is never scheduled.
+                MemberSource::SwingPivot => {
+                    if let Some(end) = o.retires_at {
+                        expected.insert((end, o.key));
+                    }
+                }
                 MemberSource::NakedPoc => {
                     naked.insert(o.key);
                 }

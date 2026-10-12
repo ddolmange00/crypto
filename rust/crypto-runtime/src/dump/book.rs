@@ -5,8 +5,10 @@
 //! 15m (STRATEGY D-50): a book built with [`BarBook::create_with_m15`] also keeps the FINALIZED 15m
 //! bars opening at or after its 15m start, for a run with a 15m sTF (the 15m lane's bars and the
 //! map's 15m pivots). A book built with [`BarBook::new`] keeps none and reads 15m as before (`None`),
-//! so a 1H · 4H run holds, reads and snapshots exactly what it did. The 15m slot is replay-only:
-//! the owned (resident) snapshot refuses it.
+//! so a 1H · 4H run holds, reads and snapshots exactly what it did. The owned (resident) snapshot
+//! carries the 15m slot as a sixth timeframe entry only when the book keeps one; like every other
+//! timeframe it is bounded by the owner's `max_bars_per_tf` (a full slot refuses and requires a
+//! rebase, `replay::driver::history`), never trimmed after the seed.
 //!
 //! - A GAPPED interval is a hole in its series (the map producers' gap rule: only outputs whose
 //!   window holds it are dropped).
@@ -117,6 +119,16 @@ impl BarBook {
     /// The book keeps 15m bars (built with [`BarBook::create_with_m15`]).
     pub fn is_tracking_m15(&self) -> bool {
         self.m15.is_some()
+    }
+
+    /// The timeframes whose FINALIZED bars this book keeps: the five map timeframes, then 15m on
+    /// a book that keeps it (module docs).
+    pub fn read_tracked_tfs(
+        &self,
+    ) -> std::iter::Chain<std::array::IntoIter<Tf, 5>, std::option::IntoIter<Tf>> {
+        MAP_TFS
+            .into_iter()
+            .chain(self.m15.is_some().then_some(Tf::M15))
     }
 
     /// One finalized native 1m bar of the book's source.
