@@ -24,8 +24,8 @@ required_capabilities = ["OHLCV_1M"]
 optional_capabilities = ["BOOK_TICKER", "FUNDING", "OPEN_INTEREST", "TRADE"]
 
 [[recipes]]
-key = { id = "MJR_REJECTION", version = "1.0.0" }
-content_hash = "1d093af9103e53666f5c7a768c60e07ff3c0577b60d939f62ce584d32a9051b5"
+key = { id = "MJR_REJECTION", version = "1.0.1" }
+content_hash = "7a6fb0ad98c3f0b82d7fb505ad46ffa07972a7a7d8840a102f50bbbb1e150acc"
 
 [regime]
 # Alignment is a dial, not a gate (STRATEGY STATE-01/04, decision 2026-10-07): the common

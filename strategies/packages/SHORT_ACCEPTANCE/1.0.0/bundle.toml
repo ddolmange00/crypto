@@ -25,14 +25,15 @@ required_capabilities = ["OHLCV_1M"]
 optional_capabilities = ["BOOK_TICKER", "FUNDING", "OPEN_INTEREST", "TRADE"]
 
 [[recipes]]
-key = { id = "B", version = "1.0.0" }
-content_hash = "1e44321fb2d6f54c285d46ba3102a3d11045e12769977e5190d6159aaa22fe38"
+key = { id = "B", version = "1.0.1" }
+content_hash = "4347702af2f1f9eefaf995d16f795720b929928ebb2a9f9e4ffa0b39112aad15"
 
 [regime]
 # Intraday breakouts only with the daily trend (1-4h BTC returns mean-revert: De Nicola 2021,
 # Wen et al. 2022; breakout rules work mainly in strong daily trends: Gerritsen 2020; daily
-# price-to-MA forecasts: Detzel et al. 2021). Unknown trend facts block (three-valued logic).
-eligible_when = { any = [{ all = [{ fact = { variant = "RB-R" } }, { fact = { direction = { timeframe = "D1", value = "UP" } } }] }, { all = [{ fact = { variant = "SX-A" } }, { fact = { direction = { timeframe = "D1", value = "DOWN" } } }] }] }
+# price-to-MA forecasts: Detzel et al. 2021). WITH = the D1-led map_bias agrees with the card and the
+# 4H flow agrees or ranges (STATE-04) — the daily trend plus a 4H-transition guard. Unknown blocks.
+eligible_when = { fact = { alignment = "WITH" } }
 
 [scenario]
 # Any grade: short-term 1H levels between the strong structures (MINOR included).

@@ -320,9 +320,16 @@ pub fn select_targets(
         lo: entry.view.lo,
         hi: entry.view.hi,
     };
+    // D-51: neither rule takes a T1 closer than the minimum reward distance — a blocking sliver
+    // stuck to the anchor (a D-48 split of the same structure) is part of the entry zone, not a
+    // target; T63's "never skip a nearer blocking view" holds beyond that distance.
+    let a_s = entry.view.a_s_f64;
     let view_t1 = match target {
-        TargetRule::NextBlocking => select_nearest_blocking(set, band, side, None),
-        TargetRule::NextZone => select_nearest_view(set, anchor, band, side),
+        TargetRule::NextBlocking => select_rewarding_view(set, anchor, band, side, a_s, true)
+            .or_else(|| select_nearest_blocking(set, band, side, None)),
+        TargetRule::NextZone => select_rewarding_view(set, anchor, band, side, a_s, false)
+            .or_else(|| select_rewarding_view(set, anchor, band, side, a_s, true))
+            .or_else(|| select_nearest_blocking(set, band, side, None)),
     };
     let view_t1 = view_t1.map(|entry| {
         let (view_id, lo, hi) = (entry.view.view_id, entry.view.lo, entry.view.hi);
@@ -404,23 +411,41 @@ fn select_nearest_blocking(
     }
 }
 
-/// The nearest view of any grade wholly beyond the anchor band (D-51 `TargetRule::NextZone`).
-fn select_nearest_view(
+/// D-51: a T1 must pay for its stop. The risk of an entry near the anchor's near edge is about
+/// the band width + 0.25·A_s (stop `mgmt.emergency_m` 0.1·A_s past the far edge + entry peg cap
+/// `exec.peg_cap` 0.15·A_s); a target closer than `NEXT_ZONE_MIN_REWARD` times that cannot clear
+/// the 1.2 R room floor and the 3× round-trip cost gate together, so it is skipped (a trader takes
+/// the first level worth the risk). 2.0 R = the usual scalp first-target floor; replay 2026-08-20
+/// ~31 showed 1.5 still left ROOM_FAIL 1,418 / COST_FAIL 492. `# unverified initial`.
+const NEXT_ZONE_MIN_REWARD: f64 = 2.0;
+const NEXT_ZONE_STOP_BUFFER_A: f64 = 0.25;
+
+/// The nearest view (any grade, or blocking only) wholly beyond the anchor band and at least the
+/// minimum reward distance away (D-51); `None` lets the caller fall back.
+fn select_rewarding_view(
     set: &ViewSet,
     anchor_id: ViewId,
     anchor: ZoneBand,
     side: Side,
+    a_s: f64,
+    blocking_only: bool,
 ) -> Option<&ViewEntry> {
+    let width = (anchor.hi.0 - anchor.lo.0) as f64;
+    let min_gap = NEXT_ZONE_MIN_REWARD * (width + NEXT_ZONE_STOP_BUFFER_A * a_s * 1e8);
+    if !min_gap.is_finite() {
+        return None;
+    }
     let others = set
         .views
         .iter()
-        .filter(move |entry| entry.view.view_id != anchor_id);
+        .filter(move |entry| entry.view.view_id != anchor_id)
+        .filter(move |entry| !blocking_only || entry.view.blocking);
     match side {
         Side::Long => others
-            .filter(|entry| entry.view.lo >= anchor.hi)
+            .filter(|entry| (entry.view.lo.0 - anchor.hi.0) as f64 >= min_gap)
             .min_by_key(|entry| entry.view.lo),
         Side::Short => others
-            .filter(|entry| entry.view.hi <= anchor.lo)
+            .filter(|entry| (anchor.lo.0 - entry.view.hi.0) as f64 >= min_gap)
             .max_by_key(|entry| entry.view.hi),
     }
 }
