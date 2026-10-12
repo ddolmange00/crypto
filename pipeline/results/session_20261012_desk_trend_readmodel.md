@@ -91,3 +91,17 @@ cargo = crypto-8c 승인 창(test profile, `CARGO_BUILD_JOBS=2`, BelowNormal, �
 - 엔진: 1H·4H 방향(건강·성숙)·지연 표시·지도 편향(출처). 조회 실패면 "마지막 확인"/"조회 실패".
 - 카드: 진입가가 가까운 2개의 진입가·현재가 대비·비용 반영 여유 R, 없으면 엔진 상태 문구(브리핑의 "생성 거절 사유 미제공"이 관찰 화면과 다르던 것 통일).
 - 옵션(BTC): 감마 노출, 감마 반전까지 거리, 내재 vs 30일 실현.
+
+### 7-3. 배포(정민님 승인) — 커밋 → surface → runtime → 데스크
+- **커밋**(브랜치 `backtest-v2-5s-checkpoint`): `dd2f45aa`(데스크·readmodel·live 전용 표시) · `cce821d7`(crypto-8c의 피드 단위 수정, crypto-8c 요청으로 같은 커밋 흐름에 포함 — 메인 트리 커밋을 한 세션이 맡기로 조율) · `24b31dd1`(값 없는 등락률 중립 색) · `e7b74b8d`(실데이터를 보고 고친 지도 편향 출처·여유 표시).
+- **surface** 16:10:04~06: `crypto_surface.py --teardown` → 새 debug 실행 파일 복사(첫 복사는 종료 중인 프로세스 잠금으로 막혀 한 번 더 teardown 뒤 성공) → `--ensure`(pid 18772, 호가 중계 함께). 옛 11열 세대를 26열(새 열 null)로 읽는 것 확인. 백업 `rust/target/debug/crypto-surface.exe.bak-20261012`.
+- **runtime**: `dd2f45aa`에서 `cargo build --release -p crypto-runtime --features live --target-dir C:/pt/target_rel`(19분 19초, 48,133,632 B, sha256 `EA3899FD…`; **`resident` 명령은 `--features live`에만 있다** — 옛 문서 한 곳의 명령에는 빠져 있음). 16:26:52 백업(`crypto-runtime.exe.bak-20261012`) → `./ctl bot stop --backend native`(16:26:54 정상 종료) → 실행 파일 교체(해시 일치) → `./ctl bot start --backend native` 16:27:09 PID 4040. 재개 단계: 설정 1.7s · 원본 입력 인증 2.1s · 원장·저장소 연결 30.5s · 체크포인트·Tape 인증 22.8s · recorder 복구 61.6s · basis 색인 0.9s · write-ahead 63.3s · 발행 이력 10.8s · 시장 대사 29.7s → 공개 시장 루프. **첫 TREND 세대 132348 = 16:31:02**, 이어 체크포인트 커밋. 킬 상태 그대로(Arm A KILL_FLATTEN, epoch 103). 마커 이후 error/panic/failed 줄 0.
+- **데스크** 16:33:20 `npm run build`(`e7b74b8d`, `index-D4QbKSVt.js`) → :9113에서 메뉴 7개·대화상자·차트 확인, 콘솔 오류 0. 실제 엔진 추세: BTC 1시간 상승(약화·후기·주요 구역 안) · 4시간 하락(깨짐·중기·전환 위험 높아지는 중) · 지도 편향 중립(일봉·주봉 전환·미확인) / ETH 1시간 상승(건강·중기) · 4시간 박스(깨짐·소진) · 지도 편향 상승(일봉·주봉 중 하나가 전환 중) / BNB H1·H4 UNAVAILABLE(지도 이력 없음). 데스크 자체 4시간 EMA 맥락은 같은 시각 "50선 위" — 엔진 판정과 다를 수 있다는 표시가 실제로 필요한 경우가 바로 보인다.
+- **실데이터로 고친 표시**(`e7b74b8d`): 지도 편향 출처 `Transition`은 일봉·주봉 중 하나라도 전환이면 붙는 표시(편향이 상승이어도) → "판정 없음"이 아니라 "전환 중"; 위·아래 여유 둘 다 0 = 주요 구역 안(엔진 `location.rs`); `near_major` = 진행 방향 앞 주요 구역 가까움.
+- **되돌리기**: surface = teardown → `.bak-20261012` 복사 → ensure · runtime = `./ctl bot stop` → `.bak-20261012` 복사 → `./ctl bot start` · 데스크 = 해당 커밋 `git revert` 뒤 `npm run build`. 새 surface는 옛 세대도 읽으므로 runtime만 되돌려도 화면은 동작한다(추세 행만 사라짐).
+- **전체 이력 시험**(`kernel_core5_capital::whole_history`, crypto-8c 지정대로 릴리스 빌드 뒤 한 번, BelowNormal): **실패 — 이번 변경 전부터 실패하던 시험.** 194.5초 뒤 "no original normal-history QUEUE partial"(대기열 부분 체결이 재생에 없음, 체결 2·비상 청산 캠페인 1). crypto-8c의 `C:/pt/hier_ab/v58_known_red_tests.txt:52`·`known_red.txt:52`에 이미 올라 있고 v59에서도 실패(`failed_v59_r2.txt:6`). 실패 지점이 이 작업이 고친 지도 view 검사보다 앞이라 그 수정은 이 실행에서 검증되지 않았다. 시험 동안 봇 readmodel 세대는 계속 올랐고(132433→132709) 준비 안 된 축 0, 재기동 뒤 error 줄 0.
+
+### 7-4. 정리(3차)
+- vite dev(5180) 종료·포트 해제, 남은 headless Chrome 0, `C:/pt/target_rel` 5.88 GB 삭제, scratch 205 MB 삭제(C: 여유 158.6 GB — 같은 시각 다른 세션 빌드 진행 중).
+- 되돌리기용 백업은 남김: `rust/target/debug/crypto-surface.exe.bak-20261012`(10,002,432 B), `rust/target/release/crypto-runtime.exe.bak-20261012`(48,105,984 B). v59 새 genesis 배포 뒤 필요 없으면 지워도 된다.
+- 남은 일(이 작업 밖): ① v59 엔진 묶음(D-45 + 관리 목표 수정, crypto-8c) 위에 추세 판정 로직 결정(STATE-01 히스테리시스·ER 건강도 기준·1분 결손 파급·주봉 준비 — `trend_logic_review` §4, 정민님 결정) ② `whole_history` 기존 실패(v58·v59 공통, v59 트랙) ③ 롱숏비 역발상 섀도우 검증 ④ `disk_usage.rs`·`bootstrap.rs` 기존 rustfmt 차이(남의 코드, 손대지 않음).
