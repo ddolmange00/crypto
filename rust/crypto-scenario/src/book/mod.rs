@@ -308,10 +308,12 @@ impl ScenarioBook {
     fn prune(&mut self, decision_at: Ts, policy: &ScenarioPolicy) -> Result<(), BookError> {
         self.cards.retain(|_, entry| entry.is_open());
         let h4 = Tf::H4.fixed_interval().unwrap_or(Dur::DAY);
+        // Counted on the 4H interval: a bound for the 15m and 1H windows too.
         let longest = policy
             .ttl_bars
             .h4
             .max(policy.ttl_bars.h1)
+            .max(policy.ttl_bars.m15)
             .max(policy.tf_conflict_bars);
         let horizon = h4.checked_mul(i64::from(longest))?;
         let since = decision_at.checked_sub(horizon)?;

@@ -172,6 +172,22 @@ impl RegistrySetup {
         }
         Ok(providers)
     }
+
+    /// The run's lanes (STRATEGY D-50): `base` (the run's declared sTFs) with every scenario TF an
+    /// initially active binding declares added, ascending (`Tf` order: 15m < 1H < 4H). A registry
+    /// whose bindings stay within `base` (every 1H · 4H registry over a 1H · 4H run) returns `base`
+    /// unchanged; a binding with `scenario_tfs = ["M15"]` adds the 15m lane. Admission still checks
+    /// each binding against the package's declared scope; a declared TF that is no scenario TF is
+    /// not added (admission refuses that binding).
+    pub fn compute_run_stfs(&self, base: &[Tf]) -> Vec<Tf> {
+        let mut stfs: BTreeSet<Tf> = base.iter().copied().collect();
+        for active in &self.declaration.initial.active {
+            let declared = active.scenario_tfs.iter().copied();
+            stfs.extend(declared.filter(|tf| crypto_domain::level::is_scenario_tf(*tf)));
+        }
+        stfs.into_iter().collect()
+    }
+
     pub fn assemble(
         self,
         fingerprint: &SemanticFingerprint,

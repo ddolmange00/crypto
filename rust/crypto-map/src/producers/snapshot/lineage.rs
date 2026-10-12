@@ -268,7 +268,7 @@ impl LineageSnapshot {
                         .and_then(|width| r.lo.0.checked_add(width / 2))
                         .map(Px)
                         == Some(r.mid)
-                    && matches!(r.tf, Tf::MO1 | Tf::W1 | Tf::D1 | Tf::H4 | Tf::H1)
+                    && matches!(r.tf, Tf::MO1 | Tf::W1 | Tf::D1 | Tf::H4 | Tf::H1 | Tf::M15)
                     && touches.iter().all(|t| t.at <= r.available_at)
                     && r.held.is_none_or(|h| h.held_at <= r.available_at),
                 "snapshot revision statistic/time/geometry differs",

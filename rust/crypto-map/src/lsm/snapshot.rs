@@ -139,7 +139,7 @@ impl LevelTrackSnapshot {
 }
 
 fn validate_phase(s: &LsmStateSnapshot, p: &LsmProgress) -> Result<(), LevelTrackSnapshotError> {
-    require(is_scenario_tf(s.stf), "track sTF is 1H or 4H")?;
+    require(is_scenario_tf(s.stf), "track sTF is 15m, 1H or 4H")?;
     let active = matches!(
         s.phase,
         LsmPhase::Testing | LsmPhase::Held | LsmPhase::BrokenProv

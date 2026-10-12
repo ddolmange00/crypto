@@ -175,7 +175,7 @@ pub fn parse_tf_arg(name: &'static str, text: &str, allowed: &[Tf]) -> Result<Tf
     let refuse = || DumpError::Argument {
         name,
         value: text.to_string(),
-        rule: "a timeframe of this command (M5 M15 H1 H4 D1 W1 MO1; map: H1 H4)",
+        rule: "a timeframe of this command (M5 M15 H1 H4 D1 W1 MO1; map/lsm: M15 H1 H4)",
     };
     let tf: Tf = serde_json::from_value(serde_json::Value::String(text.to_string()))
         .map_err(|_| refuse())?;

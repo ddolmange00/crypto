@@ -41,7 +41,7 @@
       "properties": {
         "card_kinds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/card_kind" } },
         "variants": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/card_variant" } },
-        "scenario_tfs": { "type": "array", "uniqueItems": true, "items": { "enum": ["H1", "H4"] } },
+        "scenario_tfs": { "type": "array", "uniqueItems": true, "items": { "enum": ["M15", "H1", "H4"] } },
         "alignments": { "type": "array", "uniqueItems": true, "items": { "enum": ["AGAINST", "NEUTRAL", "WITH"] } },
         "capabilities": {
           "type": "object",

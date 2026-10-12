@@ -37,9 +37,11 @@ impl<T: Copy> AlignmentTable<T> {
     }
 }
 
-/// One value per scenario timeframe (1H, 4H).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// One value per scenario timeframe (15m, 1H, 4H; 15m = D-50). Serialized by its owner with
+/// [`serialize_stf_counts`] so the 15m entry at its initial value stays out of the config hash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StfTable<T> {
+    pub m15: T,
     pub h1: T,
     pub h4: T,
 }
@@ -48,11 +50,55 @@ impl<T: Copy> StfTable<T> {
     /// `None` for a timeframe that is not a scenario timeframe.
     pub fn read(&self, stf: Tf) -> Option<T> {
         match stf {
+            Tf::M15 => Some(self.m15),
             Tf::H1 => Some(self.h1),
             Tf::H4 => Some(self.h4),
             _ => None,
         }
     }
+}
+
+/// `card.ttl` 15m 24 bars = 6 h (D-50 `# unverified initial`): the 1H count (24 bars = one day),
+/// the same bar-count convention as the 1H/4H pair (canon `card.ttl` counts sTF bars, T59).
+pub const M15_TTL_BARS: u32 = 24;
+
+/// `cost.expected_hold_bars` 15m 12 bars = 3 h (D-50 `# unverified initial`): the 1H count, the
+/// funding/cost horizon of a 15m card is a quarter of the 1H card's 12 h.
+pub const M15_EXPECTED_HOLD_BARS: u32 = 12;
+
+/// A `StfTable<u32>` as the field map `{h1, h4}` plus `m15` only when it differs from
+/// `m15_initial` (D-50: the baseline 1H · 4H policy bytes do not change; a non-initial 15m value
+/// serializes). Destructured so a new field cannot be missed.
+pub fn serialize_stf_counts<S: serde::Serializer>(
+    table: &StfTable<u32>,
+    m15_initial: u32,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let StfTable { m15, h1, h4 } = *table;
+    let with_m15 = m15 != m15_initial;
+    let mut map = serializer.serialize_struct("StfTable", if with_m15 { 3 } else { 2 })?;
+    map.serialize_field("h1", &h1)?;
+    map.serialize_field("h4", &h4)?;
+    if with_m15 {
+        map.serialize_field("m15", &m15)?;
+    } else {
+        map.skip_field("m15")?;
+    }
+    map.end()
+}
+
+fn serialize_ttl_bars<S: serde::Serializer>(
+    table: &StfTable<u32>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serialize_stf_counts(table, M15_TTL_BARS, serializer)
+}
+
+fn serialize_expected_hold_bars<S: serde::Serializer>(
+    table: &StfTable<u32>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serialize_stf_counts(table, M15_EXPECTED_HOLD_BARS, serializer)
 }
 
 /// Why a policy was refused.
@@ -84,7 +130,8 @@ pub struct ScenarioPolicy {
     pub room_min_r: AlignmentTable<Rate>,
     /// `card.cost_multiple` 3 × round-trip cost (구 PARAM-00).
     pub cost_multiple: Rate,
-    /// `card.ttl` 1H 24 · 4H 30 sTF bars (구 PARAM-00).
+    /// `card.ttl` 1H 24 · 4H 30 sTF bars (구 PARAM-00) · 15m 24 ([`M15_TTL_BARS`], D-50).
+    #[serde(serialize_with = "serialize_ttl_bars")]
     pub ttl_bars: StfTable<u32>,
     /// `card.build_zone` 0.5 × A_s: CONVICTION build zone `[hi, hi + 0.5·A_s]` (ENTRY-11).
     pub build_zone_k: Rate,
@@ -112,7 +159,9 @@ pub struct ScenarioPolicy {
     /// T37; 절제 ⑤ ⑬). The single declaration of the key: the card target plan reads it here and
     /// campaign management receives the pinned table (`crypto_campaign::manage::TargetFacts`).
     pub runner_fraction: AlignmentTable<Rate>,
-    /// `cost.expected_hold_bars` 1H 12 · 4H 18 sTF bars (v3.1 설계 contract안).
+    /// `cost.expected_hold_bars` 1H 12 · 4H 18 sTF bars (v3.1 설계 contract안) · 15m 12
+    /// ([`M15_EXPECTED_HOLD_BARS`], D-50).
+    #[serde(serialize_with = "serialize_expected_hold_bars")]
     pub expected_hold_bars: StfTable<u32>,
     /// `cost.funding_fallback` 0.01 % per funding interval, paid (§21-3).
     pub funding_fallback: Rate,
@@ -206,7 +255,11 @@ impl ScenarioPolicy {
                 against: hundredths(120),
             },
             cost_multiple: hundredths(300),
-            ttl_bars: StfTable { h1: 24, h4: 30 },
+            ttl_bars: StfTable {
+                m15: M15_TTL_BARS,
+                h1: 24,
+                h4: 30,
+            },
             build_zone_k: hundredths(50),
             tf_conflict_bars: 24,
             peg_cap_k: hundredths(15),
@@ -234,7 +287,11 @@ impl ScenarioPolicy {
                 neutral: hundredths(40),
                 against: hundredths(0),
             },
-            expected_hold_bars: StfTable { h1: 12, h4: 18 },
+            expected_hold_bars: StfTable {
+                m15: M15_EXPECTED_HOLD_BARS,
+                h1: 12,
+                h4: 18,
+            },
             funding_fallback: Rate(10_000),
             funding_interval: Dur(8 * Dur::HOUR.0),
             room_gate: true,
@@ -313,8 +370,10 @@ impl ScenarioPolicy {
             return fail("runner fractions in [0, 1]");
         }
         let counts = [
+            self.ttl_bars.m15,
             self.ttl_bars.h1,
             self.ttl_bars.h4,
+            self.expected_hold_bars.m15,
             self.expected_hold_bars.h1,
             self.expected_hold_bars.h4,
             self.tf_conflict_bars,

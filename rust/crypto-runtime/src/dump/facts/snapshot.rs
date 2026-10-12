@@ -1,8 +1,10 @@
 //! Borrowed immutable history binding and exact mutable memo/replay state.
 use super::*;
+use crate::dump::book::MAP_TFS;
 use crypto_domain::canonical::TaggedHasher;
 use crypto_domain::ids::{Digest32, canonical_digest};
 use crypto_domain::snapshot::SnapshotLimits;
+use crypto_domain::time::Tf;
 use crypto_map::producers::MapReplaySnapshot;
 use serde::{Deserialize, Serialize};
 
@@ -84,23 +86,14 @@ impl<'a> FactsMemo<'a> {
             return Err(refuse("schema/binding/cut/budget/memo state differs"));
         }
         let mut replay = if let Some(saved) = s.replay {
-            let [mo1, w1, d1, h4, h1] = MAP_TFS.map(|tf| {
-                self.group
-                    .book
-                    .read_closed(tf, self.group.start, self.group.end)
-                    .unwrap_or_default()
-            });
             let input = ProducerInput {
                 symbol: self.group.symbol,
                 decision_at: self.group.end,
                 tick: self.group.tick,
-                bars: MapBars {
-                    mo1,
-                    w1,
-                    d1,
-                    h4,
-                    h1,
-                },
+                bars: self
+                    .group
+                    .book
+                    .read_map_bars(self.group.start, self.group.end),
             };
             Some(Ok(MapReplay::restore_snapshot_checked(
                 saved,
@@ -175,7 +168,10 @@ pub(crate) fn calculate_history_binding(
         )?
         .0,
     );
-    for tf in MAP_TFS {
+    // The 15m section exists only on a book that keeps 15m bars (15m sTF, D-50), so the binding of
+    // a 1H · 4H history is unchanged.
+    let m15 = book.is_tracking_m15().then_some(Tf::M15);
+    for tf in MAP_TFS.into_iter().chain(m15) {
         let bars = book
             .read_closed(tf, Ts(i64::MIN), Ts(i64::MAX))
             .unwrap_or_default();

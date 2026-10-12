@@ -44,6 +44,7 @@ fn truncate<'b>(bars: &MapBars<'b>, at: Ts) -> Result<MapBars<'b>, Box<dyn Error
         d1: closed_by(bars.d1, at)?,
         h4: closed_by(bars.h4, at)?,
         h1: closed_by(bars.h1, at)?,
+        m15: &[],
     })
 }
 
@@ -117,6 +118,7 @@ fn replay_equals_batch_at_every_close_on_the_multi_producer_fixture() -> TestRes
         d1: &d1,
         h4: &fixture.bars,
         h1: &h1,
+        m15: &[],
     };
     let facts = assert_replay_matches_batch(bars, &vp_policy())?;
     // Not vacuous: zones are founded and revised along the range, the swing cluster included.

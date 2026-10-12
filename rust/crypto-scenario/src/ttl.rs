@@ -1,7 +1,7 @@
 //! Card TTL (STRATEGY §5 SC-CORE 「재진입과 TTL」 · 수명표 TTL rows; §12 PARAM-00 `card.ttl`;
 //! PLAN I26 C50-01, T59 · T60). No IO.
 //!
-//! TTL = 1H 24 · 4H 30 sTF bars counted on sTF bar close times, gapped bars included: the count is
+//! TTL = 1H 24 · 4H 30 · 15m 24 (D-50) sTF bars counted on sTF bar close times, gapped bars included: the count is
 //! pure time arithmetic on the fixed sTF grid, so a missing bar still advances it (T94 "TTL은 시각
 //! 기준으로 진행").
 //!
@@ -27,7 +27,7 @@ pub enum TtlError {
 
 fn stf_interval(stf: Tf) -> Result<Dur, TtlError> {
     match (stf, stf.fixed_interval()) {
-        (Tf::H1 | Tf::H4, Some(interval)) => Ok(interval),
+        (Tf::M15 | Tf::H1 | Tf::H4, Some(interval)) => Ok(interval),
         _ => Err(TtlError::NotScenarioTf { stf }),
     }
 }

@@ -77,6 +77,7 @@ pub fn no_bars() -> MapBars<'static> {
         d1: &[],
         h4: &[],
         h1: &[],
+        m15: &[],
     }
 }
 

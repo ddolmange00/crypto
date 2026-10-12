@@ -95,9 +95,11 @@ pub(crate) fn target_near(c: &CampaignState) -> Px {
     }
 }
 
-/// The higher TF whose opposite structure R7 reads (1H card = 4H, 4H card = D1, MGMT-01).
+/// The higher TF whose opposite structure R7 reads (1H card = 4H, 4H card = D1, MGMT-01; 15m card
+/// = 1H, D-50 — the next scenario TF up, as for 1H).
 fn higher_tf(stf: Tf) -> Option<Tf> {
     match stf {
+        Tf::M15 => Some(Tf::H1),
         Tf::H1 => Some(Tf::H4),
         Tf::H4 => Some(Tf::D1),
         _ => None,

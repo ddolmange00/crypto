@@ -119,6 +119,7 @@ impl CardPackageSelector for RegistryCardSelector<'_> {
                 rule: "package selection identity is invalid",
             })?;
         let tf = match r.scenario_tf {
+            Tf::M15 => ScenarioTf::M15,
             Tf::H1 => ScenarioTf::H1,
             Tf::H4 => ScenarioTf::H4,
             _ => return Ok(CardPackageSelection::default()),

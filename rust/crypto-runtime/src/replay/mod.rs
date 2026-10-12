@@ -29,6 +29,7 @@ use crypto_store::holdout::{HoldoutError, HoldoutLedger};
 use crypto_store::lake::venue_name;
 
 use crate::dump::lsm::{LakeMinutes, load_history_book};
+use crate::dump::map_close::compute_m15_history_start;
 use crate::dump::{DumpError, DumpSource, JsonlWriter, LakeMonths, compute_elapsed_ms};
 
 pub mod context;
@@ -277,7 +278,13 @@ pub fn run_window_with(
         from_us: window.from_us,
         to_us: window.to_us,
     };
-    let book = load_history_book(lake, &source, window.history_start, closes.1)?;
+    let m15_from = compute_m15_history_start(
+        &plan.stfs,
+        &map,
+        closes.0,
+        usize::try_from(plan.trend_bars).unwrap_or(usize::MAX),
+    )?;
+    let book = load_history_book(lake, &source, (window.history_start, closes.1), m15_from)?;
     let context = load_window_context(lake, window, switches)?;
     let macro_ctx =
         context::MacroContext::load(lake.lake_root(), switches, (window.from_us, window.to_us))?;

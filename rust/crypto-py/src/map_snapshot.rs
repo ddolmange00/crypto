@@ -80,6 +80,7 @@ pub fn map_snapshot(
             d1: &d1,
             h4: &h4,
             h1: &h1,
+            m15: &[],
         },
     };
     let policy = MapPolicy::v3_initial();

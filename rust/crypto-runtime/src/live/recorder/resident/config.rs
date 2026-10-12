@@ -201,6 +201,7 @@ impl ResidentConfig {
             || self
                 .stfs
                 .iter()
+                // 15m (D-50) is replay-only: the owned history stream has no 15m series.
                 .any(|tf| !matches!(tf, Tf::H1 | Tf::H4 | Tf::D1))
             || self.trend_bars == 0
             || self.tick_e8 <= 0

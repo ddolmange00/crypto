@@ -46,7 +46,7 @@ pub struct LsmBook {
 impl LsmBook {
     pub fn create(symbol: Symbol, stf: Tf) -> Result<Self, LsmError> {
         if !is_scenario_tf(stf) {
-            return Err(input_error("sTF is 1H or 4H"));
+            return Err(input_error("sTF is 15m, 1H or 4H"));
         }
         Ok(Self {
             symbol,

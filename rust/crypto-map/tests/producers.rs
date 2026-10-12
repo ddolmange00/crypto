@@ -218,6 +218,7 @@ fn same_input_twice_gives_identical_facts() -> TestResult {
         d1: &d1,
         h4: &fixture.bars,
         h1: &h1,
+        m15: &[],
     };
     let decision_at = Ts(window_start.0 + 4 * HOUR);
     let first = build_pit_facts(&input(decision_at, bars), &policy)?;

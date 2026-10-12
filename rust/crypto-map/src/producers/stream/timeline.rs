@@ -9,7 +9,7 @@ use crate::policy::MapPolicy;
 use crate::producers::observation::{Batch, MemberKey, Timeline};
 use crate::producers::series::{SeriesSet, TfSeries};
 use crate::producers::{
-    PERIOD_TFS, PIVOT_TFS, ProducerError, WINDOW_TFS,
+    PERIOD_TFS, PIVOT_TFS, ProducerError, WINDOW_TFS, compute_pivot_lifetime,
     naked_poc::{NakedObservation, build_naked_observation},
     period_levels::record_period_levels_after,
     pivots::record_pivots_after,
@@ -47,12 +47,9 @@ impl DeltaTimeline {
         let mut timeline = Timeline::default();
         for tf in PIVOT_TFS {
             let source = series.get(tf)?;
-            record_pivots_after(
-                &mut timeline,
-                source,
-                read_bar_count(policy.pivot_k.get(tf), "map.pivot_k")?,
-                after,
-            );
+            let k = read_bar_count(policy.pivot_k.get(tf), "map.pivot_k")?;
+            let lifetime = compute_pivot_lifetime(tf, policy)?;
+            record_pivots_after(&mut timeline, source, (k, lifetime), after)?;
         }
         for tf in PERIOD_TFS {
             record_period_levels_after(
@@ -82,6 +79,12 @@ impl DeltaTimeline {
                         | MemberSource::VolumeHvn
                 ) {
                     let end = observation.key.tf.bar_close(observation.available_at)?;
+                    self.scheduled.entry(end).or_default().push(observation.key);
+                } else if let (MemberSource::SwingPivot, Some(end)) =
+                    (observation.key.source, observation.retires_at)
+                {
+                    // 15m pivot lifetime (`super::super` module decision 7). The resident stream
+                    // receives no 15m bars today (`series::TFS`), so this is never reached there.
                     self.scheduled.entry(end).or_default().push(observation.key);
                 }
             }

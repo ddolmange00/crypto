@@ -358,7 +358,7 @@ fn check_scenario_card(fields: &ScenarioCardFields) -> Result<(), ContractError>
     ensure(
         is_scenario_tf(fields.scenario_tf),
         OBJECT,
-        "scenario_tf is 1H or 4H",
+        "scenario_tf is 15m, 1H or 4H",
     )?;
     ensure(
         fields.variant.kind() == fields.kind,

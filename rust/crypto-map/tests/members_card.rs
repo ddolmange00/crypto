@@ -39,6 +39,7 @@ fn card_members_follow_the_producer_table_and_lookback_and_feed_the_views() -> T
         d1: &d1,
         h4: &fixture.bars,
         h1: &h1,
+        m15: &[],
     };
     let decision_at = Ts(start.0 + 4 * HOUR);
     let mut policy = vp_policy();

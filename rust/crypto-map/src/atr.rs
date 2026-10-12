@@ -48,10 +48,13 @@ pub struct MapTfAtrs {
     pub d1: Option<f64>,
     pub h4: Option<f64>,
     pub h1: Option<f64>,
+    /// `None` unless the run feeds 15m bars to the map (15m sTF, D-50).
+    pub m15: Option<f64>,
 }
 
 impl MapTfAtrs {
-    /// ATR of `tf`; `None` for a timeframe without a map series (15m · 5m · 1m).
+    /// ATR of `tf`; `None` for a timeframe without a map series (5m · 1m, and 15m without a 15m
+    /// sTF).
     pub const fn get(&self, tf: Tf) -> Option<f64> {
         match tf {
             Tf::MO1 => self.mo1,
@@ -59,7 +62,8 @@ impl MapTfAtrs {
             Tf::D1 => self.d1,
             Tf::H4 => self.h4,
             Tf::H1 => self.h1,
-            Tf::M15 | Tf::M5 | Tf::M1 => None,
+            Tf::M15 => self.m15,
+            Tf::M5 | Tf::M1 => None,
         }
     }
 }

@@ -55,6 +55,65 @@ pub struct CardLookback {
     pub h4_card: [(Tf, Lookback); 4],
 }
 
+/// The 15m scenario-TF card (STRATEGY D-50 · OBS-03 "sTF 카드별 생산자와 탐색 범위" 15m row). A 15m
+/// lane exists only when a package binding of the run declares `scenario_tfs ⊇ {M15}` (the runtime
+/// builds lanes for the run's sTFs and feeds 15m bars to the map only then); without it nothing here
+/// is read. Both values `# unverified initial`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct M15CardPolicy {
+    /// `map.lookback` 15m card = 15m 2d · 1H 7d · 4H 28d · D1 180d · W1 365d. The 1H and higher
+    /// rows are the 1H card's (OBS-03: a 15m card sees every structure the 1H card sees); W1 stays
+    /// so the D-45 single-W1-swing blocking clause can reach a 15m card. 15m 2 days = 192 bars: a
+    /// 15m swing older than two days is a 1H structure's job (the same ×4 bar-count ratio as 1H 7d ·
+    /// 4H 28d). The 15m pivot member also retires from the map one 15m bar after this window
+    /// (`producers::build_timeline`), so 15m pivots never accumulate over the history.
+    pub lookback: [(Tf, Lookback); 5],
+    /// Trailing days of confirmed 15m bars a 15m card reads (`A_s` Wilder ATR, fatigue τ, churn,
+    /// card bars) and the runtime keeps before the first 15m close: 4 days = 384 bars (OBS-02 15m
+    /// row "최소 이력 4일"). Covers the 2-day lookback plus the ATR seed; the Wilder recursion's
+    /// weight on the first bar after 384 bars is (13/14)^370 ≈ 1e-12, so `A_s` does not depend on
+    /// where the run's history starts. Must be ≥ the 15m lookback (`validate`).
+    pub stf_window_days: u32,
+}
+
+impl M15CardPolicy {
+    /// D-50 initial values (rationale on the fields).
+    pub const D50: M15CardPolicy = M15CardPolicy {
+        lookback: [
+            (Tf::M15, Lookback::Days(2)),
+            (Tf::H1, Lookback::Days(7)),
+            (Tf::H4, Lookback::Days(28)),
+            (Tf::D1, Lookback::Days(180)),
+            (Tf::W1, Lookback::Days(365)),
+        ],
+        stf_window_days: 4,
+    };
+
+    /// The D-50 default is identified by the engine version and not serialized, so the baseline
+    /// policy bytes (config hash) of the 1H · 4H policy set do not change; any other value
+    /// serializes.
+    fn is_default(&self) -> bool {
+        *self == Self::D50
+    }
+
+    /// Days of the 15m row of `lookback`; `None` when the table has no 15m row.
+    pub fn read_m15_lookback_days(&self) -> Option<u32> {
+        self.lookback
+            .iter()
+            .find_map(|(tf, lookback)| match (tf, lookback) {
+                (Tf::M15, Lookback::Days(days)) => Some(*days),
+                _ => None,
+            })
+    }
+
+    /// The 15m row is a positive `Days` lookback within `stf_window_days` (the window must hold
+    /// every bar a 15m card member formed on, fatigue τ coverage).
+    pub fn is_valid(&self) -> bool {
+        self.read_m15_lookback_days()
+            .is_some_and(|days| days > 0 && days <= self.stf_window_days)
+    }
+}
+
 /// `map.churn` (ablation ⑭): off by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ChurnRule {
@@ -247,6 +306,10 @@ pub struct MapPolicy {
     /// `map.lookback` (OBS-03 table): 1H card = 1H 7d · 4H 28d · D1 180d · W1 365d; 4H card = 4H 28d ·
     /// D1 180d · W1 365d · MO1 3 years.
     pub lookback: CardLookback,
+    /// `map.lookback` / `map.stf_window` of the 15m card (D-50, opt-in per package binding). Not
+    /// serialized at its default (the baseline policy bytes do not change).
+    #[serde(skip_serializing_if = "M15CardPolicy::is_default")]
+    pub m15: M15CardPolicy,
     /// `map.member_w` 0.5 × A_s (replaces `map.k_zone`, OBS-04).
     pub member_w: Rate,
     /// `map.link` 0.5 × A_s (v3.1 design, edge variant).
@@ -329,6 +392,7 @@ impl MapPolicy {
                     (Tf::MO1, Lookback::Months(36)),
                 ],
             },
+            m15: M15CardPolicy::D50,
             member_w: hundredths(50),
             link: hundredths(50),
             core_cap: hundredths(100),

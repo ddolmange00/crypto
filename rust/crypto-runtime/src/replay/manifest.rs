@@ -251,9 +251,10 @@ fn parse_stfs(names: &[String]) -> Result<Vec<Tf>, ReplayError> {
     let mut stfs = BTreeSet::new();
     for name in names {
         let tf = match name.as_str() {
+            "M15" => Tf::M15,
             "H1" => Tf::H1,
             "H4" => Tf::H4,
-            _ => return Err(refuse("stfs", format!("{name:?} is not H1 or H4"))),
+            _ => return Err(refuse("stfs", format!("{name:?} is not M15, H1 or H4"))),
         };
         stfs.insert(tf);
     }

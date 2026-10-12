@@ -93,6 +93,7 @@ impl PackageRegistry {
                 || !binding.symbols.is_subset(&ir.declaration.scope.symbols)
                 || !binding.scenario_tfs.is_subset(&context.scenario_tfs)
                 || !binding.scenario_tfs.iter().all(|tf| match tf {
+                    Tf::M15 => ir.declaration.scope.scenario_tfs.contains(&ScenarioTf::M15),
                     Tf::H1 => ir.declaration.scope.scenario_tfs.contains(&ScenarioTf::H1),
                     Tf::H4 => ir.declaration.scope.scenario_tfs.contains(&ScenarioTf::H4),
                     _ => false,

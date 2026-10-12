@@ -92,7 +92,7 @@ impl<'a> MapReplay<'a> {
         let measured = timeline.measure();
         let bars = input.bars;
         let counts = ReplayCounts {
-            bars: [bars.mo1, bars.w1, bars.d1, bars.h4, bars.h1]
+            bars: [bars.mo1, bars.w1, bars.d1, bars.h4, bars.h1, bars.m15]
                 .iter()
                 .map(|tf_bars| tf_bars.len())
                 .sum(),

@@ -86,7 +86,7 @@ pub use strength::ViewStrength;
 /// Why a view set was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ViewError {
-    #[error("sTF {stf:?} is not a scenario timeframe (1H or 4H)")]
+    #[error("sTF {stf:?} is not a scenario timeframe (15m, 1H or 4H)")]
     NotScenarioTf { stf: Tf },
     #[error("A_s is not finite and > 0")]
     InvalidAtr,

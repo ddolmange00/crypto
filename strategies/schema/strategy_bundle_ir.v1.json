@@ -658,6 +658,7 @@
           "type": "array",
           "items": {
             "enum": [
+              "M15",
               "H1",
               "H4"
             ]

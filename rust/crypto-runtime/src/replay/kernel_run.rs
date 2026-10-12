@@ -40,6 +40,7 @@ use serde::Serialize;
 use super::manifest::read_history_start;
 use super::{ReplayError, compute_grid_closes};
 use crate::dump::lsm::{LakeMinutes, MinuteFeed, load_replay_history_book};
+use crate::dump::map_close::compute_m15_history_start;
 use crate::dump::{DumpSource, LakeMonths, split_months};
 use crate::funnel::FunnelReport;
 use crate::kernel::event::{EnvelopeFacts, EventPayload, StepPayloads, build_envelope};
@@ -497,9 +498,15 @@ pub fn load_run_sources(
         ledger.validate_read(*symbol, history_start.0, spec.to_us)?;
         let source = build_source(spec, *symbol);
         let lake = lakes.get(symbol).ok_or_else(|| refuse("lake"))?;
+        let m15_from = compute_m15_history_start(
+            &spec.stfs,
+            &spec.policies.map,
+            first,
+            usize::try_from(spec.trend_bars).unwrap_or(usize::MAX),
+        )?;
         books.insert(
             *symbol,
-            load_replay_history_book(lake, &source, history_start, last)?,
+            load_replay_history_book(lake, &source, (history_start, last), m15_from)?,
         );
         contexts.insert(
             *symbol,

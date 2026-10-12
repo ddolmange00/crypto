@@ -212,7 +212,7 @@ pub(crate) fn validate_snapshot(
     limits: SnapshotLimits,
     symbols: &[Symbol],
 ) -> Result<(), &'static str> {
-    if rows.len() > CORE_SYMBOLS.len() * 2
+    if rows.len() > CORE_SYMBOLS.len() * crypto_domain::level::SCENARIO_TF_COUNT
         || rows.len() > limits.max_entries
         || !rows
             .windows(2)

@@ -235,6 +235,7 @@ pub(super) fn validate_recipe_coverage(
         .iter()
         .filter_map(|tf| {
             common.ttl_bars.read(match tf {
+                ScenarioTf::M15 => Tf::M15,
                 ScenarioTf::H1 => Tf::H1,
                 ScenarioTf::H4 => Tf::H4,
             })

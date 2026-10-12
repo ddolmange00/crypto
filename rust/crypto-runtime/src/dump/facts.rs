@@ -8,11 +8,10 @@ use crypto_domain::num::{Px, Ts};
 use crypto_domain::symbol::Symbol;
 use crypto_map::policy::MapPolicy;
 use crypto_map::producers::{
-    BookCounts, MapBars, MapReplay, PitFacts, ProducerError, ProducerInput, ReplayCounts,
-    build_pit_facts,
+    BookCounts, MapReplay, PitFacts, ProducerError, ProducerInput, ReplayCounts, build_pit_facts,
 };
 
-use super::book::{BarBook, MAP_TFS};
+use super::book::BarBook;
 use super::map_close::MapSettings;
 
 mod snapshot;
@@ -168,21 +167,11 @@ impl<'b> ReplayGroup<'b> {
     }
 
     fn load_replay(&self) -> Result<MapReplay<'b>, ProducerError> {
-        let [mo1, w1, d1, h4, h1] = MAP_TFS.map(|tf| {
-            let bars = self.book.read_closed(tf, self.start, self.end);
-            bars.unwrap_or_default()
-        });
         let input = ProducerInput {
             symbol: self.symbol,
             decision_at: self.end,
             tick: self.tick,
-            bars: MapBars {
-                mo1,
-                w1,
-                d1,
-                h4,
-                h1,
-            },
+            bars: self.book.read_map_bars(self.start, self.end),
         };
         MapReplay::load(&input, self.policy)
     }
