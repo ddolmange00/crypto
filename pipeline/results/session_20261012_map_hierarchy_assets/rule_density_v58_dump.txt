@@ -1,0 +1,48 @@
+== btc_h1.jsonl closes 264
+  V58  {"blocking": 27.0, "pm3_below_above": [2.0, 2.0], "pm5_below_above": [4.0, 3.0], "gap_As_p25": 0.45, "gap_As_med": 1.83, "room_R_med": 1.15, "room_ge_1.2R": 0.489, "no_T1": 0.0, "agree_v58": 0.923}
+  R1   {"blocking": 15.0, "pm3_below_above": [1.0, 1.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 2.9, "gap_As_med": 6.1, "room_R_med": 8.65, "room_ge_1.2R": 1.0, "no_T1": 0.0, "agree_v58": 0.628}
+  R2   {"blocking": 16.0, "pm3_below_above": [1.0, 1.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 2.18, "gap_As_med": 5.51, "room_R_med": 8.65, "room_ge_1.2R": 1.0, "no_T1": 0.0, "agree_v58": 0.65}
+  R3   {"blocking": 23.0, "pm3_below_above": [1.0, 1.0], "pm5_below_above": [2.0, 2.0], "gap_As_p25": 0.89, "gap_As_med": 2.67, "room_R_med": 4.6, "room_ge_1.2R": 0.913, "no_T1": 0.0, "agree_v58": 0.833}
+  R4   {"blocking": 16.0, "pm3_below_above": [1.0, 1.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 2.18, "gap_As_med": 5.51, "room_R_med": 8.65, "room_ge_1.2R": 1.0, "no_T1": 0.0, "agree_v58": 0.65}
+== eth_h1.jsonl closes 264
+  V58  {"blocking": 23.0, "pm3_below_above": [2.0, 2.0], "pm5_below_above": [3.0, 2.0], "gap_As_p25": 0.32, "gap_As_med": 0.98, "room_R_med": 1.08, "room_ge_1.2R": 0.487, "no_T1": 0.0, "agree_v58": 0.893}
+  R1   {"blocking": 11.0, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 1.77, "gap_As_med": 5.85, "room_R_med": 4.95, "room_ge_1.2R": 0.9, "no_T1": 0.0, "agree_v58": 0.499}
+  R2   {"blocking": 15.0, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 1.01, "gap_As_med": 3.18, "room_R_med": 4.95, "room_ge_1.2R": 0.9, "no_T1": 0.0, "agree_v58": 0.622}
+  R3   {"blocking": 20.0, "pm3_below_above": [2.0, 1.0], "pm5_below_above": [2.0, 1.0], "gap_As_p25": 0.43, "gap_As_med": 1.18, "room_R_med": 3.21, "room_ge_1.2R": 0.71, "no_T1": 0.0, "agree_v58": 0.807}
+  R4   {"blocking": 14.0, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 1.08, "gap_As_med": 4.28, "room_R_med": 4.95, "room_ge_1.2R": 0.9, "no_T1": 0.0, "agree_v58": 0.589}
+== sol_h1.jsonl closes 264
+  V58  {"blocking": 29.0, "pm3_below_above": [2.0, 1.0], "pm5_below_above": [2.0, 2.0], "gap_As_p25": 0.18, "gap_As_med": 0.98, "room_R_med": 1.22, "room_ge_1.2R": 0.511, "no_T1": 0.0, "agree_v58": 0.975}
+  R1   {"blocking": 18.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 0.0], "gap_As_p25": 0.94, "gap_As_med": 3.03, "room_R_med": 7.78, "room_ge_1.2R": 0.97, "no_T1": 0.0, "agree_v58": 0.631}
+  R2   {"blocking": 18.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 0.0], "gap_As_p25": 0.77, "gap_As_med": 2.7, "room_R_med": 7.77, "room_ge_1.2R": 0.833, "no_T1": 0.0, "agree_v58": 0.649}
+  R3   {"blocking": 25.5, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.23, "gap_As_med": 1.24, "room_R_med": 4.15, "room_ge_1.2R": 0.771, "no_T1": 0.0, "agree_v58": 0.873}
+  R4   {"blocking": 17.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 0.0], "gap_As_p25": 1.08, "gap_As_med": 2.98, "room_R_med": 7.77, "room_ge_1.2R": 0.833, "no_T1": 0.0, "agree_v58": 0.631}
+== xrp_h1.jsonl closes 264
+  V58  {"blocking": 24.0, "pm3_below_above": [2.0, 1.0], "pm5_below_above": [2.0, 2.0], "gap_As_p25": 0.09, "gap_As_med": 0.84, "room_R_med": 0.22, "room_ge_1.2R": 0.242, "no_T1": 0.0, "agree_v58": 0.992}
+  R1   {"blocking": 14.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [0.0, 1.0], "gap_As_p25": 0.74, "gap_As_med": 3.1, "room_R_med": 7.18, "room_ge_1.2R": 0.883, "no_T1": 0.0, "agree_v58": 0.644}
+  R2   {"blocking": 15.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [0.0, 1.0], "gap_As_p25": 0.74, "gap_As_med": 2.67, "room_R_med": 3.24, "room_ge_1.2R": 0.837, "no_T1": 0.0, "agree_v58": 0.664}
+  R3   {"blocking": 23.0, "pm3_below_above": [1.0, 1.0], "pm5_below_above": [2.0, 1.0], "gap_As_p25": 0.14, "gap_As_med": 1.1, "room_R_med": 0.79, "room_ge_1.2R": 0.47, "no_T1": 0.0, "agree_v58": 0.919}
+  R4   {"blocking": 14.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [0.0, 1.0], "gap_As_p25": 1.23, "gap_As_med": 3.1, "room_R_med": 3.24, "room_ge_1.2R": 0.837, "no_T1": 0.0, "agree_v58": 0.634}
+== btc_h4.jsonl closes 66
+  V58  {"blocking": 22.0, "pm3_below_above": [2.0, 1.0], "pm5_below_above": [3.0, 2.0], "gap_As_p25": 0.32, "gap_As_med": 1.04, "room_R_med": 0.66, "room_ge_1.2R": 0.326, "no_T1": 0.0, "agree_v58": 0.943}
+  R1   {"blocking": 15.0, "pm3_below_above": [0.5, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.77, "gap_As_med": 2.71, "room_R_med": 5.48, "room_ge_1.2R": 0.924, "no_T1": 0.0, "agree_v58": 0.657}
+  R2   {"blocking": 16.0, "pm3_below_above": [0.5, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.44, "gap_As_med": 2.55, "room_R_med": 5.48, "room_ge_1.2R": 0.924, "no_T1": 0.0, "agree_v58": 0.68}
+  R3   {"blocking": 22.0, "pm3_below_above": [2.0, 1.0], "pm5_below_above": [3.0, 2.0], "gap_As_p25": 0.42, "gap_As_med": 1.17, "room_R_med": 0.93, "room_ge_1.2R": 0.364, "no_T1": 0.0, "agree_v58": 0.911}
+  R4   {"blocking": 16.0, "pm3_below_above": [0.5, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.44, "gap_As_med": 2.55, "room_R_med": 5.48, "room_ge_1.2R": 0.924, "no_T1": 0.0, "agree_v58": 0.68}
+== eth_h4.jsonl closes 66
+  V58  {"blocking": 18.0, "pm3_below_above": [1.0, 1.0], "pm5_below_above": [2.0, 1.0], "gap_As_p25": 0.02, "gap_As_med": 0.42, "room_R_med": 0.37, "room_ge_1.2R": 0.182, "no_T1": 0.0, "agree_v58": 0.983}
+  R1   {"blocking": 11.0, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.68, "gap_As_med": 2.78, "room_R_med": 2.59, "room_ge_1.2R": 0.765, "no_T1": 0.0, "agree_v58": 0.6}
+  R2   {"blocking": 14.0, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.2, "gap_As_med": 1.2, "room_R_med": 1.81, "room_ge_1.2R": 0.765, "no_T1": 0.0, "agree_v58": 0.766}
+  R3   {"blocking": 17.0, "pm3_below_above": [1.0, 1.0], "pm5_below_above": [2.0, 1.0], "gap_As_p25": 0.01, "gap_As_med": 0.41, "room_R_med": 0.41, "room_ge_1.2R": 0.379, "no_T1": 0.0, "agree_v58": 0.944}
+  R4   {"blocking": 13.0, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.06, "gap_As_med": 1.91, "room_R_med": 1.81, "room_ge_1.2R": 0.765, "no_T1": 0.0, "agree_v58": 0.712}
+== sol_h4.jsonl closes 66
+  V58  {"blocking": 23.0, "pm3_below_above": [1.0, 0.5], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.04, "gap_As_med": 0.59, "room_R_med": 1.08, "room_ge_1.2R": 0.477, "no_T1": 0.0, "agree_v58": 1.0}
+  R1   {"blocking": 16.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 0.0], "gap_As_p25": 0.36, "gap_As_med": 1.41, "room_R_med": 6.56, "room_ge_1.2R": 0.833, "no_T1": 0.0, "agree_v58": 0.729}
+  R2   {"blocking": 17.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 0.0], "gap_As_p25": 0.1, "gap_As_med": 1.06, "room_R_med": 6.44, "room_ge_1.2R": 0.644, "no_T1": 0.0, "agree_v58": 0.777}
+  R3   {"blocking": 21.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 0.0], "gap_As_p25": 0.03, "gap_As_med": 0.59, "room_R_med": 3.1, "room_ge_1.2R": 0.614, "no_T1": 0.0, "agree_v58": 0.942}
+  R4   {"blocking": 17.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 0.0], "gap_As_p25": 0.17, "gap_As_med": 1.12, "room_R_med": 6.44, "room_ge_1.2R": 0.644, "no_T1": 0.0, "agree_v58": 0.762}
+== xrp_h4.jsonl closes 66
+  V58  {"blocking": 15.5, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.07, "gap_As_med": 0.63, "room_R_med": 0.21, "room_ge_1.2R": 0.189, "no_T1": 0.0, "agree_v58": 1.0}
+  R1   {"blocking": 13.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [0.0, 1.0], "gap_As_p25": 0.29, "gap_As_med": 1.34, "room_R_med": 1.65, "room_ge_1.2R": 0.591, "no_T1": 0.0, "agree_v58": 0.77}
+  R2   {"blocking": 14.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.18, "gap_As_med": 0.95, "room_R_med": 0.72, "room_ge_1.2R": 0.348, "no_T1": 0.0, "agree_v58": 0.834}
+  R3   {"blocking": 15.0, "pm3_below_above": [1.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.06, "gap_As_med": 0.59, "room_R_med": 0.21, "room_ge_1.2R": 0.189, "no_T1": 0.0, "agree_v58": 0.971}
+  R4   {"blocking": 14.0, "pm3_below_above": [0.0, 0.0], "pm5_below_above": [1.0, 1.0], "gap_As_p25": 0.25, "gap_As_med": 0.99, "room_R_med": 0.72, "room_ge_1.2R": 0.348, "no_T1": 0.0, "agree_v58": 0.823}

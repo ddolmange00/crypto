@@ -20,8 +20,9 @@
 //!   session timeframe. The VP POC (a magnet) is not in the card table, so it is not a member; the
 //!   MO1 session is in no card.
 //! - The naked POC (1H card) is bounded by the card's D1 lookback (the producer has no age expiry).
-//! - Card-scoped parent (lead decision 2026-09-26, OBS-04 view step 7 "grade · blocking = max(자기
-//!   멤버 판정, 부모 판정)" read together with `map.lookback`): the parent verdict a card sees is
+//! - Card-scoped parent (lead decision 2026-09-26, OBS-04 view step 7 "grade = max(자기 멤버 판정,
+//!   부모 판정)" — blocking too under the v58 `TfFloor` arm, D-45 blocking reads own members only —
+//!   read together with `map.lookback`): the parent verdict a card sees is
 //!   the first-layer grade rule re-run on the parent's *card members* and on the reactions of the
 //!   parent's 4H card members (`ZoneRevision::member_reactions`; independent review 2026-09-26:
 //!   no representative-TF gate, no reactions of other timeframes). A first-layer zone keeps its members for its whole

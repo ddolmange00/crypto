@@ -1,6 +1,7 @@
 //! C30-02 (PLAN I23; STRATEGY §3 OBS-04 "활성 레벨·T1·T2", blocking table row "접근 기원
 //! 극점"), target side: counterexamples T63 T64 T65 T66 T77 (geometry only; the room gate is
-//! the scenario layer's).
+//! the scenario layer's). Built under the v58 blocking arm (`tf_floor`): the geometry reads
+//! `view.blocking` whatever rule set it (D-45 table: `views_blocking_d45.rs`).
 mod views_targets_fixture;
 
 use crypto_domain::scenario::{CardKind, SecondTarget, ZoneBand};
@@ -12,8 +13,7 @@ use crypto_map::targets::{ApproachOriginOutcome, FirstTarget, NearerT1, TargetEr
 use crypto_map::targets::{compute_approach_origin, select_nearer_t1, select_targets};
 use crypto_map::views::ViewSet;
 use views_targets_fixture::{
-    Fixture, SUPPORT_AND_RESISTANCE, TestResult, approach_bars, at, leg, no_fatigue, px, vid,
-    window,
+    Fixture, SUPPORT_AND_RESISTANCE, TestResult, approach_bars, at, leg, px, tf_floor, vid, window,
 };
 
 #[test]
@@ -23,7 +23,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         (402, Tf::D1, SwingPivot, High, "112", -20), // near blocking [107, 112]
         (403, Tf::W1, SwingPivot, High, "150", -200), // far blocking [145, 150]
     ];
-    let set = Fixture::small(&rows, &[403])?.build(&no_fatigue())?;
+    let set = Fixture::small(&rows, &[403])?.build(&tf_floor())?;
     let targets = select_targets(&set, vid(&set, 401)?, CardKind::SB, None, None)?;
     let near_minor = FirstTarget::View {
         view_id: vid(&set, 402)?,
@@ -45,7 +45,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
     // Only a blocking=false zone may be passed over: a naked POC in its place is skipped.
     let mut poc_rows = rows;
     poc_rows[1] = (404, Tf::D1, NakedPoc, Center, "110", -20);
-    let poc_set = Fixture::small(&poc_rows, &[403])?.build(&no_fatigue())?;
+    let poc_set = Fixture::small(&poc_rows, &[403])?.build(&tf_floor())?;
     assert!(
         !poc_set
             .read_view(vid(&poc_set, 404)?)
@@ -64,7 +64,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
     // D-43: a 1H swing (< D1) stays on the map but is not blocking, so T1 passes over it.
     let mut ltf_rows = rows;
     ltf_rows[1] = (405, Tf::H1, SwingPivot, High, "112", -20);
-    let ltf_set = Fixture::small(&ltf_rows, &[403])?.build(&no_fatigue())?;
+    let ltf_set = Fixture::small(&ltf_rows, &[403])?.build(&tf_floor())?;
     let ltf_view = ltf_set.read_view(vid(&ltf_set, 405)?).ok_or("1H view")?;
     assert!(!ltf_view.view.blocking, "1H swing is not blocking (D-43)");
     let past_ltf = select_targets(
@@ -92,7 +92,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
 
 #[test]
 fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> TestResult {
-    let set = Fixture::small(&SUPPORT_AND_RESISTANCE, &[502])?.build(&no_fatigue())?;
+    let set = Fixture::small(&SUPPORT_AND_RESISTANCE, &[502])?.build(&tf_floor())?;
     let bars = approach_bars(129, 107)?;
     let outcome = compute_approach_origin(&set, &window(CardKind::SB, &bars))?;
     let ApproachOriginOutcome::Candidate(origin) = outcome else {
@@ -126,7 +126,7 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
     // provisional target — the origin stays the rejection card's T1 instead of vanishing.
     let mut rows = SUPPORT_AND_RESISTANCE.to_vec();
     rows.push((503, Tf::H1, SwingPivot, High, "129", -6));
-    let confirmed_set = Fixture::small(&rows, &[502])?.build(&no_fatigue())?;
+    let confirmed_set = Fixture::small(&rows, &[502])?.build(&tf_floor())?;
     let kept = compute_approach_origin(&confirmed_set, &window(CardKind::SB, &bars))?;
     let ApproachOriginOutcome::Candidate(kept_origin) = kept else {
         return Err(format!("expected the origin to stay a candidate, got {kept:?}").into());
@@ -144,7 +144,7 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
 
 #[test]
 fn t65_breakout_cards_do_not_use_the_approach_origin() -> TestResult {
-    let set = Fixture::small(&SUPPORT_AND_RESISTANCE, &[502])?.build(&no_fatigue())?;
+    let set = Fixture::small(&SUPPORT_AND_RESISTANCE, &[502])?.build(&tf_floor())?;
     let bars = approach_bars(129, 107)?;
     for kind in [CardKind::RB, CardKind::SX] {
         let outcome = compute_approach_origin(&set, &window(kind, &bars))?;
@@ -173,7 +173,7 @@ fn t65_breakout_cards_do_not_use_the_approach_origin() -> TestResult {
 #[test]
 fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
     let base = Fixture::small(&SUPPORT_AND_RESISTANCE, &[502])?;
-    let policy = no_fatigue();
+    let policy = tf_floor();
     let blue_sky_leg = leg("100", "160")?;
     let base_set = base.build(&policy)?;
     // The anchor view keeps its id in every rebuild below (same anchor member).
@@ -210,7 +210,11 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
     let far = base.build_with_new_member((505, Tf::D1, SwingPivot, High, "170", -1), &policy)?;
     assert_eq!(detect(&far), None, "a view beyond T1 does not change T1");
     let ltf = base.build_with_new_member((506, Tf::H1, SwingPivot, High, "125", -1), &policy)?;
-    assert_eq!(detect(&ltf), None, "a 1H swing is not blocking (D-43) and does not change T1");
+    assert_eq!(
+        detect(&ltf),
+        None,
+        "a 1H swing is not blocking (D-43) and does not change T1"
+    );
     Ok(())
 }
 
@@ -229,7 +233,7 @@ fn t77_nearest_of_four_mixed_blocking_kinds_is_t1() -> TestResult {
             (704, Tf::D1, PeriodHigh, High, text[1].as_str(), -27),
             (705, Tf::D1, VolumeHvn, Center, text[2].as_str(), -10),
         ];
-        let set = Fixture::small(&rows, &[704])?.build(&no_fatigue())?;
+        let set = Fixture::small(&rows, &[704])?.build(&tf_floor())?;
         let bars = approach_bars(place(3), 107)?;
         let outcome = compute_approach_origin(&set, &window(CardKind::SB, &bars))?;
         let ApproachOriginOutcome::Candidate(origin) = outcome else {

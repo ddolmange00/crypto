@@ -11,8 +11,16 @@
 //! - A member is MAJOR for a period level or pivot with TF ≥ D1 or a MAJOR parent zone, so an
 //!   sTF-TF swing member is MINOR exactly when its parent is (fatigue candidates).
 //! - A VP POC that is not naked is a magnet (OBS-03 #2), not a blocking-table row: not blocking.
+//! - Blocking follows `map.blocking_rule`. D-45 (default): a view blocks by its own members only —
+//!   ≥ `min_htf_swings` swing pivots of TF ≥ max(sTF, D1) or one of TF ≥ W1. The OBS-04 parent clause
+//!   ("max(자기 멤버 판정, 부모 판정)") keeps deciding the grade, not blocking: a first-layer parent
+//!   carries members that lie in its other views or outside every card lookback, so its producer
+//!   row would re-block a view none of whose own members is an obstacle. The v58 `TfFloor` arm keeps
+//!   the member table of [`is_member_blocking`] and the parent clause.
 //! - `MajorOnly` arm: "single" = exactly one swing member above sTF in the view; it blocks only if
-//!   the view is MAJOR. The parent verdict is still OR-ed ("max(자기 멤버 판정, 부모 판정)").
+//!   the view is MAJOR. Under `TfFloor` the parent verdict is still OR-ed. Under D-45 the arm
+//!   changes nothing: a swing cluster always holds a D1+ pivot, which makes the view MAJOR
+//!   (`evaluate_member_grade`), so the arm is meaningful only with `TfFloor`.
 //! - The MO1 degradation lowers the output grade only; blocking, the arm and the fatigue filter
 //!   read grades before it, so a missing MO1 layer never removes an obstacle.
 //! - τ counts closes of sTF bars opened after the formation bar; the bars must start at or before
@@ -28,7 +36,7 @@ use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
 
 use crate::member::{MapMember, MemberSource};
-use crate::policy::{ChurnRule, MajorRule, MapPolicy, SingleHtfPivotBlocking};
+use crate::policy::{BlockingRule, ChurnRule, MajorRule, MapPolicy, SingleHtfPivotBlocking};
 use crate::views::{ViewScales, compute_member_band, member_order_key};
 
 /// Why member selection or a blocking / grade verdict was refused.
@@ -100,10 +108,11 @@ pub const fn apply_mo1_degradation(grade: Grade, mo1: Mo1Status) -> Grade {
     }
 }
 
-/// Blocking table row of one member. Swing and HVN members block only at TF ≥ max(sTF, D1): anchors
-/// and targets are the higher-TF map; 1H/4H structure stays on the map as non-blocking views
-/// (decision 2026-10-07 ①, OBS-04 blocking table; room ≥ 1.2R share 61% vs 17% in
-/// `session_20261007_zero_trade_design_audit_assets/level_confirm_study.txt`).
+/// Blocking table row of one member under the v58 `TfFloor` arm. Swing and HVN members block only at
+/// TF ≥ max(sTF, D1): anchors and targets are the higher-TF map; 1H/4H structure stays on the map as
+/// non-blocking views (decision 2026-10-07 ①, OBS-04 blocking table; room ≥ 1.2R share 61% vs 17% in
+/// `session_20261007_zero_trade_design_audit_assets/level_confirm_study.txt`). The D-45 default is
+/// a view rule ([`is_strong_swing_cluster`]).
 pub fn is_member_blocking(member: &MapMember, stf: Tf) -> bool {
     match member.source {
         MemberSource::SwingPivot | MemberSource::VolumeHvn => member.tf >= stf.max(Tf::D1),
@@ -359,7 +368,8 @@ pub struct ViewVerdict {
     pub blocking: bool,
 }
 
-/// grade · blocking = max(own members, parent); churn (arm) clears blocking; MO1 lowers the grade.
+/// grade = max(own members, parent); blocking = the `map.blocking_rule` table (D-45: own members
+/// only; v58 `TfFloor`: max(own members, parent)); churn (arm) clears blocking; MO1 lowers the grade.
 pub fn evaluate_view_verdict(
     input: &VerdictInput<'_>,
     policy: &MapPolicy,
@@ -376,13 +386,17 @@ pub fn evaluate_view_verdict(
         raw_grade = Grade::Major;
     }
     let arm = policy.single_htf_pivot_blocking;
-    let own_blocking = is_own_blocking(input.members, input.stf, raw_grade, arm);
+    let rule = policy.blocking_rule;
+    let own_blocking = is_own_blocking(input.members, input.stf, raw_grade, arm, rule);
+    // v58: a first-layer parent carries its producer row only; D-43 holds it to the same D1 floor.
+    // D-45 reads the view's own members only (module doc).
+    let parent_blocking = rule == BlockingRule::TfFloor
+        && view_parent.blocking
+        && view_parent.tf >= input.stf.max(Tf::D1);
     let churned = is_churned(input, policy.churn)?;
     Ok(ViewVerdict {
         grade: apply_mo1_degradation(raw_grade, input.mo1),
-        // A first-layer parent carries its producer row only; D-43 holds it to the same D1 floor.
-        blocking: (own_blocking || (view_parent.blocking && view_parent.tf >= input.stf.max(Tf::D1)))
-            && !churned,
+        blocking: (own_blocking || parent_blocking) && !churned,
     })
 }
 
@@ -415,21 +429,41 @@ fn is_htf_pivot(member: &MapMember, stf: Tf) -> bool {
     member.source == MemberSource::SwingPivot && member.tf > stf
 }
 
+/// D-45 swing cluster: ≥ `min_htf_swings` swing pivots of TF ≥ max(sTF, D1) or one of TF ≥ W1.
+pub fn is_strong_swing_cluster(members: &[MapMember], stf: Tf, min_htf_swings: u32) -> bool {
+    let swings = || {
+        members
+            .iter()
+            .filter(|member| member.source == MemberSource::SwingPivot)
+    };
+    let htf = swings()
+        .filter(|member| member.tf >= stf.max(Tf::D1))
+        .count();
+    swings().any(|member| member.tf >= Tf::W1) || htf >= min_htf_swings as usize
+}
+
 fn is_own_blocking(
     members: &[MapMember],
     stf: Tf,
     grade: Grade,
     arm: SingleHtfPivotBlocking,
+    rule: BlockingRule,
 ) -> bool {
     let htf_pivots = members
         .iter()
         .filter(|member| is_htf_pivot(member, stf))
         .count();
     let gate_single = arm == SingleHtfPivotBlocking::MajorOnly && htf_pivots == 1;
-    members.iter().any(|member| {
-        let gated = gate_single && is_htf_pivot(member, stf) && grade == Grade::Minor;
-        is_member_blocking(member, stf) && !gated
-    })
+    match rule {
+        BlockingRule::SwingCluster { min_htf_swings } => {
+            is_strong_swing_cluster(members, stf, min_htf_swings)
+                && !(gate_single && grade == Grade::Minor)
+        }
+        BlockingRule::TfFloor => members.iter().any(|member| {
+            let gated = gate_single && is_htf_pivot(member, stf) && grade == Grade::Minor;
+            is_member_blocking(member, stf) && !gated
+        }),
+    }
 }
 
 /// `map.churn` on: ≥ `min_crossings` crossings of `[lo − ε, hi + ε]` by the last `window_bars`

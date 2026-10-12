@@ -13,8 +13,8 @@ use crypto_map::blocking::{BlockingError, ExclusionReason, Mo1Status, evaluate_m
 use crypto_map::member::AnchorKind::{Center, High, Low};
 use crypto_map::member::MapMember;
 use crypto_map::member::MemberSource::{PeriodClose, SwingPivot};
-use crypto_map::policy::MapPolicy;
-use crypto_map::targets::{TargetError, select_active_levels, select_targets};
+use crypto_map::policy::{BlockingRule, MapPolicy};
+use crypto_map::targets::{ActiveLevels, TargetError, select_active_levels, select_targets};
 use crypto_map::views::ViewSet;
 use views_targets_fixture::{
     Fixture, STACKED, T, TestResult, at, flat_bars, leg, no_fatigue, px, stacked, vid,
@@ -24,10 +24,13 @@ use views_targets_fixture::{
 fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() -> TestResult {
     use Grade::{Major, Minor};
     use RelativePosition::{Above, Below, Inside};
-    let policy = MapPolicy::v3_initial();
+    // v58 arm (D-43 table): only views holding a D1+ member (W1/MO1 period close, D1 PDH,
+    // W1/MO1 period high, D1 pivot) block; 1H/4H-only views stay on the map as non-blocking.
+    let policy = MapPolicy {
+        blocking_rule: BlockingRule::TfFloor,
+        ..MapPolicy::v3_initial()
+    };
     let set = stacked()?.build(&policy)?;
-    // Blocking since D-43: only views holding a D1+ member (W1/MO1 period close, D1 PDH,
-    // W1/MO1 period high, D1 pivot); 1H/4H-only views stay on the map as non-blocking.
     let expected = [
         (104, "76565.95", "77149.8", Major, Above, true), // Zlow: 77,149.8 fragment absorbed
         (114, "77149.8", "77783.25", Major, Inside, false), // Ztop: 4H ≥ 2 ∧ 1.2·ATR_4H, no D1+
@@ -81,13 +84,35 @@ fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() ->
     reversed.parents.reverse();
     let again = reversed.build(&policy)?;
     assert_eq!(format!("{set:?}"), format!("{again:?}"));
+    // D-45 (default): the fixture leaves the W1 pivots out and holds one D1 pivot (81,500), so no
+    // view is a swing cluster — same views, grades and positions, none blocking.
+    let d45 = stacked()?.build(&MapPolicy::v3_initial())?;
+    assert_eq!(d45.views.len(), set.views.len());
+    for (new, old) in d45.views.iter().zip(&set.views) {
+        assert_eq!(
+            (new.view.view_id, new.view.lo, new.view.hi, new.view.grade),
+            (old.view.view_id, old.view.lo, old.view.hi, old.view.grade)
+        );
+        assert!(!new.view.blocking, "{:?}", new.view.view_id);
+    }
+    assert_eq!(
+        select_active_levels(&d45, px("77349")?),
+        ActiveLevels {
+            below: None,
+            above: None
+        }
+    );
     Ok(())
 }
 
 #[test]
 fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
-    let set = stacked()?.build(&MapPolicy::v3_initial())?;
-    // FX-0918-A under D-43: the 1H/4H-only Ztop (114) is no anchor, so the active pair is the
+    let tf_floor = MapPolicy {
+        blocking_rule: BlockingRule::TfFloor,
+        ..MapPolicy::v3_initial()
+    };
+    let set = stacked()?.build(&tf_floor)?;
+    // FX-0918-A under D-43 (v58 arm): the 1H/4H-only Ztop (114) is no anchor, so the active pair is the
     // D1+ Zlow (104) below and the MO1 close (121) above — at 77,349 and at 78,000 alike.
     for price in ["77349", "78000"] {
         let active = select_active_levels(&set, px(price)?);

@@ -116,6 +116,41 @@ pub enum SingleHtfPivotBlocking {
     MajorOnly,
 }
 
+/// `map.blocking_rule` (STRATEGY D-45 · OBS-04 blocking table): which views are obstacles — the
+/// anchors, T1 and T2 of the scenario layer. Every other view stays on the map (LSM, management,
+/// trigger structure, desk references). `view.blocking` also feeds trend location (`near_major`,
+/// `room_up/down`, `trend/location.rs`), hence maturity EXHAUSTED, card rank and the MGMT-03
+/// ¬EXHAUSTED pyramid gate, and the R17 new-blocking snapshot — fewer blocking views move those too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BlockingRule {
+    /// D-45 (default): a view blocks when its own members hold ≥ `min_htf_swings` confirmed swing
+    /// pivots of TF ≥ max(sTF, D1), or one of TF ≥ W1 — the swing-cluster half of the desk level
+    /// hierarchy reviewed 2026-10-07 (D1/W1 pivot weight 1/2, a zone needs weight ≥ 2). Period
+    /// levels, VP HVN / POC and naked POC never block. Evidence
+    /// (`session_20261012_map_hierarchy.md`): on RES-V3-01 without B08 (BTC·ETH·SOL·XRP, 2022-08 ~
+    /// 2025-03, ~11k touches) no level class, confluence count, 1-year volume share, trend alignment or
+    /// prior-hold record stopped price more often than random prices under the same touch rule, so
+    /// obstacles are kept to the structure a trader draws (≈ 1 per side within ±5%, 11-day CORE5
+    /// map dump) instead of every D1+ member (v58: 5~8.5 within ±5%). `min_htf_swings` = 2 is the
+    /// cluster definition, `# unverified initial` as a threshold.
+    SwingCluster { min_htf_swings: u32 },
+    /// v58 (D-43): every swing / HVN member of TF ≥ max(sTF, D1), every period level of TF ≥ D1,
+    /// and a blocking first-layer parent of TF ≥ max(sTF, D1). Kept as an arm (comparison).
+    TfFloor,
+}
+
+impl BlockingRule {
+    /// D-45 initial value.
+    pub const D45: BlockingRule = BlockingRule::SwingCluster { min_htf_swings: 2 };
+
+    /// The D-45 default is identified by the engine version (v59) and not serialized, so the
+    /// baseline policy bytes (config hash) do not change; the v58 arm serializes.
+    fn is_default(&self) -> bool {
+        *self == Self::D45
+    }
+}
+
 /// `map.major_rule` (OBS-04 "등급과 합류"): MAJOR ⇔ a member with TF ≥ D1 (period level or pivot)
 /// ∨ (4H members ≥ `min_h4_members` ∧ reaction ≥ `min_reaction_h4_atr` · ATR_4H) ∨ parent MAJOR.
 /// §12 writes "4H 터치 ≥ 2" where OBS-04 writes "4H 구성원 ≥ 2"; OBS-04 (§3, the semantic owner)
@@ -168,6 +203,9 @@ pub struct MapPolicy {
     pub churn: ChurnRule,
     /// `map.single_htf_pivot_blocking` strict.
     pub single_htf_pivot_blocking: SingleHtfPivotBlocking,
+    /// `map.blocking_rule` swing cluster (D-45; arm: v58 TF floor).
+    #[serde(skip_serializing_if = "BlockingRule::is_default")]
+    pub blocking_rule: BlockingRule,
     /// `map.level_scope` D1 and above (ablation ①: 4H · 1H only).
     #[serde(skip_serializing_if = "LevelScope::is_default")]
     pub level_scope: LevelScope,
@@ -236,6 +274,7 @@ impl MapPolicy {
             fatigue_tau_max: Some(3),
             churn: ChurnRule::Off,
             single_htf_pivot_blocking: SingleHtfPivotBlocking::Strict,
+            blocking_rule: BlockingRule::D45,
             level_scope: LevelScope::D1AndAbove,
             zone_geometry: ZoneGeometry::StfProjection,
             near_major: hundredths(100),
@@ -339,6 +378,19 @@ pub struct TrendPolicy {
     /// does not depend on how much older history the caller passes). Arm A
     /// `market_data/indicators.py:526` `EMA_WARMUP_FACTOR` · `:588-597` `warmed_ema`.
     pub ema_warmup_factor: u32,
+    /// W1 warm-up factor 1 (engine v59): `ema_warmup_factor × ema_slow` = 150 weeks contradicted
+    /// `map.min_history` W1 = 52 (OBS-02) — the W1 direction, the `map_bias` fallback when D1 has
+    /// none, first appeared 2024-06-17 in replays over a lake starting 2021-08 and would appear
+    /// 2026-07-20 live (`session_20261012_trend_logic_review.md` §1-6). 1 × 50 = 50 weeks ≤ 52.
+    /// `# unverified initial`.
+    pub w1_ema_warmup_factor: u32,
+    /// Holes of at most this many missing bars do not cut the trailing close run the EMA, slope
+    /// and ER read (engine v59; the missing bar is not synthesised — the closes on both sides are
+    /// read as one series, OBS-02 "1m 갭을 몰래 메우지 않는다" holds). Before, one missing 1m bar
+    /// made its D1 bar GAPPED and the D1 direction UNKNOWN for 149 days (XRP 2023-11-30 12:35, the
+    /// only lake gap in BTC·ETH·SOL·XRP 2021-08 ~ 2025-03; trend_logic_review §1-5). Swing pivots
+    /// still never confirm across a hole. 1 bar, `# unverified initial`.
+    pub max_bridged_gap_bars: u32,
     /// Least-squares slope window in bars (the ATR-normalised slope of STATE-01 ①) = the Arm A
     /// SHORT trend-angle horizon (`market_data/horizons.py:172-180` `TREND_ANGLE`, the R3 §2
     /// range medians): 1H 3 days = 72 · 4H 6 days = 36 · D1 45 days = 45 · 15m 16 h = 64 ·
@@ -391,6 +443,8 @@ impl TrendPolicy {
             ema_fast: 20,
             ema_slow: 50,
             ema_warmup_factor: 3,
+            w1_ema_warmup_factor: 1,
+            max_bridged_gap_bars: 1,
             slope_bars: BarsPerTf {
                 mo1: None,
                 w1: Some(30),

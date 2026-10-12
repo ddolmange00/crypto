@@ -22,8 +22,10 @@
 //!   magnitude, so no flat-slope threshold is introduced (none exists in the canon or Arm A).
 //!
 //! Decisions (canon silent), besides those in the submodules:
-//! - EMA, slope and ER read the trailing contiguous run only (a GAPPED or missing interval is not
-//!   bridged); ATR_TF is [`compute_wilder_atr`] with `map.atr` on the whole prefix (it skips holes).
+//! - EMA, slope and ER read the trailing run of closes, where a hole of at most
+//!   `max_bridged_gap_bars` missing bars does not cut the run (no bar is synthesised; engine v59,
+//!   [`compute_tail_start`]); ATR_TF is [`compute_wilder_atr`] with `map.atr` on the whole prefix
+//!   (it skips holes). W1 EMAs warm up over `w1_ema_warmup_factor × period` closes.
 //! - The slope is linear least squares on closes (Arm A `indicators.py` `normalized_slope`), not
 //!   the Arm A log-price regression: the kernel has no `ln` (ARCHITECTURE §5-4) and only the sign is
 //!   used.
@@ -132,13 +134,18 @@ pub fn assess_trend(
     let slope_bars = policy.slope_bars.get(tf).ok_or(undefined("slope_bars"))?;
     let bars = select_confirmed_prefix(bars, tf, decision_at)?;
     let atr = compute_wilder_atr(bars, map.atr_period)?;
-    let tail_start = compute_runs(bars)?.last().map_or(0, |run| run.0);
+    let tail_start = compute_tail_start(bars, policy.max_bridged_gap_bars)?;
+    let warmup = if tf == Tf::W1 {
+        policy.w1_ema_warmup_factor
+    } else {
+        policy.ema_warmup_factor
+    };
     let tail_px: Vec<Px> = bars[tail_start..].iter().map(|bar| bar.close).collect();
     let tail: Vec<f64> = tail_px.iter().map(|close| close.to_f64()).collect();
     let structure = build_structure(bars, usize::try_from(k).unwrap_or(usize::MAX))?;
     let readings = DirectionReadings {
-        ema_fast: compute_warmed_ema(&tail, policy.ema_fast, policy.ema_warmup_factor),
-        ema_slow: compute_warmed_ema(&tail, policy.ema_slow, policy.ema_warmup_factor),
+        ema_fast: compute_warmed_ema(&tail, policy.ema_fast, warmup),
+        ema_slow: compute_warmed_ema(&tail, policy.ema_slow, warmup),
         slope_atr_per_bar: compute_ls_slope(&tail, slope_bars)
             .zip(atr)
             .map(|(slope, atr)| slope / atr),
@@ -160,6 +167,32 @@ pub fn assess_trend(
         health: evaluate_health(&health_readings),
         health_readings,
     })
+}
+
+/// Start of the trailing close run: contiguous runs separated by a hole of at most `max_gap`
+/// missing bars of a fixed-interval TF are read as one run (module doc); MO1 (no fixed interval)
+/// never bridges.
+pub fn compute_tail_start(bars: &[Bar], max_gap: u32) -> Result<usize, TrendError> {
+    let runs = compute_runs(bars)?;
+    let Some(&(mut start, _)) = runs.last() else {
+        return Ok(0);
+    };
+    for pair in runs.windows(2).rev() {
+        let (before, after) = (pair[0], pair[1]);
+        if after.0 != start {
+            break;
+        }
+        let (last, next) = (&bars[before.1 - 1], &bars[after.0]);
+        let Some(interval) = last.tf.fixed_interval() else {
+            break;
+        };
+        let hole = next.open_time.0 - last.close_time()?.0;
+        if interval.0 <= 0 || hole % interval.0 != 0 || hole / interval.0 > i64::from(max_gap) {
+            break;
+        }
+        start = before.0;
+    }
+    Ok(start)
 }
 
 /// The bars closed by `decision_at` (a prefix: bars ascend), validated.

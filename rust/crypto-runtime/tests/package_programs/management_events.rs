@@ -130,7 +130,9 @@ fn b_actual_break_void_blocks_when_without_suppressing_checkpoint_exit() -> Fall
         config.config_hash,
         Some(Expression::Not(Box::new(when("break_void")))),
     )?;
-    let state = state_for(&config, CardKind::RB)?;
+    let mut state = state_for(&config, CardKind::RB)?;
+    // T below the mark, so the R12 checkpoint can only EXIT (the pre-v59 anchor fallback band).
+    kernel_fixture::pin_passed_target(&mut state, 100.0)?;
     // Own ACCEPT first; the flipped original geometry then breaks, dwells DEAD and emits L13.
     let mut bars = hours(&[99.5, 99.5, 97.5, 98.3, 98.3, 98.3, 98.3])?;
     // Actual intrabar TOUCH precedes the confirmed break; an L03 price gap is not this proof.

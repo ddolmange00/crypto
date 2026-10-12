@@ -872,7 +872,7 @@ export async function startDesk() {
       const end = new Date(S.BTC.lakeEnd * 1000), d2 = end.toISOString().slice(0, 10), d1 = new Date(end.getTime() - 11 * 86400e3).toISOString().slice(0, 10);
       $('#btForm').innerHTML = `<label class="faint" style="font-size:12.5px">기간(UTC, 최대 31일 · 레이크 봉인 ${d2}까지)</label><div style="display:flex;gap:8px;align-items:center"><input type="date" id="btFrom" value="${d1}" class="btn"> → <input type="date" id="btTo" value="${d2}" class="btn"></div>
         <label class="faint" style="font-size:12.5px">심볼</label><div class="chips" id="btSyms">${SYMS.map(s => `<button class="st" data-bts="${s}" aria-pressed="true"><b>${s}</b></button>`).join('')}</div>
-        <label class="faint" style="font-size:12.5px">레지스트리</label><div class="seg" id="btReg"><button data-reg="draft" aria-pressed="true">초안(메이저 1.0.11)</button><button data-reg="operating">운영</button></div>
+        <label class="faint" style="font-size:12.5px">레지스트리</label><div class="seg" id="btReg"><button data-reg="draft" aria-pressed="true">초안(메이저 1.0.12)</button><button data-reg="operating">운영</button></div>
         <button class="btn pri" id="btGo" style="justify-self:start">백테스트 실행</button><p class="faint" id="btMsg" style="font-size:12.5px">재생은 낮은 우선순위로 돌고, 3일 ≈ 3분 · 11일 ≈ 12분 걸립니다(디버그 빌드). 홀드아웃 잠금 구간은 엔진이 거부합니다.</p>`;
       $('#btSyms').addEventListener('click', e => { const b = e.target.closest('[data-bts]'); if (b) b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true')); });
       $('#btReg').addEventListener('click', e => { const b = e.target.closest('[data-reg]'); if (b) $$('#btReg button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); });

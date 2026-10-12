@@ -36,7 +36,7 @@ use crypto_runtime::chain::DurableTransition;
 use crypto_runtime::dump::book::BarBook;
 use crypto_runtime::kernel::commitment::{GrantedMarginBook, GrantedMarginSource};
 use crypto_runtime::kernel::event::{EnvelopeFacts, EventPayload, StepPayloads, build_envelope};
-use crypto_runtime::kernel::state::{CampaignState, CampaignStepFacts, DecisionState};
+use crypto_runtime::kernel::state::{CampaignState, CampaignStepFacts, DecisionState, TargetPin};
 use crypto_runtime::kernel::{FaultPlan, KernelConfig, KernelPolicies};
 use crypto_runtime::perf::campaign::build_spec;
 use crypto_runtime::replay::kernel_run::{KernelRunSpec, TapeStep};
@@ -257,6 +257,26 @@ pub fn synthetic_card(spec: &LongCampaign, geometry: EpisodeGeom) -> Fallible<Sc
         created_at: Ts(spec.first_minute),
         revised_at: Ts(spec.first_minute),
     })?)
+}
+
+/// Pins the synthetic campaign's management target at `[entry − 2, entry − 1]`: a T the mark has
+/// already passed (room_now < 0 for the long). Before engine v59 an unpinned campaign fell back to
+/// its entry anchor, which is exactly that band; tests of the passed-target branches (R12 HOLD
+/// impossible) pin it explicitly instead (`manage/facts.rs::read_target_band`).
+pub fn pin_passed_target(state: &mut DecisionState, entry: f64) -> Fallible<()> {
+    let campaign = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
+    campaign.target = Some(TargetPin {
+        view_id: ViewId {
+            level_id: LevelId(12),
+            sub_index: 0,
+        },
+        zone: crypto_domain::scenario::ZoneBand {
+            lo: px(entry - 2.0),
+            hi: px(entry - 1.0),
+        },
+        eps: px(0.25),
+    });
+    Ok(())
 }
 
 /// What a synthetic long campaign holds.

@@ -95,7 +95,8 @@ fn hold_checkpoint_fires_at_the_horizon_and_reduces_to_the_runner_fraction_once(
     // `mgmt.horizon_bars` scaled to two 1H bars so the fixture stays short (the policy struct is
     // the only place the number lives, PARAM-00).
     config.policies.checkpoint.horizon_bars = StfTable { h1: 2, h4: 2 };
-    let state = held_long(&config, 10 * E8)?;
+    let mut state = held_long(&config, 10 * E8)?;
+    pin_passed_target(&mut state, 100.0)?;
     let (run, after) = run_synthetic(&config, &flat_bars(4 * 60)?, &[], state)?;
     let intents = manage_intents(&run);
     let r12: Vec<_> = intents

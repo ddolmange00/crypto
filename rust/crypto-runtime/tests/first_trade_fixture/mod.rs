@@ -31,6 +31,11 @@ pub fn config() -> Fallible<KernelConfig> {
     // unverified initial: synthetic capital scarcity; both requests fit separately,
     // but the existing common allocation must rank one out. No approval guard changes.
     config.policies.risk.r_fraction = crypto_domain::num::Rate(15_000_000);
+    // F-1's synthetic history anchors on single D1 pivots, which block only under the v58 table;
+    // the kernel contracts its users exercise (orders, kill latch, recovery, partial fills) do not
+    // depend on the blocking rule, so the fixture keeps the v58 arm. D-45 itself is tested in
+    // `crypto-map/tests/views_blocking_d45.rs`.
+    config.policies.map.blocking_rule = crypto_map::policy::BlockingRule::TfFloor;
     let loaded = load_bundle_catalog(&kernel_fixture::repo_root().join("strategies"))?;
     let mut catalog = BundleCatalog::default();
     let mut active = Vec::new();

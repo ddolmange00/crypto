@@ -18,7 +18,7 @@ use crypto_map::blocking::Mo1Status;
 use crypto_map::member::AnchorKind::{self, Center, High, Low};
 use crypto_map::member::MapMember;
 use crypto_map::member::MemberSource::{self, NakedPoc, PeriodClose, PeriodHigh, SwingPivot};
-use crypto_map::policy::MapPolicy;
+use crypto_map::policy::{BlockingRule, MapPolicy};
 use crypto_map::targets::{ApproachWindow, ConfirmedLeg};
 use crypto_map::views::{ViewInput, ViewSet, build_zone_views};
 
@@ -286,6 +286,17 @@ pub fn no_fatigue() -> MapPolicy {
     MapPolicy {
         fatigue_tau_max: None,
         ..MapPolicy::v3_initial()
+    }
+}
+
+/// [`no_fatigue`] under the v58 blocking table (`map.blocking_rule = TfFloor`): every D1+ swing,
+/// HVN and period member blocks. The target-geometry counterexamples (T63~T66 · T77) are built on
+/// single D1/W1 members; they test the T1/T2 contract, which reads `view.blocking` whatever rule set
+/// it (the D-45 table has its own tests in `views_blocking_d45.rs`).
+pub fn tf_floor() -> MapPolicy {
+    MapPolicy {
+        blocking_rule: BlockingRule::TfFloor,
+        ..no_fatigue()
     }
 }
 

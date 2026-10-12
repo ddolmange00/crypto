@@ -104,7 +104,12 @@ use crate::strategy_registry::bootstrap::RegistrySetup;
 // v57: room re-checks per stage at p* (no card-level review block), TRIGGERED retires SCOUT and a
 // lapsed CONFIRMATION, creation reads the re-keyed view, stablecoin rows live one publication cycle.
 // v58: swing/HVN blocking (anchors, T1) needs TF ≥ max(sTF, D1); emergency margin 0.1·A_pin.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v58";
+// v59: a view blocks only as a swing cluster (≥ 2 D1+ swing pivots or one W1) of its own members;
+// period levels and VP nodes stay on the map without blocking (D-45). A campaign without a pinned
+// T1 view (SB/RF approach-origin T1) manages against the card's T1, never the entry anchor; such a
+// target is PROVISIONAL for PYRAMID and counts as reached by price. Trend (D-46): a 1-bar hole no
+// longer cuts the EMA/slope/ER run; W1 EMAs warm up over 1 × period.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v59";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

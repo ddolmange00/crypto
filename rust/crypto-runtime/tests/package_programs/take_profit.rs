@@ -21,6 +21,18 @@ fn exercise_tactical(
     alignment: Alignment,
     change: impl FnOnce(&mut crypto_scenario::recipe::package::RecipePackage),
 ) -> Fallible<serde_json::Value> {
+    exercise_tactical_on(owner_id, alignment, false, change)
+}
+
+/// `provisional`: T1 is the SB/RF approach-origin band `[110, 111]` (no view, so the campaign has
+/// no `TargetPin`) instead of the pinned view at the same band; the resting TACTICAL and its fill
+/// must be the same, never priced off the entry anchor `[98, 99]` on the stop side.
+fn exercise_tactical_on(
+    owner_id: &str,
+    alignment: Alignment,
+    provisional: bool,
+    change: impl FnOnce(&mut crypto_scenario::recipe::package::RecipePackage),
+) -> Fallible<serde_json::Value> {
     use kernel_fixture::{CAMPAIGN, HOUR, LongCampaign, MINUTE, SYNTH_START};
     let mut config = kernel_fixture::synthetic_config()?;
     config.package_registry =
@@ -72,18 +84,23 @@ fn exercise_tactical(
     fields.pin.package = Some(Box::new(pin.clone()));
     fields.pin.recipe_versions = vec![owner.clone()];
     fields.allowed_recipes = vec![owner.recipe_id.clone()];
+    let t1_view = match fields.targets.t1 {
+        FirstTargetRef::View { view_id } => view_id,
+        _ => return Err("fixture requires view target".into()),
+    };
+    let t1_band = ZoneBand {
+        lo: kernel_fixture::px(110.0),
+        hi: kernel_fixture::px(111.0),
+    };
+    if provisional {
+        fields.targets.t1 = FirstTargetRef::ApproachOrigin { band: t1_band };
+    }
     c.card = ScenarioCard::try_from(fields)?;
     c.alignment = alignment;
     c.fill_unmanaged = true;
-    c.target = Some(TargetPin {
-        view_id: match c.card.targets.t1 {
-            FirstTargetRef::View { view_id } => view_id,
-            _ => return Err("fixture requires view target".into()),
-        },
-        zone: ZoneBand {
-            lo: kernel_fixture::px(110.0),
-            hi: kernel_fixture::px(111.0),
-        },
+    c.target = (!provisional).then_some(TargetPin {
+        view_id: t1_view,
+        zone: t1_band,
         eps: kernel_fixture::px(0.1),
     });
     let protection = c.protection.ok_or("protection")?;
@@ -283,6 +300,20 @@ fn actual_pinned_take_profit_contract_books_tactical_and_preserves_common_runner
                 serde_json::json!(["TOUCH", "T1_NEAR_REJECT", "REJECT", "BREAK_FAIL"])
             );
         }
+    }
+    Ok(())
+}
+
+/// A rejection card whose T1 is the provisional approach-origin band has no `TargetPin`; the
+/// resting TACTICAL must still sit at that T1 (`110.1`), not at the entry anchor `[98, 99]` below
+/// the entry (2026-10-12: an ETH H4 RF short's take-profit rested above its entry and booked a
+/// loss as `TACTICAL_TP`).
+#[test]
+fn provisional_t1_tactical_take_profit_rests_at_t1_not_at_the_entry_anchor() -> Fallible<()> {
+    // Owner A = the SB card (rejection); RB/SX cards never take the approach origin (T65).
+    for alignment in [Alignment::With, Alignment::Neutral, Alignment::Against] {
+        let receipt = exercise_tactical_on("A", alignment, true, |_| {})?;
+        assert!(receipt["refusal"].is_null());
     }
     Ok(())
 }

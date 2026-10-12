@@ -18,7 +18,8 @@
 //!   writes "4H 터치" (policy.rs `MajorRule`). There is no parent at the first layer.
 //! - Blocking = the zone's producer rows of the OBS-04 blocking table before the sTF test and the
 //!   `map.single_htf_pivot_blocking` arm, which the views apply: swing and period levels yes, VP
-//!   only with an HVN member (the table does not list the POC), naked POC no.
+//!   only with an HVN member (the table does not list the POC), naked POC no. Only the v58
+//!   `map.blocking_rule = TfFloor` arm reads it; D-45 views block by their own members.
 //! - Strength `(TF 등급, 반응 × 유지율, 터치 피로도, 최근성)`: representative TF; largest reaction ×
 //!   held share over the pivot members of the representative TF (0 when the zone has none: no
 //!   reaction evidence, e.g. VP and period zones, whose touches are LSM events, OBS-05); touch

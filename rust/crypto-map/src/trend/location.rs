@@ -44,6 +44,9 @@ pub fn compute_location(
             rule: "A_s and ATR_TF are finite and > 0, the round-trip cost is > 0",
         });
     }
+    // STATE-01 ② "가장 가까운 MAJOR 구역" = MAJOR ∧ blocking views (D-46): under D-45 the MAJOR
+    // non-blocking views (period levels, VP nodes, single D1 pivots) are dense enough to make
+    // `near_major` almost always true, so only the obstacle set counts.
     let majors = || {
         input
             .views

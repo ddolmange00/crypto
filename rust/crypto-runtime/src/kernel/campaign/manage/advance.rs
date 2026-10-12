@@ -38,7 +38,7 @@ use crypto_domain::campaign::{Campaign, CampaignFields, CampaignLifecycle, TEven
 use crypto_domain::ids::{ViewId, canonical_digest};
 use crypto_domain::level::LsmPhase;
 use crypto_domain::num::{Px, Qty};
-use crypto_domain::scenario::ZoneBand;
+use crypto_domain::scenario::{FirstTargetRef, ZoneBand};
 use crypto_domain::symbol::Side;
 use crypto_domain::trend::Maturity;
 use crypto_map::lsm::geometry::compute_zone_eps;
@@ -80,15 +80,9 @@ pub(crate) struct PyramidRead {
     pub path: &'static str,
 }
 
-/// The management target band of `c`.
+/// The management target band of `c` ([`super::facts::read_target_band`]).
 pub(crate) fn target_zone(c: &CampaignState) -> ZoneBand {
-    c.target.map_or(
-        ZoneBand {
-            lo: c.geometry.lo,
-            hi: c.geometry.hi,
-        },
-        |t| t.zone,
-    )
+    super::facts::read_target_band(c).0
 }
 
 /// The domain `Campaign` of `c` at `mark` (the promotion rule's input).
@@ -244,14 +238,20 @@ impl StepCampaign<'_> {
         let protection = c
             .protection
             .ok_or_else(|| manage_error("PYRAMID facts of an unprotected campaign"))?;
-        let target_provisional = c.target.is_some_and(|t| {
-            let lanes = lane.lanes();
-            lanes
-                .iter()
-                .find(|l| l.stf == c.stf)
-                .and_then(|l| l.lsm.read_track(t.view_id))
-                .is_some_and(|track| track.state.phase == LsmPhase::BrokenProv)
-        });
+        // MGMT-03 "T 비PROVISIONAL": a pinned view in BROKEN_PROV, or no pin at all while T is the
+        // card's SB/RF approach-origin band (OBS-04 provisional, no view identity) — pyramids never
+        // price off a provisional target. Without a pin and with a view T1, T is the card's point.
+        let target_provisional = match c.target {
+            Some(t) => {
+                let lanes = lane.lanes();
+                lanes
+                    .iter()
+                    .find(|l| l.stf == c.stf)
+                    .and_then(|l| l.lsm.read_track(t.view_id))
+                    .is_some_and(|track| track.state.phase == LsmPhase::BrokenProv)
+            }
+            None => matches!(c.card.targets.t1, FirstTargetRef::ApproachOrigin { .. }),
+        };
         let room_passes = match self.compute_terms(lane, &c.card)? {
             Some(terms) => {
                 let near = match c.side {

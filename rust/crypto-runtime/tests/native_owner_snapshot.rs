@@ -61,7 +61,7 @@ fn checkpoint_reduction_stays_consumed_after_campaign_restore() -> Fallible<()> 
         last_close: Ts(SYNTH_START + 241 * MINUTE),
         context: &EMPTY_CONTEXT,
     };
-    let state = long_campaign_state(
+    let mut state = long_campaign_state(
         &config,
         &LongCampaign {
             entry: 100.0,
@@ -71,6 +71,8 @@ fn checkpoint_reduction_stays_consumed_after_campaign_restore() -> Fallible<()> 
             first_minute: SYNTH_START,
         },
     )?;
+    // T below the mark: R12 can only REDUCE, then EXIT (the pre-v59 anchor fallback band).
+    pin_passed_target(&mut state, 100.0)?;
     let mut original = Kernel::create(&config, vec![source()], None)?;
     let mut restored = Kernel::create(&config, vec![source()], None)?;
     original.restore_state(state.clone(), HashChain::genesis(&config.run_key), None);

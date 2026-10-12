@@ -90,6 +90,15 @@ impl StepCampaign<'_> {
                 runner_qty: Qty(position.inventory.0 - position.tactical_resting_qty.0),
             },
         )?;
+        // A campaign without a pinned T view gets no T events (the card's SB/RF approach-origin T1
+        // has no LSM track): T counts as reached once the mark reaches the near edge of that T1 or
+        // the resting TACTICAL filled there — the same meaning as TOUCH for a pinned view.
+        let pinless_reached = c.target.is_none()
+            && (c.step_facts.tactical_filled.0 > 0
+                || mark.is_some_and(|m| match c.side {
+                    Side::Long => m >= target.zone.lo,
+                    Side::Short => m <= target.zone.hi,
+                }));
         let memo = EvalMemo {
             stf_close,
             new_stf_trail_swing,
@@ -110,7 +119,7 @@ impl StepCampaign<'_> {
                     | TEvent::Accept
                     | TEvent::RetestHold
                     | TEvent::BreakFail
-            ),
+            ) || pinless_reached,
         };
         let input = ManageInput {
             permissions: crypto_scenario::bundle::management::ManagementPermissions::DENIED,
@@ -219,16 +228,7 @@ impl StepCampaign<'_> {
         stf_bar: Option<StfBar>,
         avg: Px,
     ) -> Result<TargetFacts, KernelError> {
-        let (zone, eps) = c.target.map_or(
-            (
-                crypto_domain::scenario::ZoneBand {
-                    lo: c.geometry.lo,
-                    hi: c.geometry.hi,
-                },
-                c.geometry.eps,
-            ),
-            |t| (t.zone, t.eps),
-        );
+        let (zone, eps) = super::facts::read_target_band(c);
         let slip = crate::kernel::protection::compute_exit_slip(lane, self.config, self.at)?;
         let rate = self.config.policies.fees.maker.0 + self.config.policies.fees.taker.0;
         let per_unit = (i128::from(avg.0) * i128::from(rate) + i128::from(E8) - 1) / i128::from(E8);

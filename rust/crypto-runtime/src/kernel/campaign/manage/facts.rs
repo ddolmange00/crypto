@@ -37,7 +37,7 @@ use crypto_campaign::manage::{DegradeFacts, GateFacts, MarginFacts};
 use crypto_campaign::pyramid::{ConfirmedSwing, PyramidTrigger, evaluate_trigger};
 use crypto_domain::capability::{Capability, CapabilityState};
 use crypto_domain::num::{Px, Ts};
-use crypto_domain::scenario::EvidenceSource;
+use crypto_domain::scenario::{EvidenceSource, FirstTargetRef, ZoneBand};
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Direction, Maturity};
@@ -65,14 +65,33 @@ pub(crate) fn management_alignment(c: &CampaignState) -> Alignment {
     c.mgmt.alignment.unwrap_or(c.alignment)
 }
 
+/// The management target band T and its ε: the pinned T1 view; without a pin (T1 is no view —
+/// the SB/RF approach-origin band of OBS-04, or a view the entry could not read) the card's own
+/// T1: the approach-origin band, else the degenerate band at `T1_near`, with the episode ε. Never
+/// the entry anchor: a rejection card's anchor lies on the stop side, so a T priced off it put a
+/// short's TACTICAL take-profit above the entry and booked a loss as `TACTICAL_TP` (ETH H4 RF
+/// 2025-06-10 04:15, `pipeline/results/session_20261012_map_hierarchy.md`).
+pub(crate) fn read_target_band(c: &CampaignState) -> (ZoneBand, Px) {
+    if let Some(target) = c.target {
+        return (target.zone, target.eps);
+    }
+    let targets = &c.card.targets;
+    let band = match targets.t1 {
+        FirstTargetRef::ApproachOrigin { band } => band,
+        FirstTargetRef::View { .. } => ZoneBand {
+            lo: targets.t1_near,
+            hi: targets.t1_near,
+        },
+    };
+    (band, c.geometry.eps)
+}
+
 /// Near edge of the management target T (long `T.lo`, short `T.hi`).
 pub(crate) fn target_near(c: &CampaignState) -> Px {
-    let zone = c
-        .target
-        .map_or((c.geometry.lo, c.geometry.hi), |t| (t.zone.lo, t.zone.hi));
+    let (zone, _) = read_target_band(c);
     match c.side {
-        Side::Long => zone.0,
-        Side::Short => zone.1,
+        Side::Long => zone.lo,
+        Side::Short => zone.hi,
     }
 }
 

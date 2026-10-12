@@ -1,0 +1,223 @@
+# B08 excluded: events 2022-08-01 .. 2025-03-27 (STRATEGY D-34). REV=BRK=1.0·A_D, ARM 0.5
+==== hs2_10.parquet  events=12933 resolved=11144
+
+## all: RANDOM hold 50.9% ±2.3
+
+-- class
+  ('PD_C',)                                n=  375 hold= 50.7% ± 5.1  lift= -0.2
+  ('PD_HL',)                               n=  982 hold= 49.2% ± 3.1  lift= -1.7
+  ('PM_C',)                                n=  363 hold= 48.5% ± 5.1  lift= -2.4
+  ('PM_HL',)                               n=  386 hold= 45.3% ± 5.0  lift= -5.6
+  ('PW_C',)                                n=  499 hold= 49.9% ± 4.4  lift= -1.0
+  ('PW_HL',)                               n=  715 hold= 46.3% ± 3.7  lift= -4.6
+  ('RANDOM',)                              n= 1815 hold= 50.9% ± 2.3  lift= +0.0
+  ('SW_D1',)                               n= 3537 hold= 49.5% ± 1.6  lift= -1.4
+  ('SW_W1',)                               n=  971 hold= 50.8% ± 3.1  lift= -0.1
+  ('VP_1Y',)                               n= 1501 hold= 49.0% ± 2.5  lift= -1.9
+
+-- confluence classes within 0.3·A_D
+  (1,)                                     n=  954 hold= 49.4% ± 3.2  lift= -1.5
+  (2,)                                     n= 2389 hold= 48.9% ± 2.0  lift= -2.0
+  (3,)                                     n= 2769 hold= 49.8% ± 1.9  lift= -1.1
+  (4,)                                     n= 3217 hold= 48.6% ± 1.7  lift= -2.3
+
+-- 1y volume share within ±0.3·A_D (quartile)
+  ('q1',)                                  n= 2501 hold= 50.4% ± 2.0  lift= -0.5
+  ('q2',)                                  n= 2323 hold= 49.7% ± 2.0  lift= -1.2
+  ('q3',)                                  n= 2271 hold= 50.3% ± 2.1  lift= -0.6
+  ('q4',)                                  n= 2234 hold= 45.9% ± 2.1  lift= -5.0
+
+-- prior resolved touches at this price (1y)
+  (0,)                                     n= 1890 hold= 48.3% ± 2.3  lift= -2.6
+  (1,)                                     n=  815 hold= 51.2% ± 3.4  lift= +0.3
+  (2,)                                     n=  789 hold= 49.8% ± 3.5  lift= -1.1
+  (3,)                                     n=  641 hold= 45.2% ± 3.9  lift= -5.7
+  (4,)                                     n= 5194 hold= 49.5% ± 1.4  lift= -1.4
+
+-- prior ≥2: majority held before
+  (False,)                                 n= 3099 hold= 49.0% ± 1.8  lift= -1.9
+  (True,)                                  n= 3525 hold= 49.2% ± 1.7  lift= -1.7
+
+-- has D1/W1 swing
+  (0,)                                     n= 1938 hold= 49.0% ± 2.2  lift= -1.9
+  (1,)                                     n= 7391 hold= 49.2% ± 1.1  lift= -1.7
+
+-- side (+1 support, −1 resistance)
+  (-1,)                                    n= 4384 hold= 44.8% ± 1.5  lift= -6.1
+  (1,)                                     n= 4945 hold= 53.0% ± 1.4  lift= +2.1
+
+-- RANDOM by real classes nearby
+  (0,)                                     n=  275 hold= 45.1% ± 5.9  lift= -5.8
+  (1,)                                     n=  432 hold= 55.3% ± 4.7  lift= +4.4
+  (2,)                                     n=  490 hold= 51.2% ± 4.4  lift= +0.3
+  (3,)                                     n=  618 hold= 50.2% ± 3.9  lift= -0.7
+
+## fit: RANDOM hold 50.2% ±3.4
+
+-- class
+  ('PD_C',)                                n=  154 hold= 53.2% ± 7.9  lift= +3.0
+  ('PD_HL',)                               n=  443 hold= 51.2% ± 4.7  lift= +1.0
+  ('PM_C',)                                n=  193 hold= 46.6% ± 7.0  lift= -3.6
+  ('PM_HL',)                               n=  204 hold= 47.1% ± 6.8  lift= -3.2
+  ('PW_C',)                                n=  246 hold= 52.0% ± 6.2  lift= +1.8
+  ('PW_HL',)                               n=  337 hold= 49.6% ± 5.3  lift= -0.7
+  ('RANDOM',)                              n=  832 hold= 50.2% ± 3.4  lift= +0.0
+  ('SW_D1',)                               n= 1857 hold= 50.0% ± 2.3  lift= -0.2
+  ('SW_W1',)                               n=  450 hold= 50.0% ± 4.6  lift= -0.2
+  ('VP_1Y',)                               n=  635 hold= 50.1% ± 3.9  lift= -0.2
+
+-- confluence classes within 0.3·A_D
+  (1,)                                     n=  443 hold= 48.8% ± 4.7  lift= -1.5
+  (2,)                                     n= 1127 hold= 48.4% ± 2.9  lift= -1.8
+  (3,)                                     n= 1366 hold= 51.2% ± 2.7  lift= +1.0
+  (4,)                                     n= 1583 hold= 50.5% ± 2.5  lift= +0.3
+
+-- 1y volume share within ±0.3·A_D (quartile)
+  ('q1',)                                  n= 1193 hold= 51.5% ± 2.8  lift= +1.2
+  ('q2',)                                  n= 1126 hold= 48.8% ± 2.9  lift= -1.5
+  ('q3',)                                  n= 1082 hold= 54.0% ± 3.0  lift= +3.7
+  ('q4',)                                  n= 1118 hold= 46.1% ± 2.9  lift= -4.2
+
+-- prior resolved touches at this price (1y)
+  (0,)                                     n=  922 hold= 51.0% ± 3.2  lift= +0.7
+  (1,)                                     n=  388 hold= 54.9% ± 5.0  lift= +4.7
+  (2,)                                     n=  339 hold= 55.8% ± 5.3  lift= +5.5
+  (3,)                                     n=  306 hold= 46.1% ± 5.6  lift= -4.2
+  (4,)                                     n= 2564 hold= 48.7% ± 1.9  lift= -1.5
+
+-- prior ≥2: majority held before
+  (False,)                                 n= 1336 hold= 47.9% ± 2.7  lift= -2.3
+  (True,)                                  n= 1873 hold= 50.1% ± 2.3  lift= -0.1
+
+-- has D1/W1 swing
+  (0,)                                     n=  706 hold= 48.9% ± 3.7  lift= -1.4
+  (1,)                                     n= 3813 hold= 50.3% ± 1.6  lift= +0.0
+
+-- side (+1 support, −1 resistance)
+  (-1,)                                    n= 2234 hold= 44.7% ± 2.1  lift= -5.6
+  (1,)                                     n= 2285 hold= 55.3% ± 2.0  lift= +5.1
+
+-- RANDOM by real classes nearby
+  (0,)                                     n=  122 hold= 47.5% ± 8.9  lift= -2.7
+  (1,)                                     n=  189 hold= 53.4% ± 7.1  lift= +3.2
+  (2,)                                     n=  213 hold= 50.7% ± 6.7  lift= +0.5
+  (3,)                                     n=  308 hold= 49.0% ± 5.6  lift= -1.2
+
+## confirm: RANDOM hold 51.5% ±3.1
+
+-- class
+  ('PD_C',)                                n=  221 hold= 48.9% ± 6.6  lift= -2.6
+  ('PD_HL',)                               n=  539 hold= 47.5% ± 4.2  lift= -4.0
+  ('PM_C',)                                n=  170 hold= 50.6% ± 7.5  lift= -0.9
+  ('PM_HL',)                               n=  182 hold= 43.4% ± 7.2  lift= -8.1
+  ('PW_C',)                                n=  253 hold= 47.8% ± 6.2  lift= -3.6
+  ('PW_HL',)                               n=  378 hold= 43.4% ± 5.0  lift= -8.1
+  ('RANDOM',)                              n=  983 hold= 51.5% ± 3.1  lift= +0.0
+  ('SW_D1',)                               n= 1680 hold= 48.9% ± 2.4  lift= -2.5
+  ('SW_W1',)                               n=  521 hold= 51.4% ± 4.3  lift= -0.0
+  ('VP_1Y',)                               n=  866 hold= 48.3% ± 3.3  lift= -3.2
+
+-- confluence classes within 0.3·A_D
+  (1,)                                     n=  511 hold= 49.9% ± 4.3  lift= -1.6
+  (2,)                                     n= 1262 hold= 49.3% ± 2.8  lift= -2.2
+  (3,)                                     n= 1403 hold= 48.5% ± 2.6  lift= -3.0
+  (4,)                                     n= 1634 hold= 46.8% ± 2.4  lift= -4.7
+
+-- 1y volume share within ±0.3·A_D (quartile)
+  ('q1',)                                  n= 1317 hold= 50.3% ± 2.7  lift= -1.2
+  ('q2',)                                  n= 1202 hold= 50.2% ± 2.8  lift= -1.3
+  ('q3',)                                  n= 1177 hold= 46.5% ± 2.8  lift= -5.0
+  ('q4',)                                  n= 1114 hold= 45.8% ± 2.9  lift= -5.7
+
+-- prior resolved touches at this price (1y)
+  (0,)                                     n=  968 hold= 45.8% ± 3.1  lift= -5.7
+  (1,)                                     n=  427 hold= 47.8% ± 4.7  lift= -3.7
+  (2,)                                     n=  450 hold= 45.3% ± 4.6  lift= -6.1
+  (3,)                                     n=  335 hold= 44.5% ± 5.3  lift= -7.0
+  (4,)                                     n= 2630 hold= 50.3% ± 1.9  lift= -1.2
+
+-- prior ≥2: majority held before
+  (False,)                                 n= 1763 hold= 49.9% ± 2.3  lift= -1.6
+  (True,)                                  n= 1652 hold= 48.2% ± 2.4  lift= -3.3
+
+-- has D1/W1 swing
+  (0,)                                     n= 1232 hold= 49.0% ± 2.8  lift= -2.4
+  (1,)                                     n= 3578 hold= 48.0% ± 1.6  lift= -3.5
+
+-- side (+1 support, −1 resistance)
+  (-1,)                                    n= 2150 hold= 44.9% ± 2.1  lift= -6.6
+  (1,)                                     n= 2660 hold= 51.0% ± 1.9  lift= -0.5
+
+-- RANDOM by real classes nearby
+  (0,)                                     n=  153 hold= 43.1% ± 7.8  lift= -8.3
+  (1,)                                     n=  243 hold= 56.8% ± 6.2  lift= +5.3
+  (2,)                                     n=  277 hold= 51.6% ± 5.9  lift= +0.1
+  (3,)                                     n=  310 hold= 51.3% ± 5.6  lift= -0.2
+
+# side·half·regime matched lift: 1.0 and 0.3
+==== hs2_10.parquet
+-- memory x half
+shape: (8, 6)
+┌─────────────────┬──────┬──────┬──────┬──────┬──────┐
+│ memory          ┆ half ┆ n    ┆ hold ┆ lift ┆ ci95 │
+│ ---             ┆ ---  ┆ ---  ┆ ---  ┆ ---  ┆ ---  │
+│ str             ┆ i64  ┆ u32  ┆ f64  ┆ f64  ┆ f64  │
+╞═════════════════╪══════╪══════╪══════╪══════╪══════╡
+│ a:<2 prior      ┆ 0    ┆ 1310 ┆ 52.1 ┆ 1.9  ┆ 2.7  │
+│ a:<2 prior      ┆ 1    ┆ 1395 ┆ 46.4 ┆ -5.1 ┆ 2.6  │
+│ b1:broke mostly ┆ 0    ┆ 1336 ┆ 47.9 ┆ -2.5 ┆ 2.6  │
+│ b1:broke mostly ┆ 1    ┆ 1763 ┆ 49.9 ┆ -1.7 ┆ 2.4  │
+│ b2:held>=1/2    ┆ 0    ┆ 1072 ┆ 50.3 ┆ 0.0  ┆ 3.0  │
+│ b2:held>=1/2    ┆ 1    ┆ 1151 ┆ 48.3 ┆ -3.7 ┆ 2.9  │
+│ c:held>=2/3     ┆ 0    ┆ 801  ┆ 49.9 ┆ -0.0 ┆ 3.4  │
+│ c:held>=2/3     ┆ 1    ┆ 501  ┆ 47.9 ┆ -3.9 ┆ 4.5  │
+└─────────────────┴──────┴──────┴──────┴──────┴──────┘
+-- memory x side
+shape: (8, 6)
+┌─────────────────┬──────┬──────┬──────┬──────┬──────┐
+│ memory          ┆ side ┆ n    ┆ hold ┆ lift ┆ ci95 │
+│ ---             ┆ ---  ┆ ---  ┆ ---  ┆ ---  ┆ ---  │
+│ str             ┆ i64  ┆ u32  ┆ f64  ┆ f64  ┆ f64  │
+╞═════════════════╪══════╪══════╪══════╪══════╪══════╡
+│ a:<2 prior      ┆ -1   ┆ 1293 ┆ 46.2 ┆ 2.3  ┆ 2.7  │
+│ a:<2 prior      ┆ 1    ┆ 1412 ┆ 51.8 ┆ -5.3 ┆ 2.6  │
+│ b1:broke mostly ┆ -1   ┆ 1431 ┆ 43.9 ┆ 0.2  ┆ 2.6  │
+│ b1:broke mostly ┆ 1    ┆ 1668 ┆ 53.4 ┆ -4.0 ┆ 2.4  │
+│ b2:held>=1/2    ┆ -1   ┆ 1021 ┆ 43.4 ┆ -0.6 ┆ 3.0  │
+│ b2:held>=1/2    ┆ 1    ┆ 1202 ┆ 54.2 ┆ -3.0 ┆ 2.8  │
+│ c:held>=2/3     ┆ -1   ┆ 639  ┆ 46.0 ┆ 1.5  ┆ 3.9  │
+│ c:held>=2/3     ┆ 1    ┆ 663  ┆ 52.2 ┆ -4.5 ┆ 3.8  │
+└─────────────────┴──────┴──────┴──────┴──────┴──────┘
+==== hs2_03.parquet
+-- memory x half
+shape: (8, 6)
+┌─────────────────┬──────┬──────┬──────┬──────┬──────┐
+│ memory          ┆ half ┆ n    ┆ hold ┆ lift ┆ ci95 │
+│ ---             ┆ ---  ┆ ---  ┆ ---  ┆ ---  ┆ ---  │
+│ str             ┆ i64  ┆ u32  ┆ f64  ┆ f64  ┆ f64  │
+╞═════════════════╪══════╪══════╪══════╪══════╪══════╡
+│ a:<2 prior      ┆ 0    ┆ 1224 ┆ 49.3 ┆ -3.3 ┆ 2.8  │
+│ a:<2 prior      ┆ 1    ┆ 1309 ┆ 46.9 ┆ -6.2 ┆ 2.7  │
+│ b1:broke mostly ┆ 0    ┆ 1612 ┆ 51.3 ┆ -1.4 ┆ 2.4  │
+│ b1:broke mostly ┆ 1    ┆ 1841 ┆ 51.4 ┆ -2.0 ┆ 2.3  │
+│ b2:held>=1/2    ┆ 0    ┆ 1507 ┆ 54.9 ┆ 2.3  ┆ 2.5  │
+│ b2:held>=1/2    ┆ 1    ┆ 1703 ┆ 49.8 ┆ -3.6 ┆ 2.4  │
+│ c:held>=2/3     ┆ 0    ┆ 974  ┆ 51.7 ┆ -0.8 ┆ 3.1  │
+│ c:held>=2/3     ┆ 1    ┆ 684  ┆ 49.9 ┆ -3.5 ┆ 3.7  │
+└─────────────────┴──────┴──────┴──────┴──────┴──────┘
+-- memory x side
+shape: (8, 6)
+┌─────────────────┬──────┬──────┬──────┬──────┬──────┐
+│ memory          ┆ side ┆ n    ┆ hold ┆ lift ┆ ci95 │
+│ ---             ┆ ---  ┆ ---  ┆ ---  ┆ ---  ┆ ---  │
+│ str             ┆ i64  ┆ u32  ┆ f64  ┆ f64  ┆ f64  │
+╞═════════════════╪══════╪══════╪══════╪══════╪══════╡
+│ a:<2 prior      ┆ -1   ┆ 1235 ┆ 44.9 ┆ -5.9 ┆ 2.8  │
+│ a:<2 prior      ┆ 1    ┆ 1298 ┆ 51.2 ┆ -3.7 ┆ 2.7  │
+│ b1:broke mostly ┆ -1   ┆ 1512 ┆ 48.2 ┆ -2.6 ┆ 2.5  │
+│ b1:broke mostly ┆ 1    ┆ 1941 ┆ 53.8 ┆ -1.1 ┆ 2.2  │
+│ b2:held>=1/2    ┆ -1   ┆ 1488 ┆ 49.8 ┆ -1.0 ┆ 2.5  │
+│ b2:held>=1/2    ┆ 1    ┆ 1722 ┆ 54.2 ┆ -0.7 ┆ 2.4  │
+│ c:held>=2/3     ┆ -1   ┆ 798  ┆ 50.5 ┆ -0.4 ┆ 3.5  │
+│ c:held>=2/3     ┆ 1    ┆ 860  ┆ 51.4 ┆ -3.3 ┆ 3.3  │
+└─────────────────┴──────┴──────┴──────┴──────┴──────┘

@@ -442,3 +442,98 @@ fn bars_after_the_decision_time_do_not_change_the_reading() -> TestResult {
     }
     Ok(())
 }
+
+/// Engine v59 (trend_logic_review §1-5): a hole of one missing bar no longer cuts the close run
+/// the EMA/slope read (no bar is synthesised); two missing bars still do.
+#[test]
+fn one_missing_bar_keeps_the_direction_measurable_two_do_not() -> TestResult {
+    let path = rising_path(7);
+    let last = path.last().ok_or("path")?.0;
+    let full = path_bars(&path)?;
+    let hole_at = last - 40; // the run after the hole (40 closes) is shorter than 3 × EMA50
+    let one: Vec<_> = full
+        .iter()
+        .filter(|bar| bar.open_time != close_at(hole_at - 1))
+        .cloned()
+        .collect();
+    assert_eq!(one.len(), full.len() - 1);
+    assert_eq!(assess_h1(&one, last)?.direction, Direction::Up);
+    let unbridged = TrendPolicy {
+        max_bridged_gap_bars: 0,
+        ..TrendPolicy::v3_initial()
+    };
+    let strict = assess_trend(
+        Tf::H1,
+        &one,
+        close_at(last),
+        &MapPolicy::v3_initial(),
+        &unbridged,
+    )?;
+    assert_eq!(
+        strict.direction,
+        Direction::Unknown,
+        "v58 behaviour without bridging"
+    );
+    let two: Vec<_> = one
+        .iter()
+        .filter(|bar| bar.open_time != close_at(hole_at))
+        .cloned()
+        .collect();
+    assert_eq!(two.len(), full.len() - 2);
+    assert_eq!(
+        assess_h1(&two, last)?.direction,
+        Direction::Unknown,
+        "a 2-bar hole is not bridged"
+    );
+    Ok(())
+}
+
+/// Engine v59 (trend_logic_review §1-6): W1 EMAs warm up over 1 × period, so ~110 weekly bars
+/// read a direction (the v58 3 × 50 = 150-week warm-up left it UNKNOWN).
+#[test]
+fn w1_direction_needs_one_ema_period_not_three() -> TestResult {
+    use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
+    use crypto_domain::num::Vol;
+    use crypto_domain::symbol::Venue;
+    let path = rising_path(2);
+    // Re-time the fixture's flat bars onto W1 boundaries (the fixture T0 is a day, not a week).
+    let week = Tf::W1.fixed_interval().ok_or("W1 interval")?.0;
+    let base = Tf::W1.bar_open(T0)?.0 + week;
+    let bars = path_bars(&path)?
+        .into_iter()
+        .enumerate()
+        .map(|(index, bar)| {
+            Bar::try_from(BarFields {
+                series_id: SeriesId {
+                    venue: Venue::BinanceUm,
+                    symbol: Symbol::BTC,
+                    origin: SeriesOrigin::Derived,
+                },
+                tf: Tf::W1,
+                open_time: Ts(base + index as i64 * week),
+                open: bar.close,
+                high: bar.close,
+                low: bar.close,
+                close: bar.close,
+                volume: Vol(0),
+                finalized: true,
+                bar_source_revision: 0,
+                late: false,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(bars.len() < 150);
+    let at = bars.last().ok_or("bars")?.close_time()?;
+    let map = MapPolicy::v3_initial();
+    let up = assess_trend(Tf::W1, &bars, at, &map, &TrendPolicy::v3_initial())?;
+    assert_eq!(up.direction, Direction::Up);
+    let v58 = TrendPolicy {
+        w1_ema_warmup_factor: 3,
+        ..TrendPolicy::v3_initial()
+    };
+    assert_eq!(
+        assess_trend(Tf::W1, &bars, at, &map, &v58)?.direction,
+        Direction::Unknown
+    );
+    Ok(())
+}
