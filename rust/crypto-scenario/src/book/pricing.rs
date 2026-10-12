@@ -97,7 +97,7 @@ pub(super) fn compute_pricing(
     let bars = policy
         .expected_hold_bars
         .read(stf)
-        .ok_or(input_error("sTF is 1H or 4H"))?;
+        .ok_or(input_error("sTF is 15m, 1H or 4H"))?;
     let hold = interval.checked_mul(i64::from(bars))?;
     let funding = costs
         .funding_per_interval

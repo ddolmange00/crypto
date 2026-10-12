@@ -7,8 +7,9 @@
 //! each run of contiguous bars only, so a pivot whose `2k + 1` window holds a GAPPED or missing
 //! interval is not formed (the hole is never bridged); every other pivot is unchanged.
 use crypto_domain::bar::Bar;
-use crypto_domain::num::{Px, Ts};
+use crypto_domain::num::{Dur, Px, Ts};
 
+use super::ProducerError;
 use super::observation::{MemberBand, MemberKey, Observation, PivotSide, PivotTrack, Timeline};
 use super::series::TfSeries;
 use crate::member::{AnchorKind, MemberSource};
@@ -93,9 +94,15 @@ fn is_adjacent_finalized(left: &Bar, right: &Bar) -> bool {
 
 /// Records the confirmed pivots of `series` as members (PH HIGH, PL LOW), run by run (module
 /// docs). A pivot whose confirming bar has no ATR (series warm-up, or the bar right after a hole)
-/// has no scale and is counted as unscaled.
-pub(crate) fn record_pivots(timeline: &mut Timeline, series: &TfSeries<'_>, k: usize) {
-    record_pivots_after(timeline, series, k, None);
+/// has no scale and is counted as unscaled. `lifetime` = `Some(d)` retires each pivot at
+/// `formed_at + d` (15m tier, `super` module decision 7); `None` = live through the history.
+pub(crate) fn record_pivots(
+    timeline: &mut Timeline,
+    series: &TfSeries<'_>,
+    k: usize,
+    lifetime: Option<Dur>,
+) -> Result<(), ProducerError> {
+    record_pivots_after(timeline, series, (k, lifetime), None)
 }
 
 /// Records only pivots whose confirming close is strictly after `after`. The bounded overlap
@@ -103,11 +110,11 @@ pub(crate) fn record_pivots(timeline: &mut Timeline, series: &TfSeries<'_>, k: u
 pub(crate) fn record_pivots_after(
     timeline: &mut Timeline,
     series: &TfSeries<'_>,
-    k: usize,
+    (k, lifetime): (usize, Option<Dur>),
     after: Option<Ts>,
-) {
+) -> Result<(), ProducerError> {
     let Some(width) = pivot_window_width(k) else {
-        return;
+        return Ok(());
     };
     let Some(after) = after else {
         for run in series.runs() {
@@ -116,19 +123,19 @@ pub(crate) fn record_pivots_after(
                 record_pivot(
                     timeline,
                     series,
-                    k,
+                    (k, lifetime),
                     ConfirmedPivot {
                         index: pivot.index + offset,
                         ..pivot
                     },
-                );
+                )?;
             }
         }
-        return;
+        return Ok(());
     };
     let first_new = series.closes.partition_point(|close| *close <= after);
     if first_new == series.bars.len() {
-        return;
+        return Ok(());
     }
     let offset = first_new.saturating_sub(width - 1);
     let pivots = compute_confirmed_pivots(&series.bars[offset..], k)
@@ -139,16 +146,22 @@ pub(crate) fn record_pivots_after(
         })
         .filter(|pivot| pivot.index + k >= first_new);
     for pivot in pivots {
-        record_pivot(timeline, series, k, pivot);
+        record_pivot(timeline, series, (k, lifetime), pivot)?;
     }
+    Ok(())
 }
 
-fn record_pivot(timeline: &mut Timeline, series: &TfSeries<'_>, k: usize, pivot: ConfirmedPivot) {
+fn record_pivot(
+    timeline: &mut Timeline,
+    series: &TfSeries<'_>,
+    (k, lifetime): (usize, Option<Dur>),
+    pivot: ConfirmedPivot,
+) -> Result<(), ProducerError> {
     // `compute_confirmed_pivots` only returns `index + k` inside a contiguous run.
     let confirm_index = pivot.index + k;
     let Some(atr) = series.atr[confirm_index] else {
         timeline.record_unscaled(series.closes[confirm_index], 1);
-        return;
+        return Ok(());
     };
     let bar = &series.bars[pivot.index];
     let (side, kind) = if pivot.high {
@@ -166,7 +179,10 @@ fn record_pivot(timeline: &mut Timeline, series: &TfSeries<'_>, k: usize, pivot:
         },
         anchor: pivot.price,
         available_at: series.closes[confirm_index],
-        retires_at: None,
+        retires_at: match lifetime {
+            Some(lifetime) => Some(bar.open_time.checked_add(lifetime)?),
+            None => None,
+        },
         atr,
         band: MemberBand::Swing,
         reference_close: bar.close,
@@ -176,4 +192,5 @@ fn record_pivot(timeline: &mut Timeline, series: &TfSeries<'_>, k: usize, pivot:
             confirm_index,
         }),
     });
+    Ok(())
 }

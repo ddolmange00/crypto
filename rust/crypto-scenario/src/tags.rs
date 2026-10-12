@@ -21,6 +21,8 @@
 //!   — boundary inclusive, `[decision_at − 24·sTF, decision_at]`, the conservative reading (more
 //!   SECONDARY) — and whose branch is the other branch than the card's. Firings come from LevelEvents, not from
 //!   cards, so a firing counts even where the other sTF had no card (its gate may have failed).
+//!   A 15m firing never tags a 1H or 4H card (D-50: enabling the 15m lane must not move 1H · 4H
+//!   decisions, and a 15m resolution is noise at their scale); a 15m card reads 1H · 4H firings.
 //! - `EVENT_WINDOW` = `decision_at` inside a caller-supplied macro window `[start, end)` (the
 //!   calendar and the D-30 minutes are the runtime's input; the canon's boot failure on a missing
 //!   calendar is the runtime's too).
@@ -113,6 +115,7 @@ pub fn is_tf_conflict(
         firing.symbol == symbol
             && firing.level_id == level_id
             && firing.stf != stf
+            && (firing.stf != Tf::M15 || stf == Tf::M15)
             && firing.branch != branch
             && firing.available_at.0 >= since
             && firing.available_at <= decision_at

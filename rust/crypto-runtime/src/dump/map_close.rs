@@ -26,7 +26,7 @@ use crypto_domain::bar::Bar;
 use crypto_domain::error::ContractError;
 use crypto_domain::ids::ViewId;
 use crypto_domain::level::{Grade, RelativePosition};
-use crypto_domain::num::{NumError, Px, Rate, Ts};
+use crypto_domain::num::{Dur, NumError, Px, Rate, Ts};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::{Tf, TimeError};
 use crypto_map::atr::{AtrError, compute_wilder_atr};
@@ -37,7 +37,7 @@ use crypto_map::members::{
     CardMap, CardViewInput, MemberError, build_card_views, compute_months_back,
 };
 use crypto_map::policy::{ChurnRule, Lookback, LsmPolicy, MapPolicy};
-use crypto_map::producers::{MapBars, ProducerError, ProducerInput};
+use crypto_map::producers::{ProducerError, ProducerInput};
 use crypto_map::targets::{ActiveLevels, select_active_levels};
 use crypto_map::views::ViewEntry;
 use crypto_store::lake::venue_name;
@@ -87,7 +87,8 @@ pub fn compute_warm_up_months(policy: &MapPolicy) -> u32 {
         .lookback
         .h1_card
         .iter()
-        .chain(&policy.lookback.h4_card);
+        .chain(&policy.lookback.h4_card)
+        .chain(&policy.m15.lookback);
     for (_, lookback) in lookbacks {
         let needed = match lookback {
             Lookback::Days(days) => days.saturating_add(seed_days).div_ceil(28),
@@ -100,6 +101,28 @@ pub fn compute_warm_up_months(policy: &MapPolicy) -> u32 {
     months
         .max(history.mo1.unwrap_or(0))
         .max(d1_months.unwrap_or(0))
+}
+
+/// First 15m bar a run with a 15m sTF keeps (STRATEGY D-50, `super::book` module docs): the 15m
+/// open `max(map.m15.stf_window_days, trend_bars × 15m)` before the run's first close, so the first
+/// 15m card reads the same `A_s` window and trend bars as every later one. `None` without a 15m
+/// sTF (the book keeps no 15m bars).
+pub fn compute_m15_history_start(
+    stfs: &[Tf],
+    policy: &MapPolicy,
+    first_close: Ts,
+    trend_bars: usize,
+) -> Result<Option<Ts>, super::DumpError> {
+    if !stfs.contains(&Tf::M15) {
+        return Ok(None);
+    }
+    let bar = Dur(15 * Dur::MINUTE.0);
+    let window = Dur::DAY.checked_mul(i64::from(policy.m15.stf_window_days))?;
+    let bars = i64::try_from(trend_bars)
+        .map_err(|_| super::DumpError::History("trend_bars exceeds i64".into()))?;
+    let trend = bar.checked_mul(bars)?;
+    let span = if trend.0 > window.0 { trend } else { window };
+    Ok(Some(Tf::M15.bar_open(first_close.checked_sub(span)?)?))
 }
 
 /// `S_T`: the MO1 open `warm_up_months` before the month of `decision_at` (module docs).
@@ -286,25 +309,18 @@ pub fn compute_map_close(
         let bars = book.read_closed(tf, history_start, decision_at);
         bars.ok_or(MapCloseError::NotMapTf { tf })
     };
-    let (stf_bars, mo1, d1) = (read(stf)?, read(Tf::MO1)?, read(Tf::D1)?);
+    let stf_bars = read_stf_window(book, settings, history_start, decision_at)?;
+    let (mo1, d1) = (read(Tf::MO1)?, read(Tf::D1)?);
     let count = |bars: &[Bar]| u32::try_from(bars.len()).map_err(|_| MapCloseError::Count);
     let mo1_status = evaluate_mo1_status(count(mo1)?, count(d1)?, policy)?;
     let a_s = compute_wilder_atr(stf_bars, policy.atr_period)?;
     let a_s = a_s.ok_or(MapCloseError::AtrUnavailable { at_us })?;
-    let (w1, h4, h1) = (read(Tf::W1)?, read(Tf::H4)?, read(Tf::H1)?);
     let (symbol, tick) = (settings.symbol, settings.tick);
-    let bars = MapBars {
-        mo1,
-        w1,
-        d1,
-        h4,
-        h1,
-    };
     let input = ProducerInput {
         symbol,
         decision_at,
         tick,
-        bars,
+        bars: book.read_map_bars(history_start, decision_at),
     };
     let facts = facts.fetch_facts(&input, policy)?;
     let card = CardViewInput {
@@ -322,6 +338,27 @@ pub fn compute_map_close(
     let card = build_card_views(&facts, &card, policy)?;
     let active = select_active_levels(&card.views, stf_bar.close);
     Ok(MapClose { a_s, card, active })
+}
+
+/// The confirmed sTF bars a card reads (`A_s`, fatigue τ, churn): the whole history `[S_T, T]` for
+/// 1H · 4H; the trailing `map.m15.stf_window_days` for 15m (D-50 — 15m bars are 4× the 1H count,
+/// and the Wilder ATR over 384 bars no longer depends on the window start, `M15CardPolicy`).
+fn read_stf_window<'b>(
+    book: &'b BarBook,
+    settings: &MapSettings<'_>,
+    history_start: Ts,
+    decision_at: Ts,
+) -> Result<&'b [Bar], MapCloseError> {
+    let stf = settings.stf;
+    let from = if stf == Tf::M15 {
+        let days = i64::from(settings.policy.m15.stf_window_days);
+        let window_start = decision_at.checked_sub(Dur::DAY.checked_mul(days)?)?;
+        window_start.max(history_start)
+    } else {
+        history_start
+    };
+    book.read_closed(stf, from, decision_at)
+        .ok_or(MapCloseError::NotMapTf { tf: stf })
 }
 
 /// ε = max(tick, `lsm.eps_k` · A_s), ceil (OBS-04 척도; `crypto_map::lsm::geometry::compute_eps`).

@@ -19,12 +19,16 @@ use crate::member::MemberSource;
 pub struct ViewStrength {
     /// Highest member TF; `None` only for a view without members (a built view always has one).
     pub top_tf: Option<Tf>,
-    /// Members per map timeframe (views hold no member below the sTF, so no 15m · 5m · 1m count).
+    /// Members per map timeframe (views hold no member below the sTF, so no 5m · 1m count; 15m
+    /// members exist only on a 15m card, D-50).
     pub mo1: u32,
     pub w1: u32,
     pub d1: u32,
     pub h4: u32,
     pub h1: u32,
+    /// Not serialized at 0, so a 1H · 4H reader line is unchanged.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub m15: u32,
     /// Confirmed swing pivots (OBS-03 #1).
     pub swing_pivots: u32,
     /// Previous-period high / low / close levels (OBS-03 #3).
@@ -38,6 +42,10 @@ pub struct ViewStrength {
     pub touches: u32,
     pub reactions: u32,
     pub held_reactions: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 fn count_u32(count: usize) -> u32 {
@@ -63,7 +71,8 @@ impl ViewEntry {
                 Tf::D1 => Some(&mut strength.d1),
                 Tf::H4 => Some(&mut strength.h4),
                 Tf::H1 => Some(&mut strength.h1),
-                Tf::M15 | Tf::M5 | Tf::M1 => None,
+                Tf::M15 => Some(&mut strength.m15),
+                Tf::M5 | Tf::M1 => None,
             };
             if let Some(slot) = slot {
                 *slot = slot.saturating_add(1);

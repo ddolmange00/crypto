@@ -260,6 +260,7 @@ fn retained_revisions_keep_current_map_across_gaps_and_physical_restart() -> Tes
                 d1: &d1,
                 h4: &h4,
                 h1: &h1,
+                m15: &[],
             },
             &vp_policy(),
             &[29, 30, 33, 35, 36, 38, 40, 42].map(|i| fixture.close(i)),

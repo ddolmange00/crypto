@@ -1,5 +1,6 @@
 //! One symbol window of the scenario replay (module docs of [`super`]): map replay + the 1H and 4H
-//! LSM lanes + the ScenarioBook, stepped at every close of the finest manifest sTF.
+//! LSM lanes (and a 15m lane when the run's sTFs hold 15m, STRATEGY D-50) + the ScenarioBook,
+//! stepped at every close of the finest manifest sTF.
 //!
 //! Step order at a grid close `T`: the 1m bars of the interval closing at `T` go to the outcome
 //! tracker, the sweeps and every lane (intrabar LSM rows); then each lane whose sTF closes at `T`

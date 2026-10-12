@@ -152,7 +152,7 @@ impl CardContext {
             return Err(input_error("variant belongs to kind"));
         }
         if !is_scenario_tf(self.stf) {
-            return Err(input_error("card sTF is 1H or 4H"));
+            return Err(input_error("card sTF is 15m, 1H or 4H"));
         }
         if self.tick.0 <= 0 {
             return Err(input_error("tick > 0"));

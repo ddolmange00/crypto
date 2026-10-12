@@ -64,7 +64,12 @@ impl ResidentSeed {
             let lake = LakeMonths::open(&source, &guard)?;
             books.insert(
                 symbol,
-                crate::dump::lsm::load_history_book(&lake, &source, start, Ts(spec.from_us))?,
+                crate::dump::lsm::load_history_book(
+                    &lake,
+                    &source,
+                    (start, Ts(spec.from_us)),
+                    None,
+                )?,
             );
             contexts.insert(
                 symbol,

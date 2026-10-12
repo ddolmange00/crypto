@@ -76,6 +76,19 @@ impl<'a> TfSeries<'a> {
         })
     }
 
+    /// A series of `tf` without bars (a timeframe the input does not supply: 15m on the resident
+    /// stream, `super` module decision 7).
+    pub(super) fn empty(tf: Tf, decision_at: Ts) -> TfSeries<'a> {
+        TfSeries {
+            tf,
+            bars: &[],
+            closes: Cow::Owned(Vec::new()),
+            atr: Cow::Owned(Vec::new()),
+            decision_at,
+            run_starts: Cow::Owned(Vec::new()),
+        }
+    }
+
     /// Number of bars closed at or before `at`.
     pub fn closed_count(&self, at: Ts) -> usize {
         self.closes.partition_point(|close| *close <= at)
@@ -154,23 +167,27 @@ impl<'a> TfSeries<'a> {
     }
 }
 
-/// The five map series of one input.
+/// The map series of one input: the five map timeframes and 15m (empty without a 15m sTF).
 pub(crate) struct SeriesSet<'a> {
     mo1: TfSeries<'a>,
     w1: TfSeries<'a>,
     d1: TfSeries<'a>,
     h4: TfSeries<'a>,
     h1: TfSeries<'a>,
+    m15: TfSeries<'a>,
 }
 
 impl<'a> SeriesSet<'a> {
+    /// The five map series with an empty 15m series (the resident stream holds no 15m bars).
     pub(super) fn from_series([mo1, w1, d1, h4, h1]: [TfSeries<'a>; 5]) -> Self {
+        let m15 = TfSeries::empty(Tf::M15, h1.decision_at);
         Self {
             mo1,
             w1,
             d1,
             h4,
             h1,
+            m15,
         }
     }
     pub fn load(
@@ -186,6 +203,7 @@ impl<'a> SeriesSet<'a> {
             d1: load(Tf::D1, input.bars.d1)?,
             h4: load(Tf::H4, input.bars.h4)?,
             h1: load(Tf::H1, input.bars.h1)?,
+            m15: load(Tf::M15, input.bars.m15)?,
         })
     }
 
@@ -197,6 +215,7 @@ impl<'a> SeriesSet<'a> {
             d1: self.d1.scale_at(at),
             h4: self.h4.scale_at(at),
             h1: self.h1.scale_at(at),
+            m15: self.m15.scale_at(at),
         }
     }
 
@@ -207,7 +226,8 @@ impl<'a> SeriesSet<'a> {
             Tf::D1 => Ok(&self.d1),
             Tf::H4 => Ok(&self.h4),
             Tf::H1 => Ok(&self.h1),
-            Tf::M1 | Tf::M5 | Tf::M15 => Err(ProducerError::NotMapTf { tf }),
+            Tf::M15 => Ok(&self.m15),
+            Tf::M1 | Tf::M5 => Err(ProducerError::NotMapTf { tf }),
         }
     }
 }

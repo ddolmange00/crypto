@@ -2,6 +2,12 @@
 //! retention after every materialization (memory stays flat over a long range), the FINALIZED MO1 ·
 //! W1 · D1 · 4H · 1H bars the map reads, and the unread spans (`super` module docs).
 //!
+//! 15m (STRATEGY D-50): a book built with [`BarBook::create_with_m15`] also keeps the FINALIZED 15m
+//! bars opening at or after its 15m start, for a run with a 15m sTF (the 15m lane's bars and the
+//! map's 15m pivots). A book built with [`BarBook::new`] keeps none and reads 15m as before (`None`),
+//! so a 1H · 4H run holds, reads and snapshots exactly what it did. The 15m slot is replay-only:
+//! the owned (resident) snapshot refuses it.
+//!
 //! - A GAPPED interval is a hole in its series (the map producers' gap rule: only outputs whose
 //!   window holds it are dropped).
 //! - An interval meeting an unread span is never a bar: its minutes were not read (under NO_TRADE
@@ -12,6 +18,7 @@ use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
 use crypto_domain::num::{Dur, Px, Ts, Vol};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
+use crypto_map::producers::MapBars;
 use crypto_store::lake::BarRow;
 
 use super::{DumpError, UnreadKind, UnreadSpan};
@@ -58,11 +65,20 @@ impl TfBars {
     }
 }
 
+/// FINALIZED 15m bars opening at or after `from` (module docs).
+#[derive(Debug, Clone)]
+struct M15Bars {
+    from: Ts,
+    bars: TfBars,
+}
+
 /// Aggregator, map series and unread spans of one `(venue, symbol)` dump.
 pub struct BarBook {
     source: SeriesId,
     aggregator: BarAggregator,
     series: [TfBars; 5],
+    /// `Some` only for a run with a 15m sTF (module docs).
+    m15: Option<M15Bars>,
     unread: Vec<UnreadSpan>,
     latest_minute_close: Option<Ts>,
 }
@@ -78,9 +94,29 @@ impl BarBook {
             source,
             aggregator: BarAggregator::new(source)?,
             series: Default::default(),
+            m15: None,
             unread: Vec::new(),
             latest_minute_close: None,
         })
+    }
+
+    /// A book that also keeps the FINALIZED 15m bars opening at or after `m15_from` (module docs).
+    pub fn create_with_m15(
+        venue: Venue,
+        symbol: Symbol,
+        m15_from: Ts,
+    ) -> Result<BarBook, DumpError> {
+        let mut book = BarBook::new(venue, symbol)?;
+        book.m15 = Some(M15Bars {
+            from: Tf::M15.bar_open(m15_from)?,
+            bars: TfBars::default(),
+        });
+        Ok(book)
+    }
+
+    /// The book keeps 15m bars (built with [`BarBook::create_with_m15`]).
+    pub fn is_tracking_m15(&self) -> bool {
+        self.m15.is_some()
     }
 
     /// One finalized native 1m bar of the book's source.
@@ -197,17 +233,28 @@ impl BarBook {
 
     fn apply_record(&mut self, record: &DerivedInterval) -> Result<(), DumpError> {
         let tf = record.tf();
-        let Some(slot) = MAP_TFS.iter().position(|map_tf| *map_tf == tf) else {
-            return Ok(());
-        };
         let open = record.open_time();
+        let tracked = self
+            .m15
+            .as_ref()
+            .is_some_and(|m15| tf == Tf::M15 && open >= m15.from);
+        let slot = MAP_TFS.iter().position(|map_tf| *map_tf == tf);
+        if slot.is_none() && !tracked {
+            return Ok(());
+        }
         let close = tf.bar_close(open)?;
         let unread = self.find_unread(open.0, close.0, true).is_some();
+        let series = match (slot, self.m15.as_mut()) {
+            (Some(slot), _) => &mut self.series[slot],
+            (None, Some(m15)) => &mut m15.bars,
+            // `tracked` implies a 15m slot.
+            (None, None) => return Ok(()),
+        };
         match record.bar() {
             Some(bar) if record.status() == BarStatus::Finalized && !unread => {
-                self.series[slot].upsert(bar.clone(), close);
+                series.upsert(bar.clone(), close);
             }
-            _ => self.series[slot].remove(open),
+            _ => series.remove(open),
         }
         Ok(())
     }
@@ -227,17 +274,37 @@ impl BarBook {
         })
     }
 
-    /// FINALIZED `tf` bars opening at or after `from` and closed by `at`, ascending.
+    /// FINALIZED `tf` bars opening at or after `from` and closed by `at`, ascending. 15m only on a
+    /// book that keeps them (module docs).
     pub fn read_closed(&self, tf: Tf, from: Ts, at: Ts) -> Option<&[Bar]> {
-        let slot = &self.series[MAP_TFS.iter().position(|map_tf| *map_tf == tf)?];
+        let slot = match MAP_TFS.iter().position(|map_tf| *map_tf == tf) {
+            Some(slot) => &self.series[slot],
+            None if tf == Tf::M15 => &self.m15.as_ref()?.bars,
+            None => return None,
+        };
         let start = slot.bars.partition_point(|bar| bar.open_time < from);
         let end = slot.closes.partition_point(|close| *close <= at).max(start);
         slot.bars.get(start..end)
     }
 
+    /// The map's producer input bars over `[from, at]`: the five map timeframes and, on a book
+    /// that keeps them, 15m (empty otherwise).
+    pub fn read_map_bars(&self, from: Ts, at: Ts) -> MapBars<'_> {
+        let read = move |tf: Tf| self.read_closed(tf, from, at).unwrap_or_default();
+        MapBars {
+            mo1: read(Tf::MO1),
+            w1: read(Tf::W1),
+            d1: read(Tf::D1),
+            h4: read(Tf::H4),
+            h1: read(Tf::H1),
+            m15: read(Tf::M15),
+        }
+    }
+
     /// Drops the map bars opening before `from` (no later close reads them).
     pub fn trim_before(&mut self, from: Ts) {
-        for slot in &mut self.series {
+        let m15 = self.m15.as_mut().map(|m15| &mut m15.bars);
+        for slot in self.series.iter_mut().chain(m15) {
             let cut = slot.bars.partition_point(|bar| bar.open_time < from);
             slot.bars.drain(..cut);
             slot.closes.drain(..cut);

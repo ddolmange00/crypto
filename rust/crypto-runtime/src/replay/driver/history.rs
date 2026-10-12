@@ -135,6 +135,11 @@ impl<'a> DriverHistory<'a> {
                 "owned history identity or seed interval does not match its lane",
             ));
         }
+        if settings.stfs.contains(&crypto_domain::time::Tf::M15) || book.is_tracking_m15() {
+            // D-50: the owned producer stream holds no 15m series and its checkpoint no 15m
+            // section; a 15m lane is replay-only until a bounded 15m stream exists.
+            return Err(refuse("owned (resident) history has no 15m sTF"));
+        }
         if book
             .latest_minute_close()
             .is_some_and(|close| close > seed_at)

@@ -103,9 +103,11 @@ pub struct Capabilities {
     pub effective_from: String,
 }
 
-/// Scenario timeframe a package supports (card sTF, STRATEGY §5 "시나리오 TF 1H|4H").
+/// Scenario timeframe a package supports (card sTF, STRATEGY §5 "시나리오 TF 1H|4H"; 15m = D-50,
+/// opt-in: a package that lists `M15` may be bound to the 15m lane, existing bodies are unchanged).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ScenarioTf {
+    M15,
     H1,
     H4,
 }

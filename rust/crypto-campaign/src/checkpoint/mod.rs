@@ -62,7 +62,9 @@ const SCALE: i128 = E8 as i128;
 /// `room_min_r` and `runner_fraction` are `crypto_scenario::cards::ScenarioPolicy` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CheckpointPolicy {
-    /// `mgmt.horizon_bars` 1H 72 · 4H 60 sTF bars (MGMT-09 finding; 격자 {48, 72, 120}).
+    /// `mgmt.horizon_bars` 1H 72 · 4H 60 sTF bars (MGMT-09 finding; 격자 {48, 72, 120}) · 15m 72
+    /// bars = 18 h (D-50 `# unverified initial`: the 1H count, six times the 15m expected hold of
+    /// 12 bars as 1H 72 is six times its 12).
     pub horizon_bars: StfTable<u32>,
     /// `mgmt.checkpoint_ext` 2 extensions (REDUCE once) (v3.1 통합; 격자 {1, 2}).
     pub max_extensions: u8,
@@ -70,14 +72,18 @@ pub struct CheckpointPolicy {
 
 impl CheckpointPolicy {
     pub const INITIAL: CheckpointPolicy = CheckpointPolicy {
-        horizon_bars: StfTable { h1: 72, h4: 60 },
+        horizon_bars: StfTable {
+            m15: 72,
+            h1: 72,
+            h4: 60,
+        },
         max_extensions: 2,
     };
 
-    /// Both scenario horizons admit a checkpoint (≥ 2 sTF bars, the `horizon` rule) and at least
+    /// Every scenario horizon admits a checkpoint (≥ 2 sTF bars, the `horizon` rule) and at least
     /// one extension exists (REDUCE needs one).
     pub fn validate(&self) -> Result<(), CheckpointError> {
-        for stf in [Tf::H1, Tf::H4] {
+        for stf in [Tf::M15, Tf::H1, Tf::H4] {
             self.horizon(stf)?;
         }
         if self.max_extensions == 0 {

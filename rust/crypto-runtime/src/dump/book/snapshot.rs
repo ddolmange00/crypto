@@ -58,6 +58,10 @@ impl BarBook {
     /// Copies this owner's history only when the enclosing checkpoint requests that section.
     pub fn capture_snapshot_checked(&self, at: Ts) -> Result<BarBookSnapshot, DumpError> {
         require(
+            self.m15.is_none(),
+            "15m history is replay-only (D-50); the owned checkpoint has no 15m section",
+        )?;
+        require(
             self.latest_minute_close.is_none_or(|close| close <= at),
             "future latest minute",
         )?;

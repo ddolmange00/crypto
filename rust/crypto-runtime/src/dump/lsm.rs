@@ -229,7 +229,9 @@ pub fn execute_lsm_dump(command: &LsmDumpCommand) -> Result<LsmDumpSummary, Dump
     let ledger = HoldoutLedger::load(&source.ledger)?;
     let lake = LakeMonths::open(source, &ledger)?;
     let mut writer = JsonlWriter::create(&command.out)?;
-    let book = load_replay_history_book(&lake, source, history_start, closes.1)?;
+    // A 15m lane (D-50) reads 15m bars over the dump's whole history (a diagnostic range).
+    let m15_from = (command.stf == Tf::M15).then_some(history_start);
+    let book = load_replay_history_book(&lake, source, (history_start, closes.1), m15_from)?;
     let mut minutes = LakeMinutes::new(&lake, source);
     let counts = compute_lsm_closes(&book, &run, closes, &mut minutes, &mut writer)?;
     let summary = LsmDumpSummary {
@@ -249,14 +251,16 @@ pub fn execute_lsm_dump(command: &LsmDumpCommand) -> Result<LsmDumpSummary, Dump
     Ok(summary)
 }
 
-/// The bar book of `[history_start, last_close]`, every month materialized, nothing trimmed.
+/// The bar book of `[history_start, last_close]`, every month materialized, nothing trimmed;
+/// with `m15_from` it also keeps the 15m bars opening at or after it (15m sTF, D-50,
+/// `super::book` module docs).
 pub fn load_history_book(
     lake: &LakeMonths<'_>,
     source: &DumpSource,
-    history_start: Ts,
-    last_close: Ts,
+    range: (Ts, Ts),
+    m15_from: Option<Ts>,
 ) -> Result<BarBook, DumpError> {
-    materialize_history_book(lake, source, history_start, last_close, false)
+    materialize_history_book(lake, source, range, m15_from, false)
 }
 
 /// Borrowed replay history with its original publication model checked over warmup and run.
@@ -265,20 +269,23 @@ pub fn load_history_book(
 pub fn load_replay_history_book(
     lake: &LakeMonths<'_>,
     source: &DumpSource,
-    history_start: Ts,
-    last_close: Ts,
+    range: (Ts, Ts),
+    m15_from: Option<Ts>,
 ) -> Result<BarBook, DumpError> {
-    materialize_history_book(lake, source, history_start, last_close, true)
+    materialize_history_book(lake, source, range, m15_from, true)
 }
 
 fn materialize_history_book(
     lake: &LakeMonths<'_>,
     source: &DumpSource,
-    history_start: Ts,
-    last_close: Ts,
+    (history_start, last_close): (Ts, Ts),
+    m15_from: Option<Ts>,
     validate_replay: bool,
 ) -> Result<BarBook, DumpError> {
-    let mut book = BarBook::new(source.venue, source.symbol)?;
+    let mut book = match m15_from {
+        Some(from) => BarBook::create_with_m15(source.venue, source.symbol, from)?,
+        None => BarBook::new(source.venue, source.symbol)?,
+    };
     for (t0, t1) in split_months(history_start.0, last_close.0)? {
         for part in lake.read_window(t0, t1)? {
             match part {

@@ -6,6 +6,7 @@
 //! |---|---|---|---|---|
 //! | 1H | 1H 7d · 4H 28d · D1 180d · W1 365d | PDH/PDL · PWH/PWL/PWC · PMH/PML/PMC, previous period | 1H window · D1 session | target candidate, D1 lookback |
 //! | 4H | 4H 28d · D1 180d · W1 365d · MO1 36 months | same | 4H window · W1 session | — |
+//! | 15m (D-50, opt-in) | 15m 2d · 1H 7d · 4H 28d · D1 180d · W1 365d | same | 1H window · D1 session | target candidate, D1 lookback |
 //!
 //! Decisions (the canon names the producers and ranges, these fix how they are applied):
 //! - A lookback bounds the formation: a member stays when `formed_at ≥ T − lookback` (`Days(d)`:
@@ -15,11 +16,13 @@
 //! - Period levels are the previous period: the producers keep exactly the last closed period live
 //!   (retired at the next period close, absent when that period is GAPPED); a live period level of
 //!   another period is refused as a producer defect, never filtered away.
-//! - VP HVN: the live window of the card sTF (its range is `map.vp_window`, not the lookback — 180
-//!   4H bars are 30 days, longer than the 4H lookback of 28 days) and the live session of the card's
-//!   session timeframe. The VP POC (a magnet) is not in the card table, so it is not a member; the
-//!   MO1 session is in no card.
-//! - The naked POC (1H card) is bounded by the card's D1 lookback (the producer has no age expiry).
+//! - VP HVN: the live window of the card's window timeframe (the card sTF for 1H · 4H; its range is
+//!   `map.vp_window`, not the lookback — 180 4H bars are 30 days, longer than the 4H lookback of 28
+//!   days) and the live session of the card's session timeframe. The 15m card (D-50) reads the 1H
+//!   window: `map.vp_window` has no 15m value and the canon gives none, so no 15m window exists. The
+//!   VP POC (a magnet) is not in the card table, so it is not a member; the MO1 session is in no card.
+//! - The naked POC (1H and 15m cards) is bounded by the card's D1 lookback (the producer has no age
+//!   expiry).
 //! - Card-scoped parent (lead decision 2026-09-26, OBS-04 view step 7 "grade = max(자기 멤버 판정,
 //!   부모 판정)" — blocking too under the v58 `TfFloor` arm, D-45 blocking reads own members only —
 //!   read together with `map.lookback`): the parent verdict a card sees is
@@ -48,7 +51,7 @@ use crate::views::{ViewError, ViewInput, ViewSet, build_zone_views, member_order
 /// Why card members or card views were refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MemberError {
-    #[error("sTF {stf:?} is not a scenario timeframe (1H or 4H)")]
+    #[error("sTF {stf:?} is not a scenario timeframe (15m, 1H or 4H)")]
     NotScenarioTf { stf: Tf },
     #[error("producer facts are at {facts:?}, the card asks for {decision_at:?}")]
     DecisionMismatch { facts: Ts, decision_at: Ts },
@@ -65,22 +68,32 @@ pub enum MemberError {
 }
 
 /// Producers of one card besides its lookback table (module table).
-struct CardProducers {
-    lookback: [(Tf, Lookback); 4],
+struct CardProducers<'p> {
+    lookback: &'p [(Tf, Lookback)],
+    /// Timeframe of the card's VP window (the card sTF for 1H · 4H, 1H for 15m).
+    window_tf: Tf,
     /// Timeframe of the card's VP session.
     session_tf: Tf,
     naked_poc: bool,
 }
 
-fn read_card(stf: Tf, policy: &MapPolicy) -> Result<CardProducers, MemberError> {
+fn read_card(stf: Tf, policy: &MapPolicy) -> Result<CardProducers<'_>, MemberError> {
     match stf {
+        Tf::M15 => Ok(CardProducers {
+            lookback: &policy.m15.lookback,
+            window_tf: Tf::H1,
+            session_tf: Tf::D1,
+            naked_poc: true,
+        }),
         Tf::H1 => Ok(CardProducers {
-            lookback: policy.lookback.h1_card,
+            lookback: &policy.lookback.h1_card,
+            window_tf: Tf::H1,
             session_tf: Tf::D1,
             naked_poc: true,
         }),
         Tf::H4 => Ok(CardProducers {
-            lookback: policy.lookback.h4_card,
+            lookback: &policy.lookback.h4_card,
+            window_tf: Tf::H4,
             session_tf: Tf::W1,
             naked_poc: false,
         }),
@@ -128,7 +141,7 @@ pub fn collect_members(
             let rule = "available_at <= decision_at (I1)";
             return Err(MemberError::Member { index, rule });
         }
-        if is_card_member(member, stf, &card, decision_at, index)? {
+        if is_card_member(member, &card, decision_at, index)? {
             members.push(*member);
         }
     }
@@ -138,8 +151,7 @@ pub fn collect_members(
 
 fn is_card_member(
     member: &MapMember,
-    stf: Tf,
-    card: &CardProducers,
+    card: &CardProducers<'_>,
     decision_at: Ts,
     index: usize,
 ) -> Result<bool, MemberError> {
@@ -154,7 +166,7 @@ fn is_card_member(
     match member.source {
         MemberSource::SwingPivot => within(member.tf),
         MemberSource::NakedPoc => Ok(card.naked_poc && within(Tf::D1)?),
-        MemberSource::VolumeHvn => Ok(member.tf == stf || member.tf == card.session_tf),
+        MemberSource::VolumeHvn => Ok(member.tf == card.window_tf || member.tf == card.session_tf),
         MemberSource::VolumePoc => Ok(false),
         MemberSource::PeriodHigh | MemberSource::PeriodLow | MemberSource::PeriodClose => {
             let (tf, formed_at) = (member.tf, member.formed_at);

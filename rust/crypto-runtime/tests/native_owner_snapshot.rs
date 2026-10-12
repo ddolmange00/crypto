@@ -48,8 +48,11 @@ fn restore_native_owners(
 #[test]
 fn checkpoint_reduction_stays_consumed_after_campaign_restore() -> Fallible<()> {
     let mut config = synthetic_config()?;
-    config.policies.checkpoint.horizon_bars =
-        crypto_scenario::cards::policy::StfTable { h1: 2, h4: 2 };
+    config.policies.checkpoint.horizon_bars = crypto_scenario::cards::policy::StfTable {
+        m15: 2,
+        h1: 2,
+        h4: 2,
+    };
     let bars = (0..241)
         .map(|i| minute_bar(SYNTH_START + i * MINUTE, 100.2, 100.4, 100.1, 100.2))
         .collect::<Result<Vec<_>, _>>()?;

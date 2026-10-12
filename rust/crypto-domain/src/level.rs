@@ -171,7 +171,7 @@ validated_contract!(
 #[serde(deny_unknown_fields)]
 pub struct ZoneViewFields {
     pub view_id: ViewId,
-    /// Scenario timeframe of the view (1H or 4H).
+    /// Scenario timeframe of the view (15m, 1H or 4H).
     pub stf: Tf,
     pub lo: Px,
     pub hi: Px,
@@ -184,14 +184,18 @@ pub struct ZoneViewFields {
     pub relative_position: RelativePosition,
 }
 
-/// Scenario timeframes: cards and views exist for 1H and 4H only (OBS-02).
+/// Scenario timeframes: cards and views exist for 15m, 1H and 4H only (OBS-02; 15m = D-50, a
+/// lane only when a package binding opts in — the runtime builds lanes for the run's sTFs).
 pub fn is_scenario_tf(tf: Tf) -> bool {
-    matches!(tf, Tf::H1 | Tf::H4)
+    matches!(tf, Tf::M15 | Tf::H1 | Tf::H4)
 }
+
+/// How many timeframes [`is_scenario_tf`] admits: the lane bound of per-(symbol, sTF) tables.
+pub const SCENARIO_TF_COUNT: usize = 3;
 
 fn check_zone_view(fields: &ZoneViewFields) -> Result<(), ContractError> {
     const OBJECT: &str = "ZoneView";
-    ensure(is_scenario_tf(fields.stf), OBJECT, "sTF is 1H or 4H")?;
+    ensure(is_scenario_tf(fields.stf), OBJECT, "sTF is 15m, 1H or 4H")?;
     check_band(fields.lo, fields.mid, fields.hi, OBJECT)?;
     check_positive_stat(fields.a_s_f64, OBJECT, "A_s is finite and > 0")
 }
@@ -385,7 +389,7 @@ pub struct LevelEventFields {
 fn check_level_event(fields: &LevelEventFields) -> Result<(), ContractError> {
     const OBJECT: &str = "LevelEvent";
     use LevelEventKind as K;
-    ensure(is_scenario_tf(fields.stf), OBJECT, "sTF is 1H or 4H")?;
+    ensure(is_scenario_tf(fields.stf), OBJECT, "sTF is 15m, 1H or 4H")?;
     ensure(
         fields.lsm_row.emitted_kinds().contains(&fields.kind),
         OBJECT,

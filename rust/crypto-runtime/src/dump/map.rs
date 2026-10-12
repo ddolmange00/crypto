@@ -28,7 +28,7 @@ use serde::Serialize;
 use super::book::BarBook;
 use super::map_close::{
     FactsSource, GroupReport, MapLine, MapSettings, ReplayGroup, build_map_line_from,
-    compute_elapsed_us, compute_history_start, compute_warm_up_months,
+    compute_elapsed_us, compute_history_start, compute_m15_history_start, compute_warm_up_months,
 };
 use super::{
     DumpError, DumpSource, JsonlWriter, LakeMonths, MonthPart, compute_elapsed_ms, split_months,
@@ -79,7 +79,7 @@ pub struct MapDumpSummary {
 pub fn compute_close_range(source: &DumpSource, stf: Tf) -> Result<(Ts, Ts), DumpError> {
     source.validate_range()?;
     if !is_scenario_tf(stf) {
-        let (name, value, rule) = ("stf", format!("{stf:?}"), "H1 or H4");
+        let (name, value, rule) = ("stf", format!("{stf:?}"), "M15, H1 or H4");
         return Err(DumpError::Argument { name, value, rule });
     }
     let first_close = stf.bar_close(stf.bar_open(Ts(source.from_us - 1))?)?;
@@ -197,7 +197,13 @@ pub fn compute_map_closes(
     (first_close, last_close): (Ts, Ts),
     sink: &mut dyn MapCloseSink,
 ) -> Result<(), DumpError> {
-    let mut book = BarBook::new(settings.venue, settings.symbol)?;
+    // A 15m card (D-50) keeps 15m bars from its `A_s` window before the first close.
+    let stfs = [settings.stf];
+    let m15_from = compute_m15_history_start(&stfs, settings.policy, first_close, 0)?;
+    let mut book = match m15_from {
+        Some(from) => BarBook::create_with_m15(settings.venue, settings.symbol, from)?,
+        None => BarBook::new(settings.venue, settings.symbol)?,
+    };
     if first_close > last_close {
         return Ok(());
     }

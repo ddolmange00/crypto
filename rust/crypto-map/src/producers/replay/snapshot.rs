@@ -147,13 +147,20 @@ pub(super) fn calculate_input_binding(
         )?
         .0,
     );
+    // 15m bars join the binding only when supplied (15m sTF, D-50), so the binding of a 1H · 4H
+    // input is unchanged.
+    let m15 =
+        (!input.bars.m15.is_empty()).then_some((crypto_domain::time::Tf::M15, input.bars.m15));
     for (tf, bars) in [
         (crypto_domain::time::Tf::MO1, input.bars.mo1),
         (crypto_domain::time::Tf::W1, input.bars.w1),
         (crypto_domain::time::Tf::D1, input.bars.d1),
         (crypto_domain::time::Tf::H4, input.bars.h4),
         (crypto_domain::time::Tf::H1, input.bars.h1),
-    ] {
+    ]
+    .into_iter()
+    .chain(m15)
+    {
         hash.update(
             &canonical_digest("crypto.v3.MapReplayInputs.section.v1", &(tf, bars.len()))?.0,
         );

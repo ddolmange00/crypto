@@ -114,7 +114,7 @@ pub(super) enum LsmCommand {
 pub(super) struct LsmDumpArgs {
     #[command(flatten)]
     source: DumpSourceArgs,
-    /// Card sTF: H1 or H4.
+    /// Card sTF: M15, H1 or H4.
     #[arg(long)]
     stf: String,
     /// Instrument tick (as `map dump --tick`).
@@ -273,7 +273,7 @@ pub(super) struct BarsDumpArgs {
 pub(super) struct MapDumpArgs {
     #[command(flatten)]
     source: DumpSourceArgs,
-    /// Card sTF: H1 or H4.
+    /// Card sTF: M15, H1 or H4.
     #[arg(long)]
     stf: String,
     /// Also write the card members of every close.
@@ -381,7 +381,7 @@ pub(super) fn execute_lsm_dump_args(args: LsmDumpArgs) -> anyhow::Result<ExitCod
     let history_from = args.history_from.as_deref();
     let command = LsmDumpCommand {
         source: parse_dump_source(&args.source)?,
-        stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
+        stf: parse_tf_arg("stf", &args.stf, &[Tf::M15, Tf::H1, Tf::H4])?,
         out: args.source.out,
         tick: parse_tick_or_grid(args.tick.as_deref())?,
         history_from_us: history_from
@@ -425,11 +425,14 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
         faults: crypto_runtime::kernel::FaultPlan::default(),
         injection: None,
     };
+    // Lanes = 1H · 4H plus every scenario TF an active binding declares (D-50: a binding with
+    // `scenario_tfs = ["M15"]` adds the 15m lane; a 1H · 4H registry leaves the run unchanged).
+    let registry = crypto_runtime::strategy_registry::bootstrap::RegistrySetup::load(
+        &spec.registry_manifest,
+        &spec.strategies_root,
+    )?;
+    spec.stfs = registry.compute_run_stfs(&spec.stfs);
     let line = if args.single {
-        let registry = crypto_runtime::strategy_registry::bootstrap::RegistrySetup::load(
-            &spec.registry_manifest,
-            &spec.strategies_root,
-        )?;
         crypto_runtime::replay::context::data_axes::DataAxisSwitches::from_providers(
             registry.read_selected_context_providers()?,
         )
@@ -765,7 +768,7 @@ pub(super) fn execute_map_dump_args(args: MapDumpArgs) -> anyhow::Result<ExitCod
     let tick = parse_tick_or_grid(args.tick.as_deref())?;
     let command = MapDumpCommand {
         source: parse_dump_source(&args.source)?,
-        stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
+        stf: parse_tf_arg("stf", &args.stf, &[Tf::M15, Tf::H1, Tf::H4])?,
         out: args.source.out,
         with_members: args.members,
         tick,

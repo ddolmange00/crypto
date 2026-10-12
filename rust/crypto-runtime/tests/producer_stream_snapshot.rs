@@ -81,6 +81,7 @@ fn truncate<'a>(bars: &MapBars<'a>, at: Ts) -> Result<MapBars<'a>, Box<dyn std::
         d1: closed_by(bars.d1, at)?,
         h4: closed_by(bars.h4, at)?,
         h1: closed_by(bars.h1, at)?,
+        m15: &[],
     })
 }
 
@@ -226,6 +227,7 @@ fn seed_then_new_timeframe_closes_match_exact_cumulative_facts() -> TestResult {
         d1: &d1,
         h4: &fixture.bars,
         h1: &h1,
+        m15: &[],
     };
     let cuts = [29, 30, 36, 37, 38, 40, 42].map(|index| fixture.close(index));
     let facts = assert_stream_matches_batch(bars, &vp_policy(), &cuts)?;

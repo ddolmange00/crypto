@@ -12,6 +12,14 @@
 //! anchor founds a zone. Assignments are never revisited, so identities are stable and a replay of
 //! a prefix reproduces the same zones. Arm A instead re-clusters every window with a fee distance
 //! (`structure/swing.py:_cluster`, average linkage), which OBS-03 #1 does not cite.
+//!
+//! 15m tier (D-50, `super` module decision 7): a 15m anchor joins only a zone whose representative
+//! timeframe is 15m (a zone founded by and holding only 15m anchors) and a 1H-or-higher anchor never
+//! joins such a zone. The 1H · 4H cards therefore read the same first-layer zones, ids, grades and
+//! lineage whether or not the run feeds 15m bars, and a 15m close re-measures only 15m-tier zones (a
+//! 1H-or-higher zone holds no 15m member to re-measure). A 15m pivot at the price of a 1H structure
+//! is therefore its own first-layer zone; the 15m card's view (second layer) still merges the two
+//! members by geometry.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -31,6 +39,11 @@ use crate::member::MapMember;
 use crate::policy::MapPolicy;
 
 pub(super) mod snapshot;
+
+/// The 15m tier and the 1H-and-higher tier never share a first-layer zone (module docs).
+fn is_same_tier(tf: Tf, zone_tf: Tf) -> bool {
+    (tf == Tf::M15) == (zone_tf == Tf::M15)
+}
 
 /// Zone states and their revision chains. `lineages[i]` is the chain of `zones[i]`; the chains and
 /// the id index are shared with the [`PitFacts`] snapshots ([`ZoneBook::build_pit_facts`]) and
@@ -106,11 +119,11 @@ impl<'a> ZoneBook<'a> {
         })?;
         let needed = self.policy.held_break_closes;
         let close = (tf, index, tf_series.follows_gap(index));
-        for zone in self
-            .zones
-            .iter_mut()
-            .filter(|zone| zone.producer == LevelProducer::SwingPivot && !zone.dissolved)
-        {
+        for zone in self.zones.iter_mut().filter(|zone| {
+            zone.producer == LevelProducer::SwingPivot
+                && !zone.dissolved
+                && is_same_tier(tf, zone.rep_tf)
+        }) {
             zone.update_on_bar_close(at, close, bar, needed)?;
         }
         Ok(())
@@ -156,7 +169,10 @@ impl<'a> ZoneBook<'a> {
         let producer = producer_of(observation.key.source);
         let mut best: Option<(i64, usize)> = None;
         for (index, zone) in self.zones.iter().enumerate() {
-            if zone.producer != producer || zone.dissolved {
+            if zone.producer != producer
+                || zone.dissolved
+                || !is_same_tier(observation.key.tf, zone.rep_tf)
+            {
                 continue;
             }
             let ruler_tf = observation.key.tf.min(zone.rep_tf);

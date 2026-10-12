@@ -345,7 +345,7 @@ pub fn compute_pyramid_price(
 
 fn compute_expiry(market: &PyramidMarket<'_>, bars: u32) -> Result<Ts, PyramidError> {
     let interval = match market.stf {
-        Tf::H1 | Tf::H4 => market.stf.fixed_interval(),
+        Tf::M15 | Tf::H1 | Tf::H4 => market.stf.fixed_interval(),
         _ => None,
     }
     .ok_or(PyramidError::NotScenarioTf(market.stf))?;

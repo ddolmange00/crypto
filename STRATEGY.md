@@ -42,7 +42,7 @@
 | D-10 | LLM 배치 | 상주 금지. 텍스트 사건 → enum 분류(§19)만. 숫자 지표는 §18 결정식. 실패·지연 = 결정적 폴백. | §19 |
 | D-12 | 정답지 확정 = 튜닝 시작점 | 확정 뒤 변경은 §0-3 개정 이력으로만. 전략 튜닝은 확정 뒤 `PLAN.md` 순서로. | — |
 | **D-13** | **판단 순서 = 생성형 시나리오 우선** | `지도(MO1/W1/D1) → 흐름(4H) → 레벨 시나리오(4H·1H) → 발화(15m/5m/1m) → 집행(호가) → 관리(다음 레벨 4시나리오)`. 전략 detector가 시장을 재해석하지 않는다. **관문형**(전략 발화 뒤 시나리오가 거르는 방식, `crypto-scenario-v1` `scenario_intelligence.gate_opinion`)은 폐기한다 — 관문은 전략이 쏘지 않은 자리에서 시나리오가 트리거를 켜 줄 수 없기 때문이다. 근거 = `docs/research/2026-09-23-scenario-first-v3/01_conflict_matrix_and_answers.md`. | §2~§6 |
-| **D-14** | **시간봉 위계** | 지도 MO1·W1·D1(해당 봉 마감 때만 갱신) · 흐름 4H · **시나리오 TF ∈ {4H, 1H}** · 발화 15m/5m/1m · 집행 = 호가. **관리 TF = 시나리오 TF**(현행 3분봉 관리 폐기). 4H 카드 = 스윙(수일), 1H 카드 = 단기 스윙·데이. 순수 스캘핑은 주력 아님(D-3). | §3·§6·§12 |
+| **D-14** | **시간봉 위계** | 지도 MO1·W1·D1(해당 봉 마감 때만 갱신) · 흐름 4H · **시나리오 TF ∈ {4H, 1H}**(+ 15m, 패키지 opt-in — D-50) · 발화 15m/5m/1m · 집행 = 호가. **관리 TF = 시나리오 TF**(현행 3분봉 관리 폐기). 4H 카드 = 스윙(수일), 1H 카드 = 단기 스윙·데이. 순수 스캘핑은 주력 아님(D-3). | §3·§6·§12 |
 | **D-15** | **시나리오 4종 = 레벨 상태기계의 결과 분기** | 지지 반등(SC-SB) · 지지 이탈(SC-SX) · 저항 돌파(SC-RB) · 돌파 실패(SC-RF). 가격이 레벨에 접근하면 반등·이탈 두 카드가 **동시에 대기**하고 어느 쪽이 발화하는지는 시장이 정한다. 확률을 추정하지 않고 `evidence_score` + 주/부 태그만 둔다. 구현 틀 = 거부형·돌파수용형 2개 × 방향 반전. | §3 OBS-05·§5 |
 | **D-16** | **정렬 태그가 단일 손잡이** | 카드는 지도·흐름 대비 `WITH_MAP / AGAINST_MAP / NEUTRAL`을 갖는다. 태그가 크기 배수·목표·러너 비중·불타기 허용을 정한다. 역방향 시나리오는 **허용**하되 목표 = 첫 반대 레벨·러너 0·크기 배수 축소. 상위 추세로 신규를 일괄 차단하지 않는다(STATE-04 유지). | §4·§5·§6·§8 |
 | **D-17** | **여지(room) 게이트** | 단위를 섞지 않는다. 카드 생성 시 1단위 계약 기준 `risk_value = u(P) = 거리(P, E) + slip + f_m·P + f_t·E`(E = 비상선, 진입 maker·비상 청산 taker 수수료 포함), `target_value = 거리(P, T1_near)`(T1_near = 상대 위치 기준 가장 가까운 blocking 구역의 근접 경계), `roundtrip_cost_value = f_m·P + f_t·T1_near + slip + 보유 시간 모형 펀딩`을 같은 결제통화 가치로 환산하고 `net_room_r = (target_value - roundtrip_cost_value) / risk_value`를 계산한다. `net_room_r < room_min_r[정렬]` 또는 `target_value < cost_multiple × roundtrip_cost_value`면 **카드를 만들지 않는다**(초기값 `room_min_r` = WITH 0.8 · NEUTRAL 1.0 · AGAINST 1.2(D-24), `cost_multiple=3`, 둘 다 `# unverified initial`). 모든 진입·추가 주문가는 이 식을 가격에 대해 푼 p* 이내다(EXEC-00). 현금 위험 `R0_cash`와 가격/단위 위험거리를 같은 "R"로 더하지 않는다. 이것이 "추세 끝물 마지막 진입" 차단 장치다. v2 A1은 사후 RR 필터이고, 이 게이트는 시나리오 생성 조건이라 층이 다르다. | §5 SC-CORE·§12 |
@@ -75,11 +75,13 @@
 | **D-44** | **비상선 여유 0.1·A_pin** | `mgmt.emergency_m` 0.5→0.1. 확인 진입의 측정 손절 = 트리거 극값 + 0.1·ATR(4년 조사 중앙값 0.83%). 여지 게이트가 진입·청산 수수료를 양쪽 항에 넣으므로 별도 최소 손절폭은 두지 않는다. 엔진 v57 이하 패키지는 동결 당시 정책(0.5)으로만 검증한다 | §5 「논지선 I와 비상선 E」·§12 |
 | **D-45** | **장애물 = 스윙 군집(장기 구간), 나머지는 비-blocking 참조** | 뷰는 **자기 멤버**가 TF ≥ max(sTF, D1) 확정 스윙 피벗 ≥ 2개이거나 W1 스윙 피벗 1개를 가질 때만 blocking이다(앵커·T1·T2, `map.blocking_rule` = 스윙 군집, `min_htf_swings` 2 `# unverified initial`). 기간 레벨(전일·전주·전월 고/저/종가)·VP HVN·naked POC는 blocking하지 않고 지도에 비-blocking 뷰로 남는다(참조선·LSM·관리·트리거 구조). blocking에서 부모 절(OBS-04 「max(자기, 부모)」)은 쓰지 않는다 — 등급은 그대로 부모 절을 따른다. v58 규칙은 `TfFloor` arm으로 남는다. 근거: RES-V3-01 중 B08 제외 구간(2022-08~2025-03, BTC·ETH·SOL·XRP, 해소 접촉 약 1.1만 건)에서 레벨 종류·겹침 수·1년 매물대 비중·추세 정렬·과거 지지 이력 어느 것도 같은 접촉 규칙의 무작위 가격보다 가격을 더 막지 못함(차이 ±2~3%p, 95% 구간 안). 레벨은 반응 예측 근거가 아니므로 장애물은 트레이더가 긋는 구조(≈ 방향당 1개, ±5%)로 줄인다(v58 ±5% 안 5~8.5개). `pipeline/results/session_20261012_map_hierarchy.md` | §3 OBS-04 blocking 표·§5 SC-CORE T1 |
 | **D-46** | **추세 결손 1봉 이어 읽기 · W1 워밍업 1배 · near_major = MAJOR ∧ blocking** | (1) EMA·기울기·ER이 읽는 종가 꼬리는 빠진 봉 ≤ `trend.max_bridged_gap_bars`(1) 구멍에서 끊기지 않는다 — 봉을 합성하지 않고 양쪽 종가를 한 계열로 읽으며(OBS-02 "1m 갭을 몰래 메우지 않는다" 유지), 스윙 피벗은 구멍을 넘어 확정하지 않는다. 근거: 레이크 4심볼 3.6년 결손 = XRP 1분 1개(2023-11-30 12:35)가 XRP D1 방향을 149일 UNKNOWN으로 만들었다. (2) W1 EMA 워밍업 `trend.w1_ema_warmup_factor` 1(×50 = 50주 ≤ `map.min_history` W1 52) — 3배(150주)는 W1 대비 경로를 재생 2024-06·상주 2026-07 전까지 막았다. (3) ② 위치의 "MAJOR 구역"은 MAJOR ∧ blocking 뷰로 읽는다(현행 코드 유지) — D-45 뒤 MAJOR 비-blocking 뷰는 촘촘해 near_major가 거의 항상 참이 된다. 히스테리시스(HYS_N2)·건강도 ER 기준은 보류: 수익 근거 없음, 둘이 PRIMARY 가능 시간에 서로 맞물려(36% → 25%) 같은 재생 A/B로 판정한다. `pipeline/results/session_20261012_trend_logic_review.md`·`session_20261012_map_hierarchy.md` §19 | §4 STATE-01 ①②·§12 |
+| **D-50** | **M15 시나리오 TF (정민님 2026-10-12 지시)** | 정민님: "지지 저항 구간 타임프레임별로 산정해서 시나리오 구조 산정하고 진입은 그 안에서 차트 세부 데이터로 전략 발화", "전문 크립토 트레이딩 단타 스윙 다 할 수 있게". 15m을 세 번째 시나리오 TF로 둔다(D-14 개정). 15m 뷰 = TF ≥ 15m 멤버(15m 스윙 피벗 2일 · 1H 7일 · 4H 28일 · D1 180일 · W1 365일 · 직전 기간 레벨 · 1H 창·D1 세션 HVN · naked POC), 15m 카드 = 15m 뷰 앵커, 발화 = 기존 1m/5m/15m 트리거 문법 그대로. **opt-in**: 활성 패키지 바인딩의 `scenario_tfs`에 `M15`가 있을 때만 15m 레인·15m 봉 보관·15m 피벗이 생긴다(실행 레인 = 실행 sTF ∪ 활성 바인딩 sTF). 1H·4H만 쓰는 레지스트리의 실행은 정책 바이트(config hash)·지도·카드가 그대로다. 15m 피벗은 1층에서 1H 이상 피벗과 같은 구역을 이루지 않고(층 분리 — 15m을 켜도 1H·4H 카드의 지도·id·등급 불변) 15m 탐색 범위 + 15m 1봉 뒤 은퇴한다. 15m 분기 사건은 1H·4H 카드의 TF_CONFLICT가 되지 않는다(15m 카드는 1H·4H 사건을 읽는다). 15m 카드의 `A_s`·피로도·churn은 최근 `map.m15.stf_window_days`(4일) 15m 봉. blocking은 D-45 규칙 그대로(TF ≥ max(sTF, D1) 스윙 군집·W1 스윙). R7 상위 TF는 15m 카드 = 1H(D-38 짝). 15m 수치(§12 `map.m15.*`·`card.ttl`·`cost.expected_hold_bars`·`mgmt.horizon_bars` 15m) 전부 `# unverified initial`. 상주(owned) 경로는 15m 레인을 거부한다(15m 스트림·체크포인트 구간 없음) — 재생 측정 전용으로 시작. 15m 레인이 있는 실행에서는 격자 = 15m이고 1H·4H 레인의 분 단위 장전·관리 표시가(`last_px`)도 최신 15m 종가를 읽는다(1H·4H 마감 시각에는 같은 값). 캠페인 중재(같은 level_id 캠페인 1개, 늦은 쪽 증거 흡수 — T72)는 그대로라, 15m 카드가 1H 카드와 같은 부모 멤버에 앵커하면 15m 마감에 먼저 캠페인을 열고 1H 카드가 증거로 흡수될 수 있다 — 15m opt-in 실행의 1H·4H 결과는 1H·4H 전용 실행과 다를 수 있고, A/B는 이 차이를 포함해 읽는다 | §3 OBS-02·OBS-03·OBS-04 상태·§5 N7·N12·§12 |
 
 ### §0-3. 개정 이력
 
 | 일자 | 절 | 왜 | 근거 | 대안 | 영향 계약 | 검증 | 발효 | 기존 캠페인 |
 |---|---|---|---|---|---|---|---|---|
+| **2026-10-13** | **D-50 M15 시나리오 TF** | 정민님 2026-10-12 "지지 저항 구간 타임프레임별로 산정해서 시나리오 구조 산정하고 진입은 그 안에서 차트 세부 데이터로 전략 발화", "전문 크립토 트레이딩 단타 스윙 다 할 수 있게" | v60 프로 파이프라인 명세 §1·§2 C 단계(`pipeline/results/session_20261013_pro_pipeline_v60.md`) | 15m 피벗을 1H 이상 구역과 병합(기각: 15m을 켜면 1H·4H 지도·id가 바뀌어 같은 레지스트리 A/B가 깨짐) · 항상 15m 레인(기각: 기존 1H·4H 레지스트리 결과 변경) · 15m 피벗 영구 보관(기각: 15m 카드 외 소비자 없음, 메모리 무한 증가) | OBS-02 15m 행 · OBS-03 피벗 행·15m 카드 행 · OBS-04 상태 · N7 · N12 · §12 `map.lookback`·`map.m15.stf_window_days`·`map.vp_window`·`card.ttl`·`mgmt.horizon_bars`·`cost.expected_hold_bars` | 컴파일·시험·재생 A/B(15m 바인딩 레지스트리 대 1H·4H 레지스트리) — 미실시 | engine v61 후보 — 병합·재기동은 정민님 승인 뒤 | 없음(opt-in) |
 | **2026-10-12** | **D-46 추세 결손 이어 읽기·W1 워밍업·near_major** | 정민님 "승인할게 전부, 제안한 것도 검토해서 타당하면 반영" → crypto-2d 추세 로직 점검 §4 결정 6건 검토 | 레이크 결손 측정·W1 준비 측정(trend_logic_review §1-5·1-6) | HYS_N2·ER 기준 변경(보류: 수익 근거 없음·맞물림), 1H 기울기 창·RANGE 의미(보류: 추가 측정) | STATE-01 ①② · §12 trend 행 | crypto-map trend 시험(결손 1봉 → 방향 유지, 2봉 → UNKNOWN, W1 110주 → 방향) | engine v59(D-45와 같은 버전) | 없음(새 genesis) |
 | **2026-10-12** | **D-45 장애물 = 스윙 군집** | 정민님 2026-10-07 "지지·저항 위계가 없어 봇이 매매 못 한다" → 10-12 "진행하자, 전략파트 끝내서 바로 연결할 수 있게" | 레벨 정지력 연구(RES-V3-01, 무작위 대조)·v58 지도 밀도·규칙 시뮬레이션(`session_20261012_map_hierarchy.md`) | 1년 매물대·점수(0.45/0.35/0.2) 위계 — 연구에서 매물대 비중·겹침·이력이 정지력 0이라 기각. R1(W1 스윙·MO1 고저)·R2(R1+D1 군집)·R3(v58−기간·HVN) — 밀도표 비교 | OBS-04 blocking 표·`map.blocking_rule` | 11일 BURNED CORE5 재생(v58 대비) | engine v59 — **병합·재기동은 정민님 승인 뒤** | 없음(새 genesis) |
 | **2026-10-07** | **D-43·D-44 지도 앵커 상위 TF·정렬 다이얼·비상선 0.1** | 대표님 "설계 문제 같다, 고칠 거 고치고 결정사항 들고 와라" → 결정 1~5 권고 승인("오케이") | 매매 0회 설계 감사·4년 레벨 조사(`session_20261007_zero_trade_design_audit*`) | 1H 앵커 유지·등급 기반 T1 건너뛰기(H4 MAJOR 92~97%라 무효) | OBS-04 blocking 표·SC-CORE E·§12 emergency_m | 11일 BURNED CORE5 재생 v56 카드 2·주문 0 → v58 카드 51·체결 13·캠페인 5 | engine v58 | 없음(새 genesis) |
@@ -248,7 +250,7 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 | D1 | 지도 — 월 단위 흐름, 전일 고저, 일 시가, 일 세션 POC | 일 구역, 일 추세 상태, `map_bias`의 1차 축 | 일 마감(00:00 UTC) | 365봉 | **필수**. 없으면 심볼 `NOT_READY`(신규 0, 관리는 핀 기하로 계속) |
 | 4H | 흐름 + 4H 시나리오 | 4H 구역 뷰, 추세 5상태(`flow`), 4H 카드 | 4H 마감 + 레벨 사건 | 540봉(90일) | 필수 |
 | 1H | 1H 시나리오 + 관리 | 1H 구역 뷰, 1H 카드, 캠페인 관리 판정 | 1H 마감 + 레벨 사건 | 720봉(30일) | 필수 |
-| 15m | 셋업·확인 | 트리거 사건(CLOSE_BREAK·RECLAIM·ACCEPT·RETEST_HOLD…), 트리거 척도 `A_trig` = Wilder ATR14 | 15m 마감 | 4일 | GAPPED면 SCOUT·RB 리테스트 트리거 불가 → CONFIRMATION부터 |
+| 15m | 셋업·확인 + 15m 시나리오(패키지 opt-in, D-50) | 트리거 사건(CLOSE_BREAK·RECLAIM·ACCEPT·RETEST_HOLD…), 트리거 척도 `A_trig` = Wilder ATR14. 활성 패키지 바인딩의 `scenario_tfs`에 `M15`가 있을 때만: 15m 구역 뷰, 15m 카드(단타), 15m 스윙 피벗 멤버 | 15m 마감 + 레벨 사건 | 4일(15m 카드 `A_s`·피로도 창 = `map.m15.stf_window_days`) | GAPPED면 SCOUT·RB 리테스트 트리거 불가 → CONFIRMATION부터. 15m 카드는 그 마감이 GAPPED면 신규 0(T94). 15m opt-in이 없으면 15m은 지도에 들어가지 않는다 |
 | 5m | 트리거 | 사건, 1m 결손 시 TOUCH 시각·SCOUT 사건 | 5m 마감 | 2일 | 위와 같음 |
 | 1m + 호가 | 타이밍·집행 | APPROACH·TOUCH·재접촉 분리·`departure_ok`, 스윕·되찾기, 지정가 페그·취소 | 1m 마감 / 실시간 | 6시간 | 선택. 1m 결손 = SCOUT는 5m 사건만. 호가 결손 = 페그 없이 경계 고정가. 두 경우 모두 CONVICTION은 정상 평가(T42 개정·T136, 부록 S-16) |
 
@@ -257,7 +259,7 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 ### OBS-03 · 레벨 생산자 (TF별)
 | # | 생산자 | 정의 | 대상 TF | 1층 구역 폭 | 2층 뷰 멤버 유형 | 현행 부품 | 등급 기여 |
 |---|---|---|---|---|---|---|---|
-| 1 | 확정 스윙 피벗 클러스터 | 좌·우 k 확인봉이 닫힌 뒤에만 피벗. `map.pivot_k` = 1H 4 · 4H 4 · D1 5(`market_data/horizons.py:216~219`) · W1 2 · 15m 3 · 5m 3. 같은 가격대 피벗을 클러스터로 병합, 터치·거부·`held_direction`·`held_intact` 계보 누적. 뚫림 판정은 상태기계(OBS-05)가 한다 | MO1·W1·D1·4H·1H | max(클러스터 폭, `map.member_w` × ATR_TF) | PH = HIGH, PL = LOW | `structure/swing.py:87-89,146-316` 재사용(TF 확장) | TF 등급 + 반응·유지율 |
+| 1 | 확정 스윙 피벗 클러스터 | 좌·우 k 확인봉이 닫힌 뒤에만 피벗. `map.pivot_k` = 1H 4 · 4H 4 · D1 5(`market_data/horizons.py:216~219`) · W1 2 · 15m 3 · 5m 3. 같은 가격대 피벗을 클러스터로 병합, 터치·거부·`held_direction`·`held_intact` 계보 누적. 뚫림 판정은 상태기계(OBS-05)가 한다. 15m 피벗(D-50 opt-in)은 1H 이상 피벗과 같은 1층 구역을 이루지 않고(층 분리: 15m을 켜도 1H·4H 지도·id 불변) 15m 카드 탐색 범위 + 15m 1봉 뒤 은퇴한다 | MO1·W1·D1·4H·1H (+ 15m opt-in) | max(클러스터 폭, `map.member_w` × ATR_TF) | PH = HIGH, PL = LOW | `structure/swing.py:87-89,146-316` 재사용(TF 확장) | TF 등급 + 반응·유지율 |
 | 2 | 거래량 프로파일 HVN / LVN / POC | HVN = 장벽 후보, POC = 자석, LVN = 통과 통로. 세션(D1·W1·MO1) 또는 창(`map.vp_window` = 1H 168 · 4H 180 확정봉, 잠정봉 제외) | D1·W1·MO1 세션 / 4H·1H 창 | bin 폭 기준 | POC = CENTER. HVN 유형은 v3.1 §B-3에 규정이 없어 I23에서 확정(미확인) | `structure/profile.py:342`(240 bin) 재사용 | 반응·유지율 |
 | 3 | 기간 레벨 | 전일/전주/전월 고·저(PDH/PDL·PWH/PWL·PMH/PML), 주·월 마감가(PWC·PMC). 결정적 달력 산출. 가격 한 점이 앵커다. 일 시가는 맥락 전용이며 멤버가 아니다 | D1·W1·MO1 | 틱 ∨ 0.25 × ATR_TF | 고 = HIGH, 저 = LOW, 마감가 = CENTER | **신규(단순)** | TF 등급(고정) |
 | 4 | 일 세션 naked POC | UTC 일 세션 POC 중 미방문. 세션 마감 뒤 공개 | D1 | POC bin | CENTER. blocking 아님(목표 후보) | `structure/naked_poc.py:135-188` 재사용 | 자석(목표 후보) |
@@ -265,12 +267,13 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 | 6 | 근거리 다중 터치 | 최근 수 시간 안 여러 번 되돌려진 가격. **발화 레이어(15m/5m) 전용, 지도 아님** | 15m·5m·1m | 클러스터 폭 | 멤버 아님(sTF 미만) | `structure/book.py:87-111` NEAR 재사용 | 지도 등급 없음 |
 | 7 | 청산 압력 구역 | OI·펀딩·강제청산 프린트·레버리지 분포로 추정. `D_ESTIMATED`. 레벨을 만들지 않고 기존 구역의 **강도 보정자**로만 쓴다 | 4H·1H | — | 멤버 아님 | `market_data/`(추정 청산 분포, U9-b) | 보정자 |
 
-**sTF 카드별 생산자와 탐색 범위**(`map.lookback`): 뷰의 멤버는 TF ≥ sTF인 생산자만이다. sTF 미만 구역(15m·5m·1m)은 트리거 전용이며 앵커가 되지 않는다(§5 비대상 N7).
+**sTF 카드별 생산자와 탐색 범위**(`map.lookback`): 뷰의 멤버는 TF ≥ sTF인 생산자만이다. 각 카드 sTF 미만 구역은 그 카드에 대해 트리거 전용이며 앵커가 되지 않는다 — 1H·4H 카드는 15m·5m·1m, 15m 카드(D-50)는 5m·1m(§5 비대상 N7). 15m 카드의 장애물(blocking)도 D-45 규칙 그대로 TF ≥ max(sTF, D1) 스윙 군집·W1 스윙이다.
 
 | sTF 카드 | 포함 생산자 | 탐색 범위 |
 |---|---|---|
 | 1H | 1H 스윙 피벗 · 4H 피벗 · D1 피벗 · W1 피벗 · PDH/PDL · PWH/PWL/PWC · PMH/PML/PMC · VP HVN(1H 창·D1 세션) · naked POC(목표 후보) | 1H 7일 · 4H 28일 · D1 180일 · W1 365일 · 기간 레벨은 직전 기간 |
 | 4H | 4H 피벗 · D1 피벗 · W1 피벗 · 위 기간 레벨 · VP HVN(4H 창·W1 세션) | 4H 28일 · D1 180일 · W1 365일 · MO1 3년 |
+| 15m (D-50, opt-in) | 15m 스윙 피벗 · 1H 피벗 · 4H 피벗 · D1 피벗 · W1 피벗 · 위 기간 레벨 · VP HVN(1H 창·D1 세션; `map.vp_window`에 15m 값 없음) · naked POC(목표 후보) | 15m 2일 · 1H 7일 · 4H 28일 · D1 180일 · W1 365일 · 기간 레벨은 직전 기간 |
 
 금지: `major_support = min(last_60_bars)` 같은 고정 N 단축, 우측 확인 전 피벗 사용(T02), 확정 스윙 쌍이 아닌 피보나치, 빗각(추세선)을 수평 레벨로 편입(L3는 연구). 구조는 **경과 시간 + 적응 피벗 + 변동성 + 반응 크기 + 시간 폭 + 교차 TF 맥락**으로 본다.
 
@@ -295,7 +298,7 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 
 - **정체성에 가격을 넣지 않는다.** 생산자별로 정체성을 병합하고 대표 TF는 **가장 높은 TF**다(`structure/book.py:365-425` 재사용). 터치·거부·반응은 `touches[]`·`reactions[]`에 누적되고 `level_id`는 유지된다. 1층 폭은 OBS-03 "1층 구역 폭" 열이 권위다(ENTRY-18).
 - **강도는 합산 점수가 아니라 순위 튜플**이다(계열 간 원시 점수 합산 금지, `01_flow_V3/02_levels/Goal.md:56`): `(TF 등급, 반응 크기 × 유지율, 터치 피로도, 최근성)`. 반응 크기 = 터치 뒤 `decision_at`까지 확정봉 누적 최대 우호 이동(소유 TF ATR 단위), 유지율 = 접촉 대비 HELD 횟수.
-- 상태(`state_by_tf`)는 시나리오 TF(4H, 1H)별로 따로 둔다. 같은 구역이 1H에서는 TESTING, 4H에서는 APPROACHING일 수 있다.
+- 상태(`state_by_tf`)는 시나리오 TF(4H, 1H, opt-in 15m)별로 따로 둔다. 같은 구역이 1H에서는 TESTING, 4H에서는 APPROACHING일 수 있다.
 
 **2층 — sTF 뷰(`ZoneView`)**: LSM·카드가 보는 유일한 기하다. 결정 시각 T, sTF s에서 다음 7단계로 산출한다.
 
@@ -848,12 +851,12 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | N4 | 물타기, 스윕 극점 너머 추가 | 추가는 사전 등록 build zone 안에서만. mark가 E 관통 → 주문 취소 |
 | N5 | 같은 사건 역전 | 캠페인을 끝낸 LevelEvent로 반대 진입 0. 다음 사건부터 |
 | N6 | 열린 캠페인과 반대 방향 | DENY `OPPOSITE_CAMPAIGN_OPEN` |
-| N7 | sTF 미만 구역을 앵커로 삼기 | 15m/5m/1m 구역은 트리거 전용(§3 OBS-03) |
+| N7 | sTF 미만 구역을 앵커로 삼기 | 카드 sTF 미만 구역은 그 카드에 트리거 전용 — 1H·4H 카드는 15m/5m/1m, 15m 카드(D-50 opt-in)는 5m/1m(§3 OBS-03) |
 | N8 | 거시 창 안의 위험 증가 | SCOUT·CONFIRMATION·CONVICTION·PYRAMID 0(D-30) |
 | N9 | 펀딩·LLM 단독 방향 매매 | §18-2·§19 |
 | N10 | CORE 5 밖 심볼 | `SYMBOL_NOT_ALLOWED`(T45) |
 | N11 | E·I 산출 불가 | `INCOMPLETE_PROFILE` → 미생성 |
-| N12 | 스캘핑, 헤지 | D-3, LAB-R01/R08(D-27) |
+| N12 | 스캘핑, 헤지 | D-3, LAB-R01/R08(D-27). 구역 시나리오 없는 1m/5m 순수 스캘핑을 뜻한다 — 15m 구역 시나리오 카드(D-50)는 대상 아님 |
 | N13 | SECONDARY 카드 SCOUT | 스테이지 스킵(재배분 0). 예외는 BTC MAJOR 지지 HELD 알트 SB뿐 |
 | N14 | 최소수량 미달을 올려 맞추기 | 레그 폐기(RISK-02) |
 
@@ -1854,7 +1857,8 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `map.atr` | Wilder 14, 확정 sTF | 봉 | `market_data/horizons.py:277` | 계약 고정 |
 | `map.pivot_k` | 1H 4 · 4H 4 · D1 5 · W1 2 · 15m 3 · 5m 3 | 봉 | `market_data/horizons.py:216-219` | 1H {3, 4, 5} |
 | `map.min_history` | MO1 24 · W1 52 · D1 365 · 4H 540 · 1H 720 | 봉 | OBS-02 | — |
-| `map.lookback` | OBS-03 생산자별 탐색 범위 | 일 | OBS-03 | ±50% |
+| `map.lookback` | OBS-03 생산자별 탐색 범위(15m 카드 = 15m 2 · 1H 7 · 4H 28 · D1 180 · W1 365, D-50 `map.m15.lookback`) | 일 | OBS-03 · 15m 2일 = 192봉(1H 7일·4H 28일과 같은 ×4 봉 수 비) | ±50% |
+| `map.m15.stf_window_days` | 4 | 일 | OBS-02 15m 최소 이력 4일 · D-50 (15m 카드 `A_s`·피로도·churn 창; 384봉 뒤 Wilder 시작점 가중 ≈ 1e-12 → 실행 시작점 무관. ≥ 15m 탐색 범위) | — |
 | `map.member_w` | 0.5 | ×A_s | 구 `map.k_zone` 대체(OBS-04) | {0.35, 0.5, 0.75} |
 | `map.link` | 0.5 | ×A_s | v3.1 설계(edge안) | {0.35, 0.5, 0.75} |
 | `map.core_cap` | 1.0 | ×A_s | v3.1 설계(edge안)·FX-0918-A 지도 | {0.75, 1.0, 1.5} |
@@ -1864,7 +1868,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `map.single_htf_pivot_blocking` | 엄격(전부 blocking) | — | v3.1 설계(edge arm B) | 절제 ⑭ |
 | `map.blocking_rule` | 스윙 군집: 뷰 자기 멤버의 TF ≥ max(sTF, D1) 스윙 피벗 `min_htf_swings` 2개 이상 또는 W1 스윙 1개(D-45). arm `TfFloor` = v58(D-43) 표 | 개 | D-45 · 레벨 정지력 연구(`session_20261012_map_hierarchy.md`) | — (코드 정책값, 런타임 다이얼·절제 키 없음) |
 | `map.near_major` | 1.0 | ×A_s | ENTRY-15 | {0.5, 1.0, 1.5} |
-| `map.vp_window` | 1H 168 · 4H 180 | 확정봉 | SAF-11 | — |
+| `map.vp_window` | 1H 168 · 4H 180 (15m 없음 — 15m 카드는 1H 창, D-50) | 확정봉 | SAF-11 | — |
 | `map.major_rule` | D1+ 멤버 ∨ (4H 터치 ≥ 2 ∧ 반응 ≥ 1·ATR_4H) ∨ 부모 MAJOR | — | 구 PARAM-00 확장 | — |
 | `lsm.eps_k` | 0.25(uncertainty 항 삭제) | ×A_s | 구 `lsm.eps` 수정 | {0.15, 0.25, 0.40} |
 | `lsm.n_arm` / `lsm.n_leave` | 1.5 / 2.0 | ×A_s | ENTRY-13 | n_arm {1.0, 1.5, 2.0} |
@@ -1882,7 +1886,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `trig.sweep_reclaim_bars` | 5 | 1m봉 | v3.1 설계(contract안) | {3, 5, 10} |
 | `card.room_min_r` | WITH 0.8 · NEUTRAL 1.0 · AGAINST 1.2 | R_E | D-24 | {0.6, 0.8, 1.0, 1.2, 1.6} |
 | `card.cost_multiple` | 3 | 배 | 구 PARAM-00 | {2, 3, 4} |
-| `card.ttl` | 1H 24 · 4H 30 | sTF봉 | 구 PARAM-00 | — |
+| `card.ttl` | 1H 24 · 4H 30 · 15m 24(= 6시간, D-50) | sTF봉 | 구 PARAM-00 · 15m은 1H와 같은 봉 수 `# unverified initial` | — |
 | `card.stage_split` | 40 / 35 / 25 | % of R0_plan | 구 PARAM-00(BT01 시드) | 절제 ③ |
 | `card.build_zone` | 0.5 | ×A_s | ENTRY-11 | {0.5, 0.75, 1.0} |
 | `card.tf_conflict_bars` | 24 | sTF봉 | v3.1 설계(contract안) | — |
@@ -1907,10 +1911,10 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `mgmt.tp_offset` | +0.10 | ×A_pin | D-26 | 절제 ⑮ |
 | `mgmt.near_reject` | CLV ≤ 0.3, floor c − 0.25·A_pin, 켬 | — | v3.1 설계(edge안) | 절제 ⑫ |
 | `mgmt.add_risk_r` / `mgmt.max_adds` | 0.5(감쇠 0.5) / 2 | R_filled / 회 | MGMT-06 finding | {0.25, 0.5} |
-| `mgmt.horizon_bars` | 1H 72 · 4H 60 | sTF봉 | MGMT-09 finding | {48, 72, 120} |
+| `mgmt.horizon_bars` | 1H 72 · 4H 60 · 15m 72(= 18시간, D-50) | sTF봉 | MGMT-09 finding · 15m은 1H와 같은 봉 수(기대 보유의 6배, 1H 72/12와 같은 비) `# unverified initial` | {48, 72, 120} |
 | `mgmt.checkpoint_ext` | 2(REDUCE 1회) | 회 | v3.1 통합 | {1, 2} |
 | `campaign.cost_budget_r` (κ) | 0.25 | ×R0_plan | MGMT-10 finding | {0.15, 0.25, 0.40} |
-| `cost.expected_hold_bars` | 1H 12 · 4H 18 | sTF봉 | v3.1 설계(contract안) | 실측으로 교체 |
+| `cost.expected_hold_bars` | 1H 12 · 4H 18 · 15m 12(= 3시간, D-50) | sTF봉 | v3.1 설계(contract안) · 15m은 1H와 같은 봉 수 `# unverified initial` | 실측으로 교체 |
 | `cost.funding_fallback` | 0.01%/8h 지불 가정 | — | §21-3 | — |
 | `maturity` | 중앙값 5(최소 3), 실패 연장 0.25·A_s | — | ENTRY-16 | — |
 | `trend.w1_ema_warmup_factor` | 1(W1만, 다른 TF는 3) | ×EMA 기간 | D-46 · OBS-02 W1 최소 이력 52 | — |

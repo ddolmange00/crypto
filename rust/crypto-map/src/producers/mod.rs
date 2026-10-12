@@ -2,8 +2,9 @@
 //! profile HVN/POC, period levels, daily naked POC, round-number context — each with PIT
 //! `available_at` (OBS-04 "PIT 산출 시점").
 //!
-//! [`build_pit_facts`] reads the finalized MO1·W1·D1·4H·1H bars of one symbol, all closed by
-//! `decision_at`, and replays them in `available_at` order: every producer anchor becomes a
+//! [`build_pit_facts`] reads the finalized MO1·W1·D1·4H·1H bars of one symbol (and 15m bars when a
+//! 15m sTF is enabled, D-50), all closed by `decision_at`, and replays them in `available_at`
+//! order: every producer anchor becomes a
 //! [`MapMember`] when it is available and joins or founds a first-layer [`LevelZone`] of its
 //! producer; a zone records one revision at every close that changes it. Nothing is dated before
 //! the close that produced it (T02, T49), so the facts of an earlier `decision_at` are the
@@ -25,7 +26,7 @@
 //!
 //! | OBS-03 | module | members | lifetime |
 //! |---|---|---|---|
-//! | #1 swing pivot cluster | [`pivots`] · `swing` | PH HIGH · PL LOW on W1·D1·4H·1H | whole history |
+//! | #1 swing pivot cluster | [`pivots`] · `swing` | PH HIGH · PL LOW on W1·D1·4H·1H (·15m) | whole history (15m: card lookback + 1 bar) |
 //! | #2 volume profile | [`profile`] · `volume` | POC · HVN CENTER, windows 1H·4H, sessions D1·W1·MO1 | until the next window / session |
 //! | #3 period levels | `period_levels` | PDH·PDL · PWH·PWL·PWC · PMH·PML·PMC | until the next period close |
 //! | #4 daily naked POC | `naked_poc` | CENTER, D1 | until the first visit |
@@ -44,6 +45,12 @@
 //! 5. Swing lineage (`swing`): one reaction per pivot member, touches deduplicated across
 //!    timeframes by overlapping bars, `held_direction`·`held_intact` kept beside the domain zone.
 //! 6. First-layer grade, blocking, strength and initial role (`zone`).
+//! 7. 15m tier (D-50): 15m bars reach the producers only when the run has a 15m sTF
+//!    ([`MapBars::m15`] empty otherwise, so a 1H · 4H run is unchanged). A 15m pivot neither joins
+//!    nor founds a zone with a 1H-or-higher member and the reverse (`cluster`, tier isolation), so
+//!    enabling a 15m card never moves the first-layer zones, ids, grades or lineage the 1H · 4H
+//!    cards read. 15m pivots retire one 15m bar after the 15m card lookback
+//!    (`map.m15.lookback`): no other card reads them (views hold no member below their sTF, N7).
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -51,7 +58,7 @@ use crypto_domain::bar::Bar;
 use crypto_domain::error::ContractError;
 use crypto_domain::ids::LevelId;
 use crypto_domain::level::{LevelProducer, LevelZone, ReactionRecord};
-use crypto_domain::num::{NumError, Px, Ts};
+use crypto_domain::num::{Dur, NumError, Px, Ts};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::{Tf, TimeError};
 
@@ -82,8 +89,9 @@ pub use snapshot::artifact::{deserialize_bar_fields_artifact, serialize_bar_fiel
 pub use stream::{MapStream, MapStreamSnapshot, StreamLimits};
 
 /// Timeframes with pivots: OBS-03 #1 lists MO1·W1·D1·4H·1H, but `map.pivot_k` (§12) has no MO1
-/// value and the canon forbids guessing one, so MO1 produces no pivots.
-pub const PIVOT_TFS: [Tf; 4] = [Tf::W1, Tf::D1, Tf::H4, Tf::H1];
+/// value and the canon forbids guessing one, so MO1 produces no pivots. 15m (`map.pivot_k` 3)
+/// produces pivots only from a non-empty [`MapBars::m15`] (D-50, module decision 7).
+pub const PIVOT_TFS: [Tf; 5] = [Tf::W1, Tf::D1, Tf::H4, Tf::H1, Tf::M15];
 
 /// Timeframes with period levels (OBS-03 #3): previous day, week and month.
 pub const PERIOD_TFS: [Tf; 3] = [Tf::D1, Tf::W1, Tf::MO1];
@@ -100,6 +108,8 @@ pub struct MapBars<'a> {
     pub d1: &'a [Bar],
     pub h4: &'a [Bar],
     pub h1: &'a [Bar],
+    /// 15m bars: empty unless the run has a 15m sTF (D-50, module decision 7).
+    pub m15: &'a [Bar],
 }
 
 /// Producer input at one decision instant.
@@ -122,7 +132,7 @@ pub enum ProducerError {
         index: usize,
         rule: &'static str,
     },
-    #[error("{tf:?} is not a map timeframe (MO1·W1·D1·4H·1H)")]
+    #[error("{tf:?} is not a map timeframe (MO1·W1·D1·4H·1H·15m)")]
     NotMapTf { tf: Tf },
     #[error("map policy `{key}`: {rule}")]
     Policy {
@@ -312,7 +322,35 @@ fn validate_policy(policy: &MapPolicy) -> Result<(), ProducerError> {
             rule: "at least one close",
         });
     }
+    if !policy.m15.is_valid() {
+        return Err(ProducerError::Policy {
+            key: "map.m15",
+            rule: "a positive 15m lookback in days within stf_window_days",
+        });
+    }
     Ok(())
+}
+
+/// How long a pivot of `tf` stays a member (module decision 7): 15m pivots retire one 15m bar
+/// after the 15m card lookback, every other timeframe lives through the history (`None`).
+fn compute_pivot_lifetime(tf: Tf, policy: &MapPolicy) -> Result<Option<Dur>, ProducerError> {
+    if tf != Tf::M15 {
+        return Ok(None);
+    }
+    let days = policy
+        .m15
+        .read_m15_lookback_days()
+        .ok_or(ProducerError::Policy {
+            key: "map.m15",
+            rule: "a positive 15m lookback in days within stf_window_days",
+        })?;
+    let bar = Tf::M15.fixed_interval().ok_or(ProducerError::Policy {
+        key: "map.m15",
+        rule: "15m has a fixed interval",
+    })?;
+    Ok(Some(
+        Dur::DAY.checked_mul(i64::from(days))?.checked_add(bar)?,
+    ))
 }
 
 /// `policy` bar count for `tf`, refused when absent or zero (no guessing, `BarsPerTf`).
@@ -339,7 +377,8 @@ fn build_timeline(
     for tf in PIVOT_TFS {
         let tf_series = series.get(tf)?;
         let k = read_bar_count(policy.pivot_k.get(tf), "map.pivot_k")?;
-        pivots::record_pivots(&mut timeline, tf_series, k);
+        let lifetime = compute_pivot_lifetime(tf, policy)?;
+        pivots::record_pivots(&mut timeline, tf_series, k, lifetime)?;
         timeline.record_bar_closes(tf_series);
     }
     for tf in PERIOD_TFS {

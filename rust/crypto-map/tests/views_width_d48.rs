@@ -43,6 +43,7 @@ const ATRS: MapTfAtrs = MapTfAtrs {
     d1: Some(30.0),
     h4: Some(6.0),
     h1: Some(10.0),
+    m15: None,
 };
 
 fn bands(set: &ViewSet) -> Vec<(Px, Px)> {
