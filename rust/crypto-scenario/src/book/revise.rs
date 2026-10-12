@@ -27,7 +27,9 @@ use crypto_map::targets::select_nearer_t1;
 
 use super::create::select_card_targets;
 use super::input::{StfStep, SymbolStep};
-use super::pricing::{Reprice, compute_pricing, read_package_thresholds, view_anchor};
+use super::pricing::{
+    Reprice, compute_pricing, read_package_target, read_package_thresholds, view_anchor,
+};
 use super::{BookError, ScenarioBook, StepContext};
 use crate::cards::build_card_targets;
 use crate::risk_geometry::{entry_price_limit, room_gate};
@@ -146,7 +148,9 @@ impl ScenarioBook {
             return Ok(());
         };
         let anchor = view_anchor(view, symbol.tick, ctx.lsm)?;
-        let targets = match select_card_targets(stf, view_id, kind, ctx.policy.anchor_rule)? {
+        let target = read_package_target(ctx, &entry.card)?;
+        let targets = match select_card_targets(stf, view_id, kind, ctx.policy.anchor_rule, target)?
+        {
             Ok(targets) => targets,
             Err(_) => return self.invalidate_room(ctx, card_id),
         };

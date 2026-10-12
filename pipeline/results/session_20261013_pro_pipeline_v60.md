@@ -37,3 +37,15 @@
 - 확인 커널 = 순수 함수 4값(Confirmed/Invalidated/NotYet/Unknown, Unknown은 통과 아님) — 우리는 3값(TRUE/FALSE/UNKNOWN, UNKNOWN 차단)으로 같은 원칙.
 - 결정마다 사실 → 결정 → 주문 3시각 기록(지연 측정).
 → A·B 측정 뒤 E 단계 후보. 호스트: 10-13 07:20~09:00 무거운 작업 금지(stockbot Shadow 재기동).
+
+## 5. 단타·스윙 문헌 조사(researcher, 2026-10-13 새벽) → 설계 반영
+강도 표기: P 논문 · WP 워킹페이퍼 · BT 블로그/벤더 백테스트 · PR 실전가만.
+- **크립토에서 가장 강한 근거 = 시간 지평에 따라 방향이 갈린다**: BTC 1·2·4시간 수익률 유의한 음의 자기상관(De Nicola, Ledger 2021, P), 장중 반전이 크립토 고유(Wen et al. 2022, P) ↔ 일 단위는 추세(10일 고가 돌파·가격/이평 비율 Detzel et al. 2021 P, Donchian 앙상블 Sharpe>1.5 순 Zarattini et al. 2025 WP). 단, Hudson & Urquhart(P)는 BTC 기술 규칙 약 15,000개의 표본 밖 예측력 없음.
+  - → **단기 반전(SHORT_REJECTION) = 기본 단타**, **단기 돌파·이탈(SHORT_ACCEPTANCE) = 일봉 추세 방향만**(RB-R ⇔ D1 UP, SX-A ⇔ D1 DOWN), **러너는 상위 추세 같은 방향일 때만 크게**(공통 runner_fraction WITH 0.6 · NEUTRAL 0.4 · AGAINST 0 — 기존). 정민님 경험("추세로만 들어가면 단기 전환 때 손절 몰림")과 같은 방향의 근거.
+- 레벨 우위는 작다(FX 공표 레벨 반등 60.8% vs 무작위 56.2%, Osler 2000 P; 어느 레벨이 버틸지 순위 매길 수 없음) — 우리 §13(정지력 = 무작위)과 같은 결론. 지지가 저항보다 더 잘 받침(Tsinaslanidis, 크립토 일봉, P). 라운드넘버 가격 군집은 크립토에서 입증(Urquhart 2017 P), "익절은 라운드넘버에, 손절은 바로 너머"는 FX만(Osler, NY Fed).
+- 스윕 되찾기 = Turtle Soup(Connors & Raschke, PR, 크립토 미검증): 20봉 신고/신저, 직전 극점 ≥ 3~4봉 전, 되찾기 진입, 손절 = 새 극점 바로 너머. 우리 1m SWEEP_RECLAIM과 같은 계열.
+- 손절: 스윕 극점 너머 + 0.1~0.25 × 트리거 TF ATR(`# unverified initial`, 우리 비상선 0.1·A_pin). 1~4h는 평균회귀라 촘촘한 장중 손절이 잘 맞는다(Kaminski & Lo 이론) — 스윙 모멘텀 손절은 정당.
+- 근거 약함·없음: 핀바, 주문흐름 흡수·CVD(동시점 설명이지 예측 아님, Silantyev 2019), 와이코프, 볼륨프로파일, 부분 익절 비율·BE 시점·불타기 규칙 전부(크립토 출판 근거 없음) → 공통 정책 유지·측정 대상.
+- 리스크: 거래당 0.5~1%, 일 손실 2~5%는 실전 관행(근거 아님).
+- 오픈소스 참고: joshyattridge/smart-money-concepts(BOS/CHoCH·유동성), freqtrade/technical pivots(1H 미만 롤링 문제 주의), TradingView Turtle Soup·Sweep & Reverse(미검증).
+- 다음 검증: 허용 창(2022-08~2025-03 + 2026-05 이후)에서 단기 반전 대 단기 돌파, 일봉 추세 일치 여부로 나눠 평균 R.

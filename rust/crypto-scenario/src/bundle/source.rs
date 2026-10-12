@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use super::expression::Expression;
 use crate::recipe::decimal::DecimalText;
 use crate::recipe::package::{Lifecycle, ReentryRule, RiskExecution, ScenarioTf};
+use crypto_map::targets::TargetRule;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +33,9 @@ pub struct RegimeSection {
 pub struct ScenarioLimits {
     pub min_room_r: DecimalText,
     pub max_ttl_bars: u32,
+    /// T1 choice (D-51); absent = `NEXT_BLOCKING`, so earlier bundles keep their bytes and hashes.
+    #[serde(default, skip_serializing_if = "TargetRule::is_default")]
+    pub target: TargetRule,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

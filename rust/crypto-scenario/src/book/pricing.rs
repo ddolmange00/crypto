@@ -268,6 +268,17 @@ impl ScenarioBook {
     }
 }
 
+/// The card's package T1 rule (D-51); a card without a package keeps the nearest blocking view.
+pub(super) fn read_package_target(
+    ctx: &StepContext<'_, '_>,
+    card: &crypto_domain::scenario::ScenarioCard,
+) -> Result<crypto_map::targets::TargetRule, BookError> {
+    match &card.pin.package {
+        Some(pin) => Ok(ctx.input.packages.read_limits(pin)?.target),
+        None => Ok(crypto_map::targets::TargetRule::NextBlocking),
+    }
+}
+
 /// A package may tighten, never relax, the common room threshold on any repricing.
 pub(super) fn read_package_thresholds(
     ctx: &StepContext<'_, '_>,

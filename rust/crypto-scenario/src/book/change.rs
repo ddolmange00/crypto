@@ -281,7 +281,17 @@ fn select_management_targets(
     let anchor = event
         .filter(|e| e.kind == LevelEventKind::Accept)
         .map_or(entry.card.view_id, |e| e.view_id);
-    let selected = select_targets(stf.views, anchor, entry.card.kind, None, stf.leg, rule)?;
+    // Management promotes the runner toward the strong structure: the next blocking view (D-51
+    // keeps the scalp T1 at creation and repricing only).
+    let selected = select_targets(
+        stf.views,
+        anchor,
+        entry.card.kind,
+        None,
+        stf.leg,
+        rule,
+        crypto_map::targets::TargetRule::NextBlocking,
+    )?;
     let near = stop_outward(selected.t1_near, symbol.tick, entry.card.side)?;
     let targets = build_card_targets(&selected, near);
     if targets.t1 != (FirstTargetRef::View { view_id: wanted }) {

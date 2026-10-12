@@ -71,6 +71,26 @@ impl AnchorRule {
     }
 }
 
+/// `[scenario.limits] target` of a strategy package (D-51, engine v60): which view is T1.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TargetRule {
+    /// T1 = the nearest blocking view beyond the anchor (T63 · T77; every package before v60).
+    #[default]
+    NextBlocking,
+    /// T1 = the nearest view of any grade beyond the anchor — the next short-term level where a
+    /// scalp takes its partial — while T2 stays the next blocking view beyond it (the strong
+    /// structure the runner holds for), else BLUE_SKY. 정민님 2026-10-12: "사이사이에서도 매매,
+    /// 단타로 먹고 괜찮으면 장기로 들고 간다".
+    NextZone,
+}
+
+impl TargetRule {
+    pub fn is_default(&self) -> bool {
+        *self == Self::NextBlocking
+    }
+}
+
 /// Blocking views are the anchor-eligible ones under N1 (real zones, TF ≥ sTF by construction);
 /// under D-47 every view of the set is.
 pub fn is_anchor_eligible(entry: &ViewEntry, rule: AnchorRule) -> bool {
@@ -280,6 +300,7 @@ pub fn select_targets(
     provisional: Option<&ApproachOrigin>,
     leg: Option<ConfirmedLeg>,
     rule: AnchorRule,
+    target: TargetRule,
 ) -> Result<TargetGeometry, TargetError> {
     let entry = set
         .read_view(anchor)
@@ -299,7 +320,11 @@ pub fn select_targets(
         lo: entry.view.lo,
         hi: entry.view.hi,
     };
-    let view_t1 = select_nearest_blocking(set, band, side, None).map(|entry| {
+    let view_t1 = match target {
+        TargetRule::NextBlocking => select_nearest_blocking(set, band, side, None),
+        TargetRule::NextZone => select_nearest_view(set, anchor, band, side),
+    };
+    let view_t1 = view_t1.map(|entry| {
         let (view_id, lo, hi) = (entry.view.view_id, entry.view.lo, entry.view.hi);
         FirstTarget::View { view_id, lo, hi }
     });
@@ -375,6 +400,27 @@ fn select_nearest_blocking(
         Side::Short => blocking
             .filter(|entry| entry.view.hi <= anchor.lo)
             .filter(|entry| edge.is_none_or(|edge| entry.view.hi < edge))
+            .max_by_key(|entry| entry.view.hi),
+    }
+}
+
+/// The nearest view of any grade wholly beyond the anchor band (D-51 `TargetRule::NextZone`).
+fn select_nearest_view(
+    set: &ViewSet,
+    anchor_id: ViewId,
+    anchor: ZoneBand,
+    side: Side,
+) -> Option<&ViewEntry> {
+    let others = set
+        .views
+        .iter()
+        .filter(move |entry| entry.view.view_id != anchor_id);
+    match side {
+        Side::Long => others
+            .filter(|entry| entry.view.lo >= anchor.hi)
+            .min_by_key(|entry| entry.view.lo),
+        Side::Short => others
+            .filter(|entry| entry.view.hi <= anchor.lo)
             .max_by_key(|entry| entry.view.hi),
     }
 }

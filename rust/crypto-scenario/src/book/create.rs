@@ -10,7 +10,7 @@ use crypto_map::alignment::is_btc_scout_exception;
 use crypto_map::alignment::{MapFrame, apply_btc_context, evaluate_alignment};
 use crypto_map::lsm::geometry::evaluate_tested_role;
 use crypto_map::targets::{
-    AnchorRule, TargetError, TargetGeometry, select_active_levels, select_targets,
+    AnchorRule, TargetError, TargetGeometry, TargetRule, select_active_levels, select_targets,
 };
 
 use super::evidence::{CardEvidenceKey, build_card_evidence};
@@ -85,13 +85,14 @@ pub(super) fn select_card_targets(
     anchor: crypto_domain::ids::ViewId,
     kind: CardKind,
     rule: AnchorRule,
+    target: TargetRule,
 ) -> Result<Result<TargetGeometry, WhyNot>, BookError> {
     let origin = stf
         .origins
         .iter()
         .find(|origin| origin.anchor == anchor && origin.origin.kind == kind)
         .map(|origin| &origin.origin);
-    match select_targets(stf.views, anchor, kind, origin, stf.leg, rule) {
+    match select_targets(stf.views, anchor, kind, origin, stf.leg, rule, target) {
         Ok(targets) => Ok(Ok(targets)),
         Err(TargetError::Anchor { .. }) => Ok(Err(WhyNot::NotActive)),
         Err(TargetError::NoFirstTarget) => Ok(Err(WhyNot::NoTarget)),
@@ -316,9 +317,13 @@ impl ScenarioBook {
         let duplicate = || self.find_duplicate(ctx, key, event.track_id, event.stf);
         let targets = match suppressed.or_else(duplicate) {
             Some(reason) => Err(reason),
-            None => {
-                select_card_targets(stf, candidate.state.view_id, kind, ctx.policy.anchor_rule)?
-            }
+            None => select_card_targets(
+                stf,
+                candidate.state.view_id,
+                kind,
+                ctx.policy.anchor_rule,
+                binding.limits.target,
+            )?,
         };
         let pricing = compute_pricing(symbol, kind.side(), event.stf, ctx.policy)?;
         let (targets, pricing) = match (targets, pricing) {

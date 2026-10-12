@@ -15,7 +15,7 @@ use crypto_map::member::MapMember;
 use crypto_map::member::MemberSource::{PeriodClose, SwingPivot};
 use crypto_map::policy::{BlockingRule, MapPolicy};
 use crypto_map::targets::{
-    ActiveLevels, AnchorRule, TargetError, select_active_levels, select_targets,
+    ActiveLevels, AnchorRule, TargetError, TargetRule, select_active_levels, select_targets,
 };
 use crypto_map::views::ViewSet;
 use views_targets_fixture::{
@@ -133,6 +133,7 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(
         (zlow_rb.t1_near, zlow_rb.t1_gap),
@@ -153,6 +154,7 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
         None,
         leg("78800", "76283")?,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(
         (mo1_rf.t1_near, mo1_rf.t1_gap),
@@ -166,7 +168,8 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
             CardKind::RB,
             None,
             None,
-            AnchorRule::NearestBlocking
+            AnchorRule::NearestBlocking,
+            TargetRule::NextBlocking
         ),
         Err(TargetError::Anchor { .. })
     ));

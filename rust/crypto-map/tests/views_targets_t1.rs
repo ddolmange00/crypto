@@ -9,7 +9,9 @@ use crypto_domain::symbol::Side;
 use crypto_domain::time::Tf;
 use crypto_map::member::AnchorKind::{Center, High, Low};
 use crypto_map::member::MemberSource::{NakedPoc, PeriodHigh, SwingPivot, VolumeHvn};
-use crypto_map::targets::{AnchorRule, ApproachOriginOutcome, FirstTarget, NearerT1, TargetError};
+use crypto_map::targets::{
+    AnchorRule, ApproachOriginOutcome, FirstTarget, NearerT1, TargetError, TargetRule,
+};
 use crypto_map::targets::{compute_approach_origin, select_nearer_t1, select_targets};
 use crypto_map::views::ViewSet;
 use views_targets_fixture::{
@@ -31,6 +33,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     let near_minor = FirstTarget::View {
         view_id: vid(&set, 402)?,
@@ -67,6 +70,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         leg("90", "140")?,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(past_poc.t1_near, px("145")?);
     // D-43: a 1H swing (< D1) stays on the map but is not blocking, so T1 passes over it.
@@ -82,8 +86,32 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         leg("90", "140")?,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(past_ltf.t1_near, px("145")?);
+    // D-51 NextZone (short-term packages): the same 1H view is the scalp T1, and the runner's T2
+    // stays the strong (blocking) structure beyond it.
+    let scalp = select_targets(
+        &ltf_set,
+        vid(&ltf_set, 401)?,
+        CardKind::SB,
+        None,
+        leg("90", "140")?,
+        AnchorRule::NearestBlocking,
+        TargetRule::NextZone,
+    )?;
+    assert!(
+        matches!(scalp.t1, FirstTarget::View { view_id, .. } if view_id == vid(&ltf_set, 405)?),
+        "NextZone takes the nearest view of any grade"
+    );
+    assert!(scalp.t1_near < px("145")?);
+    assert_eq!(
+        scalp.t2,
+        SecondTarget::View {
+            view_id: vid(&ltf_set, 403)?,
+            near: px("145")?
+        }
+    );
     // BLUE_SKY: nothing beyond T1 → anchor far edge + last confirmed leg height.
     let blue = select_targets(
         &set,
@@ -92,6 +120,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         leg("90", "140")?,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(
         blue.t2,
@@ -106,6 +135,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     );
     assert_eq!(no_leg, Err(TargetError::MissingLeg));
     let below = select_targets(
@@ -115,6 +145,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     );
     assert_eq!(below, Err(TargetError::NoFirstTarget));
     Ok(())
@@ -145,6 +176,7 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
         Some(&origin),
         None,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(targets.t1, FirstTarget::Provisional(origin));
     assert_eq!((targets.t1_near, targets.t1_gap), (px("124")?, px("19")?));
@@ -175,6 +207,7 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
         Some(&kept_origin),
         None,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(still.t1, FirstTarget::Provisional(kept_origin));
     Ok(())
@@ -196,6 +229,7 @@ fn t65_breakout_cards_do_not_use_the_approach_origin() -> TestResult {
         None,
         leg,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(
         breakout.t1_near,
@@ -213,6 +247,7 @@ fn t65_breakout_cards_do_not_use_the_approach_origin() -> TestResult {
         Some(&origin),
         leg,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     );
     let (card, provisional) = (CardKind::RB, CardKind::SB);
     assert_eq!(
@@ -237,6 +272,7 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
         None,
         blue_sky_leg,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(pinned.t1_near, px("145")?);
     let band = ZoneBand {
@@ -263,6 +299,7 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
+        TargetRule::NextBlocking,
     )?;
     assert_eq!(revised.t1_near, expected.near);
     let poc = base.build_with_new_member((504, Tf::D1, NakedPoc, Center, "125", -1), &policy)?;
@@ -306,6 +343,7 @@ fn t77_nearest_of_four_mixed_blocking_kinds_is_t1() -> TestResult {
             Some(&origin),
             None,
             AnchorRule::NearestBlocking,
+            TargetRule::NextBlocking,
         )?;
         let nearest = (0..4)
             .find(|&kind| place(kind) == 120)
