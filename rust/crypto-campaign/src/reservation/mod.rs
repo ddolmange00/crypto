@@ -31,6 +31,13 @@
 //!   "미사용 40%는 재배분하지 않는다").
 //! - A stage is reserved at most once; after its release it stays closed (SC-CORE "SCOUT 무장은
 //!   (card_id, episode_id)당 1회"; a new episode is a new card and a new campaign budget).
+//! - D-53 SCOUT ladder ([`CampaignBudget::reserve_stage_leg`]): a laddered stage is reserved once
+//!   per leg — leg 1 (index 0) opens it exactly like a one-leg stage, deeper legs only join an open
+//!   leg-1 grant, each `(stage, leg)` at most once. Leg `i` is capped at `floor(stage budget ×
+//!   w_i)` and the legs together at the stage budget, so the loss at E of all legs ≤ `R0_plan ×
+//!   s_stage`; an unreserved or unfilled leg share is dropped, never carried (T83). The stage stays
+//!   `Reserved(first open leg)` while any leg is open and closes with the reason of the last leg
+//!   released. [`LadderSlot::SINGLE`] (`reserve_stage`) is the one-leg rule unchanged.
 //! - A carry-over attempt is refused on either axis: a `stage_fraction` other than the planned
 //!   share, or a granted risk `q × u` above `R0_plan × s_stage`.
 //! - The first PYRAMID reservation ends BUILD: stages never requested become `Forgone` (their
@@ -58,6 +65,7 @@ use crypto_domain::capital::CapitalRequest;
 use crypto_domain::ids::{CampaignId, Digest32, LayerId, ReservationId};
 use crypto_domain::num::{E8, Money, NumError, Px, Qty, Rate, Rounding};
 use crypto_domain::scenario::EntryStage;
+use crypto_scenario::cards::MAX_SCOUT_LEGS;
 
 use crate::policy::StageSplit;
 
@@ -188,6 +196,43 @@ pub struct Released {
     pub unfilled_risk: Money,
 }
 
+/// D-53 SCOUT ladder slot of a BUILD grant: the leg index (0 = leg 1, the SCOUT price) and its
+/// share of the stage budget (`card.scout_ladder`, `crypto_scenario::cards::ScoutLadder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LadderSlot {
+    pub index: u8,
+    pub weight: Rate,
+}
+
+impl LadderSlot {
+    /// A one-leg stage: the whole stage budget (the pre-D-53 rule, `reserve_stage`).
+    pub const SINGLE: LadderSlot = LadderSlot {
+        index: 0,
+        weight: Rate(E8),
+    };
+
+    pub fn is_single(&self) -> bool {
+        *self == Self::SINGLE
+    }
+
+    /// `index < MAX_SCOUT_LEGS`, `0 < weight ≤ 1`, and only leg 1 may own the whole budget.
+    fn is_valid(&self) -> bool {
+        usize::from(self.index) < MAX_SCOUT_LEGS
+            && self.weight.0 > 0
+            && self.weight.0 <= E8
+            && (self.weight.0 < E8 || self.index == 0)
+    }
+}
+
+/// A BUILD grant that is one leg of a laddered stage (D-53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LadderGrant {
+    pub stage: EntryStage,
+    pub slot: LadderSlot,
+}
+
 /// Granted leg to reserve: identifiers, quantity, `u(P)` per unit and the leg cost estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LegReservation {
@@ -225,6 +270,15 @@ pub enum ReservationError {
     StageNotPlanned(EntryStage),
     #[error("stage {0:?} was already reserved once")]
     StageAlreadyUsed(EntryStage),
+    /// D-53: a ladder slot out of range (index, share, or shares of the stage above 1).
+    #[error("stage {stage:?} ladder slot {slot:?} is invalid")]
+    LadderSlotInvalid { stage: EntryStage, slot: LadderSlot },
+    /// D-53: a deeper SCOUT leg without the open leg-1 grant of its ladder.
+    #[error("stage {0:?} ladder leg without its leg-1 grant")]
+    LadderLegWithoutFirst(EntryStage),
+    /// D-53: the same `(stage, leg)` asked twice (duplicate guard).
+    #[error("stage {stage:?} ladder leg {index} was already granted")]
+    LadderLegDuplicate { stage: EntryStage, index: u8 },
     #[error("BUILD ended with the first PYRAMID")]
     BuildEnded,
     /// T83: a stage asks for another share than planned (carry-over).
@@ -289,6 +343,8 @@ pub struct CampaignBudget {
     build_ended: bool,
     adds_filled: u8,
     continuations: BTreeSet<ContinuationKey>,
+    /// D-53 ladder legs by grant (open and released); empty for one-leg stages.
+    ladder: BTreeMap<ReservationId, LadderGrant>,
 }
 
 impl CampaignBudget {
@@ -329,6 +385,7 @@ impl CampaignBudget {
             build_ended: false,
             adds_filled: 0,
             continuations: BTreeSet::new(),
+            ladder: BTreeMap::new(),
         })
     }
 
@@ -386,6 +443,30 @@ impl CampaignBudget {
     /// Open reservations in id order.
     pub fn open_reservations(&self) -> impl Iterator<Item = &Reservation> {
         self.open.values()
+    }
+
+    /// D-53 ladder leg of a grant (`None` for a one-leg stage or a PYRAMID layer).
+    pub fn ladder_grant(&self, reservation_id: ReservationId) -> Option<LadderGrant> {
+        self.ladder.get(&reservation_id).copied()
+    }
+
+    /// D-53 ladder legs of `stage` in grant order.
+    pub fn ladder_grants(
+        &self,
+        stage: EntryStage,
+    ) -> impl Iterator<Item = (ReservationId, LadderSlot)> + '_ {
+        self.ladder
+            .iter()
+            .filter(move |(_, grant)| grant.stage == stage)
+            .map(|(id, grant)| (*id, grant.slot))
+    }
+
+    /// The lowest open reservation of BUILD `stage`, if any.
+    fn first_open_stage_reservation(&self, stage: EntryStage) -> Option<ReservationId> {
+        self.open
+            .values()
+            .find(|reservation| reservation.kind == LayerKind::Build(stage))
+            .map(|reservation| reservation.reservation_id)
     }
 
     /// `Σ` unfilled reserved risk of the open reservations.
@@ -446,7 +527,12 @@ impl CampaignBudget {
             .remove(&reservation_id)
             .ok_or(ReservationError::UnknownReservation(reservation_id))?;
         if let LayerKind::Build(stage) = reservation.kind {
-            self.stages.insert(stage, StageStatus::Closed(reason));
+            // A laddered stage stays reserved while another leg is open (D-53); a one-leg stage
+            // has no other open reservation and closes as before.
+            let status = self
+                .first_open_stage_reservation(stage)
+                .map_or(StageStatus::Closed(reason), StageStatus::Reserved);
+            self.stages.insert(stage, status);
         }
         let released = Released {
             reservation,

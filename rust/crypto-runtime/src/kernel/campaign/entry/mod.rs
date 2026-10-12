@@ -31,9 +31,19 @@
 //!   2026-09-27), so the full `u64` range digests without the former `>> 1` shift.
 //! - **Equity snapshot** = init + realized (closed and open campaigns) − fees − funding + min(0,
 //!   unrealized at the symbol's last 1m close) (`compute_equity_snapshot`), once per step.
+//! - **D-53 SCOUT ladder**: a posted SCOUT becomes up to `card.scout_ladder` legs
+//!   (`crypto_scenario::intent::build_scout_ladder`; AGAINST cards one leg). Every leg is its own
+//!   candidate — own `CapitalRequest` (same `s_stage`, intent hash with the leg index), own layer,
+//!   own reservation (`CampaignBudget::reserve_stage_leg`, leg share of the stage budget), own
+//!   grant, approval and post-only order — so the effect gate's spent-intent guard, the one order
+//!   per `(campaign, reservation)` / `(campaign, layer)` rule and every cancel (TRIGGERED, mark
+//!   through E, TTL, kill, card RISK) apply per leg. Leg 1 keeps today's intent hash and layer;
+//!   leg 1 below the venue minimums falls back to today's one-leg SCOUT; a deeper leg that cannot
+//!   be sized, allocated or reserved is dropped (its share is not carried, T83) and only counted —
+//!   the card's readiness judgments speak for leg 1.
 use crypto_campaign::approval::ApprovedOrderIntent;
 use crypto_campaign::feasibility::MarginClaim;
-use crypto_campaign::reservation::PyramidFacts;
+use crypto_campaign::reservation::{LadderSlot, PyramidFacts};
 use crypto_campaign::sizing::SizedStage;
 use crypto_domain::campaign::LayerKind;
 use crypto_domain::capital::CapitalRequest;
@@ -58,6 +68,12 @@ mod trigger;
 
 /// Hash tag of a stage request's economic intent.
 pub const STAGE_INTENT_TAG: &str = "crypto.v3.kernel.stage_intent.v1";
+/// Hash tag of a deeper D-53 SCOUT ladder leg's economic intent (`(card, stage, leg, at)`; leg 1
+/// keeps [`STAGE_INTENT_TAG`]).
+pub const STAGE_LADDER_INTENT_TAG: &str = "crypto.v3.kernel.stage_ladder_intent.v1";
+/// Layer id base of deeper SCOUT ladder legs (`base + leg index`): BUILD stages are 1..=3 and
+/// PYRAMID layers `10 + n` (`pyramid.rs`), so a ladder leg never shares a layer.
+pub(crate) const SCOUT_LADDER_LAYER_BASE: u64 = 20;
 
 pub(crate) fn campaign_id_of(card_id: CardId) -> CampaignId {
     CampaignId(card_id.0)
@@ -95,9 +111,12 @@ pub(crate) struct EntryCandidate {
     pub geometry: EpisodeGeom,
     /// `Some` for a PYRAMID layer (`pyramid` module).
     pub pyramid: Option<PyramidReservation>,
+    /// D-53 SCOUT ladder slot of a BUILD leg ([`LadderSlot::SINGLE`] otherwise).
+    pub ladder: LadderSlot,
 }
 
 /// A stage the intent builder posted, with the episode geometry of its trigger context.
+#[derive(Clone)]
 pub(crate) struct PostedStage {
     pub recipe: crypto_domain::ids::RecipeVersion,
     pub intent: EntryIntent,
@@ -106,6 +125,8 @@ pub(crate) struct PostedStage {
     pub terms: CostTerms,
     pub limit_px: Px,
     pub geometry: EpisodeGeom,
+    /// D-53 SCOUT ladder leg ([`LadderSlot::SINGLE`] for every other stage and the one-leg arm).
+    pub ladder: LadderSlot,
 }
 
 /// An approved increase for ⑩.

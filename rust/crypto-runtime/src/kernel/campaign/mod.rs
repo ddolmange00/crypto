@@ -183,11 +183,9 @@ impl<'c> StepCampaign<'c> {
                     self.bump_drop("trigger", &format!("MANAGE_INCREASE_BLOCKED:{blocks}"));
                     continue;
                 }
-                if let Some(posted) = self.evaluate_card_entry(state, lane, card_id, work)?
-                    && let Some(candidate) = self.size_entry(state, lane, posted, equity)?
-                {
-                    candidates.push(candidate);
-                }
+                // One candidate per posted leg (D-53 SCOUT ladder: up to `card.scout_ladder`).
+                let posted = self.evaluate_card_entry(state, lane, card_id, work)?;
+                candidates.extend(self.size_entries(state, lane, posted, equity)?);
             }
         }
         for pending in std::mem::take(&mut self.pending_pyramids) {

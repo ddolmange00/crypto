@@ -1,20 +1,26 @@
-//! Entry: stage request, sizing and single-leg feasibility (`super` module docs).
+//! Entry: stage request, sizing and single-leg feasibility (`super` module docs), per D-53 SCOUT
+//! ladder leg.
 use crypto_campaign::feasibility::{
     FeasibilityGrant, FeasibilityInput, FeasibilityVerdict, IsolatedPosition, PositionLeg,
     evaluate_feasibility,
 };
+use crypto_campaign::reservation::LadderSlot;
 use crypto_campaign::sizing::{
-    SizedStage, StageSizing, StageSizingInput, build_multipliers, compute_r0_plan, size_stage_with,
+    SizedStage, StageSizing, StageSizingInput, StageSkip, build_multipliers, compute_r0_plan,
+    size_stage_leg_with,
 };
 use crypto_domain::campaign::LayerKind;
 use crypto_domain::capital::{CapitalRequest, CapitalRequestFields};
-use crypto_domain::ids::{LayerId, canonical_digest};
+use crypto_domain::ids::{CardId, LayerId, canonical_digest};
 use crypto_domain::num::{Money, Px};
 use crypto_domain::scenario::{FirstTargetRef, ScenarioCard, ZoneBand};
 use crypto_map::lsm::geometry::compute_zone_eps;
 use crypto_map::policy::LsmPolicy;
 
-use super::{EntryCandidate, PostedStage, STAGE_INTENT_TAG, campaign_error, campaign_id_of};
+use super::{
+    EntryCandidate, PostedStage, SCOUT_LADDER_LAYER_BASE, STAGE_INTENT_TAG,
+    STAGE_LADDER_INTENT_TAG, campaign_error, campaign_id_of,
+};
 use crate::kernel::KernelError;
 use crate::kernel::campaign::StepCampaign;
 use crate::kernel::state::{DecisionState, TargetPin};
@@ -45,7 +51,28 @@ fn build_target_pin(
     })
 }
 
+/// Why a posted leg was not sized.
+enum LegDrop {
+    /// D-53 laddered leg 1 below the venue minimums: the stage falls back to one leg (not
+    /// recorded yet).
+    BelowMinimum(StageSkip),
+    /// Dropped and recorded.
+    Recorded,
+}
+
 impl StepCampaign<'_> {
+    /// Card judgments speak for leg 1; a deeper D-53 ladder leg's refusal is only counted.
+    pub(super) fn record_leg_judgment(
+        &mut self,
+        slot: LadderSlot,
+        card: CardId,
+        judgment: crypto_scenario::bundle::readiness::Judgment,
+    ) {
+        if slot.index == 0 {
+            self.record_approval_judgment(card, judgment);
+        }
+    }
+
     /// `(request, R0_plan)` of a posted stage (the campaign's fixed R0 when it exists).
     fn build_stage_request(
         &mut self,
@@ -68,11 +95,24 @@ impl StepCampaign<'_> {
             .iter()
             .position(|s| *s == posted.stage)
             .unwrap_or(0);
-        let intent_hash =
-            canonical_digest(STAGE_INTENT_TAG, &(card.card_id, posted.stage, self.at.0))?;
+        // Leg 1 keeps the pre-D-53 identity (the one-leg arm reproduces it); a deeper leg has its
+        // own intent (idempotency key = stage + leg) and its own layer.
+        let (intent_hash, layer_id) = match posted.ladder.index {
+            0 => (
+                canonical_digest(STAGE_INTENT_TAG, &(card.card_id, posted.stage, self.at.0))?,
+                LayerId(layer_index as u64 + 1),
+            ),
+            leg => (
+                canonical_digest(
+                    STAGE_LADDER_INTENT_TAG,
+                    &(card.card_id, posted.stage, leg, self.at.0),
+                )?,
+                LayerId(SCOUT_LADDER_LAYER_BASE + u64::from(leg)),
+            ),
+        };
         let request = CapitalRequest::try_from(CapitalRequestFields {
             campaign_id,
-            layer_id: LayerId(layer_index as u64 + 1),
+            layer_id,
             symbol: lane.symbol(),
             side: card.side,
             risk_fraction: policies.risk.r_fraction,
@@ -87,7 +127,8 @@ impl StepCampaign<'_> {
             Ok(request) => Ok(Some((request, r0_plan))),
             Err(_) => {
                 self.bump_drop("economics", "REQUEST_INVALID");
-                self.record_approval_judgment(
+                self.record_leg_judgment(
+                    posted.ladder,
                     card.card_id,
                     crypto_scenario::bundle::readiness::Judgment::refused("REQUEST_INVALID"),
                 );
@@ -96,15 +137,15 @@ impl StepCampaign<'_> {
         }
     }
 
-    /// `size_stage_with` then the single-leg `evaluate_feasibility`: the sized stage and its margin
-    /// claim, or a drop.
+    /// `size_stage_leg_with` (the leg's share of the stage budget) then the single-leg
+    /// `evaluate_feasibility`: the sized leg and its margin claim, or a drop.
     fn size_and_check(
         &mut self,
         lane: &SymbolLane<'_>,
         posted: &PostedStage,
         request: &CapitalRequest,
         r0_plan: Money,
-    ) -> Result<Option<(SizedStage, FeasibilityGrant, f64)>, KernelError> {
+    ) -> Result<Result<(SizedStage, FeasibilityGrant, f64), LegDrop>, KernelError> {
         let policies = &self.config.policies;
         let card = &posted.card;
         let spec = self
@@ -117,7 +158,7 @@ impl StepCampaign<'_> {
             .read_card(card.card_id)
             .map_err(campaign_error)?
         else {
-            return Ok(None);
+            return Ok(Err(LegDrop::Recorded));
         };
         let thresholds = policies.scenario.gate_thresholds(card.alignment);
         let input = StageSizingInput::from_request(
@@ -128,19 +169,30 @@ impl StepCampaign<'_> {
             thresholds,
             spec,
         );
-        let sized = match size_stage_with(&input, &policies.sizing, card.thesis_px)
-            .map_err(campaign_error)?
+        let sized = match size_stage_leg_with(
+            &input,
+            &policies.sizing,
+            card.thesis_px,
+            posted.ladder.weight,
+        )
+        .map_err(campaign_error)?
         {
             StageSizing::Sized(sized) => sized,
+            StageSizing::Skipped(
+                skip @ (StageSkip::BelowMinQty { .. } | StageSkip::BelowMinNotional { .. }),
+            ) if posted.ladder.index == 0 && !posted.ladder.is_single() => {
+                return Ok(Err(LegDrop::BelowMinimum(skip)));
+            }
             StageSizing::Skipped(skip) => {
                 self.bump_drop("economics", &format!("SIZE_SKIPPED:{skip:?}"));
-                self.record_approval_judgment(
+                self.record_leg_judgment(
+                    posted.ladder,
                     card.card_id,
                     crypto_scenario::bundle::readiness::Judgment::refused(format!(
                         "SIZE_SKIPPED:{skip:?}"
                     )),
                 );
-                return Ok(None);
+                return Ok(Err(LegDrop::Recorded));
             }
         };
         let a_s = book.anchor.a;
@@ -164,35 +216,77 @@ impl StepCampaign<'_> {
         })
         .map_err(campaign_error)?;
         match verdict {
-            FeasibilityVerdict::Feasible(grant) => Ok(Some((sized, grant, a_s))),
+            FeasibilityVerdict::Feasible(grant) => Ok(Ok((sized, grant, a_s))),
             FeasibilityVerdict::Denied(denial) => {
                 self.bump_drop("economics", &format!("FEASIBILITY:{denial:?}"));
-                self.record_approval_judgment(
+                self.record_leg_judgment(
+                    posted.ladder,
                     card.card_id,
                     crypto_scenario::bundle::readiness::Judgment::refused(format!(
                         "FEASIBILITY:{denial:?}"
                     )),
                 );
-                Ok(None)
+                Ok(Err(LegDrop::Recorded))
             }
         }
     }
 
-    /// Sizes a posted stage into an allocation candidate (or a drop).
-    pub(crate) fn size_entry(
+    /// Sizes a posted stage's legs into allocation candidates, leg 1 first (`super` module docs,
+    /// D-53): a laddered leg 1 below the venue minimums falls back to today's one-leg SCOUT (its
+    /// intent unchanged, the whole stage budget) and drops the deeper legs; any other leg-1 drop
+    /// drops the stage; a deeper leg that cannot be sized is dropped alone (its share unused).
+    pub(crate) fn size_entries(
+        &mut self,
+        state: &DecisionState,
+        lane: &SymbolLane<'_>,
+        posted: Vec<PostedStage>,
+        equity: Money,
+    ) -> Result<Vec<EntryCandidate>, KernelError> {
+        let mut legs = posted.into_iter();
+        let Some(first) = legs.next() else {
+            return Ok(Vec::new());
+        };
+        let fallback = (!first.ladder.is_single()).then(|| PostedStage {
+            ladder: LadderSlot::SINGLE,
+            ..first.clone()
+        });
+        let lead = match self.size_entry(state, lane, first, equity)? {
+            Ok(candidate) => candidate,
+            Err(LegDrop::BelowMinimum(skip)) => {
+                self.bump_drop("economics", &format!("LADDER_LEG1_ONE_LEG:{skip:?}"));
+                let Some(single) = fallback else {
+                    return Ok(Vec::new());
+                };
+                let single = self.size_entry(state, lane, single, equity)?;
+                return Ok(single.ok().into_iter().collect());
+            }
+            Err(LegDrop::Recorded) => return Ok(Vec::new()),
+        };
+        let mut candidates = vec![lead];
+        for leg in legs {
+            match self.size_entry(state, lane, leg, equity)? {
+                Ok(candidate) => candidates.push(candidate),
+                Err(_) => self.bump_drop("economics", "LADDER_LEG_DROPPED"),
+            }
+        }
+        Ok(candidates)
+    }
+
+    /// Sizes one posted leg into an allocation candidate (or a drop).
+    fn size_entry(
         &mut self,
         state: &DecisionState,
         lane: &SymbolLane<'_>,
         posted: PostedStage,
         equity: Money,
-    ) -> Result<Option<EntryCandidate>, KernelError> {
+    ) -> Result<Result<EntryCandidate, LegDrop>, KernelError> {
         let Some((request, r0_plan)) = self.build_stage_request(state, lane, &posted, equity)?
         else {
-            return Ok(None);
+            return Ok(Err(LegDrop::Recorded));
         };
-        let Some((sized, grant, a_s)) = self.size_and_check(lane, &posted, &request, r0_plan)?
-        else {
-            return Ok(None);
+        let (sized, grant, a_s) = match self.size_and_check(lane, &posted, &request, r0_plan)? {
+            Ok(sized) => sized,
+            Err(drop) => return Ok(Err(drop)),
         };
         let interval = posted
             .card
@@ -201,7 +295,7 @@ impl StepCampaign<'_> {
             .ok_or_else(|| campaign_error("sTF interval"))?;
         let policies = &self.config.policies;
         let target = build_target_pin(lane, &posted.card, &policies.lsm, self.config.tick);
-        Ok(Some(EntryCandidate {
+        Ok(Ok(EntryCandidate {
             recipe: posted.recipe,
             kind: LayerKind::Build(posted.stage),
             limit_policy: posted.intent.body.limit_policy,
@@ -217,6 +311,7 @@ impl StepCampaign<'_> {
             geometry: posted.geometry,
             card: posted.card,
             pyramid: None,
+            ladder: posted.ladder,
         }))
     }
 }

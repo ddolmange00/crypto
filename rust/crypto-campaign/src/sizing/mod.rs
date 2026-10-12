@@ -16,6 +16,10 @@
 //!    exists; sub-minimum legs have none, T96).
 //! 3. On a fill: [`accounting::record_fill_risk`] keeps `R_filled = Σ q_i·u_i ≤ R0_plan`.
 //!
+//! D-53 SCOUT ladder: each leg is its own `CapitalRequest` (same `s_stage`) sized by
+//! [`size_stage_leg`] / [`size_stage_leg_with`] against its share `w_leg` of the stage budget; the
+//! leg shares sum to 1, so `Σ_legs q·u ≤ R0_plan × s_stage` (the reservation re-checks the sum).
+//!
 //! Feasibility (liquidation, L*, physical margin) is `crate::feasibility`, run on the combined
 //! position after sizing.
 //!
@@ -190,7 +194,10 @@ pub struct SizedStage {
     pub u_px: Px,
     /// `R0_plan × s_stage`, floored.
     pub stage_budget: Money,
-    /// `q · u_px ≤ stage_budget`.
+    /// The budget this request sizes against: `stage_budget × w_leg`, floored (D-53 SCOUT ladder
+    /// leg share; `stage_budget` itself for a one-leg stage).
+    pub leg_budget: Money,
+    /// `q · u_px ≤ leg_budget`.
     pub stage_risk: Money,
     /// `q · P_stage`.
     pub notional: Money,
@@ -297,18 +304,50 @@ pub fn size_stage_with(
     policy: &SizingPolicy,
     thesis_px: Px,
 ) -> Result<StageSizing, SizingError> {
+    size_stage_leg_with(input, policy, thesis_px, WHOLE_STAGE)
+}
+
+/// [`size_stage_with`] for one D-53 SCOUT ladder leg owning `leg_weight` of the stage budget.
+pub fn size_stage_leg_with(
+    input: &StageSizingInput<'_>,
+    policy: &SizingPolicy,
+    thesis_px: Px,
+    leg_weight: Rate,
+) -> Result<StageSizing, SizingError> {
     match policy.r_denominator {
-        RDenominator::Emergency => size_stage(input),
-        RDenominator::Thesis => size_stage(&StageSizingInput {
-            emergency_px: thesis_px,
-            ..*input
-        }),
+        RDenominator::Emergency => size_stage_leg(input, leg_weight),
+        RDenominator::Thesis => size_stage_leg(
+            &StageSizingInput {
+                emergency_px: thesis_px,
+                ..*input
+            },
+            leg_weight,
+        ),
     }
 }
+
+/// The whole stage budget (a one-leg stage).
+const WHOLE_STAGE: Rate = Rate(E8);
 
 /// `q_stage = floor_step(R0_plan × s_stage / u(P_stage))` after the room gate at the actual limit
 /// price (RISK-00 1; `size_stage`, ARCHITECTURE §1-3). Venue minimums drop the leg (T96).
 pub fn size_stage(input: &StageSizingInput<'_>) -> Result<StageSizing, SizingError> {
+    size_stage_leg(input, WHOLE_STAGE)
+}
+
+/// One D-53 SCOUT ladder leg: `q_leg = floor_step(floor(R0_plan × s_stage) × w_leg / u(P_leg))`
+/// after the room gate at the leg's own limit — its loss at E is at most its share of the stage
+/// budget, so a deeper leg (shorter distance to E) gets a larger quantity for the same risk. A leg
+/// below the venue minimums is dropped, never raised (T96). `w_leg = 1` is [`size_stage`] exactly.
+pub fn size_stage_leg(
+    input: &StageSizingInput<'_>,
+    leg_weight: Rate,
+) -> Result<StageSizing, SizingError> {
+    if leg_weight.0 <= 0 || leg_weight.0 > E8 {
+        return Err(SizingError::StageFractionOutOfRange {
+            fraction: leg_weight,
+        });
+    }
     if input.r0_plan.0 <= 0 {
         return Err(SizingError::R0PlanNotPositive {
             r0_plan: input.r0_plan,
@@ -342,8 +381,9 @@ pub fn size_stage(input: &StageSizingInput<'_>) -> Result<StageSizing, SizingErr
     let stage_budget = input
         .r0_plan
         .mul_rate(input.stage_fraction, Rounding::Floor)?;
+    let leg_budget = stage_budget.mul_rate(leg_weight, Rounding::Floor)?;
     // Money (e16) / price (e8) = quantity (e8): q·u_px ≤ budget.
-    let raw = stage_budget.0.div_euclid(i128::from(u_px.0));
+    let raw = leg_budget.0.div_euclid(i128::from(u_px.0));
     let raw = Qty(i64::try_from(raw).map_err(|_| NumError::OutOfRange { target: "Qty" })?);
     let qty = match floor_stage_qty(input.spec, raw, input.limit_px)? {
         Ok(qty) => qty,
@@ -353,6 +393,7 @@ pub fn size_stage(input: &StageSizingInput<'_>) -> Result<StageSizing, SizingErr
         qty,
         u_px,
         stage_budget,
+        leg_budget,
         stage_risk: Money::notional(u_px, qty),
         notional: Money::notional(input.limit_px, qty),
         gate,

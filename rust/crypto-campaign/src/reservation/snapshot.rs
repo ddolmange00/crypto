@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 
 pub const BUDGET_SNAPSHOT_SCHEMA: &str = "crypto.v3.CampaignBudgetSnapshot.v1";
 
+/// One BUILD grant seen by the snapshot validation (grant id, original reservation, release).
+struct BuildGrant {
+    id: ReservationId,
+    reservation: Reservation,
+    released: Option<Released>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReservationPolicySnapshot {
@@ -127,6 +134,10 @@ pub struct CampaignBudgetSnapshot {
     pub build_ended: bool,
     pub adds_filled: u8,
     pub continuations: Vec<ContinuationKey>,
+    /// D-53 SCOUT ladder legs by grant; absent (empty) for one-leg stages, so a pre-D-53 snapshot
+    /// reads unchanged and a one-leg budget writes the same bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ladder: Vec<(ReservationId, LadderGrant)>,
 }
 
 impl CampaignBudget {
@@ -162,6 +173,11 @@ impl CampaignBudget {
             build_ended: self.build_ended,
             adds_filled: self.adds_filled,
             continuations: self.continuations.iter().copied().collect(),
+            ladder: self
+                .ladder
+                .iter()
+                .map(|(id, grant)| (*id, *grant))
+                .collect(),
         }
     }
 
@@ -181,6 +197,7 @@ impl CampaignBudget {
             snapshot.pyramid_risk.len(),
             snapshot.funding_costs.len(),
             snapshot.continuations.len(),
+            snapshot.ladder.len(),
         ] {
             budget.charge(count)?;
         }
@@ -209,6 +226,7 @@ impl CampaignBudget {
         restored.build_ended = snapshot.build_ended;
         restored.adds_filled = snapshot.adds_filled;
         restored.continuations = ordered_set(snapshot.continuations)?;
+        restored.ladder = ordered_map(snapshot.ladder)?;
         restored.validate_snapshot()?;
         Ok(restored)
     }
@@ -228,36 +246,16 @@ impl CampaignBudget {
         let mut pyramid_risk = BTreeMap::<u8, Money>::new();
         let mut adds = 0u8;
         let mut pyramid_grants = 0usize;
-        let mut reserved_stages = BTreeSet::new();
+        let mut build_grants = BTreeMap::<EntryStage, Vec<BuildGrant>>::new();
         for (id, source) in &self.used_reservations {
             let reservation = self.validate_source(*id, source)?;
             match reservation.kind {
                 LayerKind::Build(stage) => {
-                    // Closed orphan projections may have no current share for this stage;
-                    // their original grant remains evidence and cannot create open risk.
-                    if source.released.is_none() {
-                        let cap = self
-                            .r0_plan
-                            .mul_rate(self.policy.stage_share(stage), Rounding::Floor)
-                            .map_err(financial)?;
-                        require(
-                            reservation.reserved_risk <= cap,
-                            "open BUILD grant exceeds its original stage share",
-                        )?;
-                    }
-                    require(
-                        reserved_stages.insert(stage),
-                        "BUILD stage granted more than once",
-                    )?;
-                    let expected = source
-                        .released
-                        .map_or(StageStatus::Reserved(*id), |release| {
-                            StageStatus::Closed(release.reason)
-                        });
-                    require(
-                        self.stages.get(&stage) == Some(&expected),
-                        "BUILD stage status differs from original grant/release",
-                    )?;
+                    build_grants.entry(stage).or_default().push(BuildGrant {
+                        id: *id,
+                        reservation,
+                        released: source.released,
+                    });
                     filled_build = filled_build
                         .checked_add(source.filled_risk)
                         .map_err(financial)?;
@@ -285,6 +283,7 @@ impl CampaignBudget {
                 }
             }
         }
+        let reserved_stages = self.validate_build_stages(&build_grants)?;
         for (stage, status) in &self.stages {
             match status {
                 StageStatus::Open => require(
@@ -353,6 +352,104 @@ impl CampaignBudget {
         )?;
         self.outstanding_risk().map_err(financial)?;
         Ok(())
+    }
+
+    /// Every BUILD grant against its stage (one-leg: one grant; D-53 ladder: one grant per leg,
+    /// leg 1 present, leg and stage caps) and the stage status it implies. Returns the stages
+    /// that hold a grant.
+    fn validate_build_stages(
+        &self,
+        build_grants: &BTreeMap<EntryStage, Vec<BuildGrant>>,
+    ) -> Result<BTreeSet<EntryStage>, SnapshotError> {
+        for (id, grant) in &self.ladder {
+            let kind = build_grants
+                .get(&grant.stage)
+                .and_then(|grants| grants.iter().find(|g| g.id == *id))
+                .map(|g| g.reservation.kind);
+            require(
+                kind == Some(LayerKind::Build(grant.stage)) && grant.slot.is_valid(),
+                "ladder leg differs from its BUILD grant or slot range",
+            )?;
+        }
+        for (stage, grants) in build_grants {
+            let cap = self
+                .r0_plan
+                .mul_rate(self.policy.stage_share(*stage), Rounding::Floor)
+                .map_err(financial)?;
+            let slots: Vec<Option<LadderSlot>> = grants
+                .iter()
+                .map(|grant| self.ladder.get(&grant.id).map(|g| g.slot))
+                .collect();
+            let any_open = grants.iter().any(|grant| grant.released.is_none());
+            if slots.iter().any(Option::is_some) {
+                self.validate_ladder_stage(grants, &slots, cap, any_open)?;
+            } else {
+                require(grants.len() == 1, "BUILD stage granted more than once")?;
+                // Closed orphan projections may have no current share for this stage; their
+                // original grant remains evidence and cannot create open risk.
+                require(
+                    !any_open || grants[0].reservation.reserved_risk <= cap,
+                    "open BUILD grant exceeds its original stage share",
+                )?;
+            }
+            let status = self.stages.get(stage);
+            let expected = match grants.iter().find(|grant| grant.released.is_none()) {
+                Some(first_open) => status == Some(&StageStatus::Reserved(first_open.id)),
+                None => grants.iter().any(|grant| {
+                    grant
+                        .released
+                        .is_some_and(|release| status == Some(&StageStatus::Closed(release.reason)))
+                }),
+            };
+            require(
+                expected,
+                "BUILD stage status differs from original grant/release",
+            )?;
+        }
+        Ok(build_grants.keys().copied().collect())
+    }
+
+    /// D-53: every grant of a laddered stage is a ladder leg, legs are distinct, leg 1 exists, the
+    /// shares fit one stage; while a leg is open, each open leg ≤ its leg share and all legs ≤ the
+    /// stage share.
+    fn validate_ladder_stage(
+        &self,
+        grants: &[BuildGrant],
+        slots: &[Option<LadderSlot>],
+        cap: Money,
+        any_open: bool,
+    ) -> Result<(), SnapshotError> {
+        require(
+            slots.iter().all(Option::is_some),
+            "laddered BUILD stage has a grant outside its ladder",
+        )?;
+        let slots: Vec<LadderSlot> = slots.iter().flatten().copied().collect();
+        let indices: BTreeSet<u8> = slots.iter().map(|slot| slot.index).collect();
+        let shares: i128 = slots.iter().map(|slot| i128::from(slot.weight.0)).sum();
+        require(
+            indices.len() == slots.len() && indices.contains(&0) && shares <= i128::from(E8),
+            "ladder legs repeat, lack leg 1 or exceed the stage",
+        )?;
+        if !any_open {
+            return Ok(());
+        }
+        let mut total = Money(0);
+        for (grant, slot) in grants.iter().zip(&slots) {
+            let leg_cap = cap
+                .mul_rate(slot.weight, Rounding::Floor)
+                .map_err(financial)?;
+            require(
+                grant.released.is_some() || grant.reservation.reserved_risk <= leg_cap,
+                "open ladder leg exceeds its original leg share",
+            )?;
+            total = total
+                .checked_add(grant.reservation.reserved_risk)
+                .map_err(financial)?;
+        }
+        require(
+            total <= cap,
+            "ladder legs exceed their original stage share",
+        )
     }
 
     fn validate_source(

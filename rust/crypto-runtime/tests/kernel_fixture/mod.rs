@@ -137,7 +137,15 @@ pub fn bar_step(bar: &Bar) -> Fallible<TapeStep> {
     Ok(TapeStep { batch, payloads, execution: None })
 }
 
-/// The synthetic kernel's config (BTC spec from the MMR table, no recipes).
+/// The §12 policies with the v59/v60 one-leg SCOUT arm (`card.scout_ladder` = 1, D-53): the
+/// synthetic kernel tests were written for one SCOUT order per card; the ladder has its own tests.
+pub fn one_leg_scout_policies() -> KernelPolicies {
+    let mut policies = KernelPolicies::v3_initial();
+    policies.scenario.scout_ladder = crypto_scenario::cards::ScoutLadder::SINGLE;
+    policies
+}
+
+/// The synthetic kernel's config (BTC spec from the MMR table, no recipes; one-leg SCOUT arm).
 pub fn synthetic_config() -> Fallible<KernelConfig> {
     let text = std::fs::read_to_string(repo_root().join("config/v3/mmr_table.v1.toml"))?;
     let mmr = parse_mmr_table(&text)?;
@@ -149,7 +157,7 @@ pub fn synthetic_config() -> Fallible<KernelConfig> {
         tick: Px(1),
         trend_bars: 1500,
         config_hash: Digest32([0; 32]),
-        policies: KernelPolicies::v3_initial(),
+        policies: one_leg_scout_policies(),
         specs: BTreeMap::from([(Symbol::BTC, spec)]),
         mmr,
         recipes: BTreeMap::new(),

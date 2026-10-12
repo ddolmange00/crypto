@@ -17,6 +17,9 @@
 //! reallocation (T67). T33: every intent is a post-only limit at or inside the retest-band / build
 //! zone cap; there is no market or breakout-close price path.
 //!
+//! [`build_scout_ladder`] (D-53) splits a posted SCOUT into the planned averaging ladder of
+//! `card.scout_ladder` (module `ladder`); leg 1 is the intent priced here, unchanged.
+//!
 //! [`evaluate_triggered_cancels`] (T68), [`evaluate_sweep_deepening`] (T97c) and
 //! [`evaluate_retest_failure`] (RB/SX SCOUT cancel "15m 종가 ≤ mid") return [`IntentRevision`]s the
 //! caller applies; the E·q recomputation and the gate re-run of a T97 replace belong to
@@ -49,6 +52,9 @@ use crypto_domain::trigger::{EntryIntent, EntryIntentBody, LimitPolicy};
 use crypto_map::lsm::geometry::compute_a_multiple;
 
 use crate::cards::policy::EntryPriceRule;
+
+mod ladder;
+pub use ladder::{ScoutLeg, build_scout_ladder};
 
 use crate::trigger::{
     CardContext, Consumption, EntryRules, ScoutKey, TriggerBar, TriggerError, TriggerHit,
