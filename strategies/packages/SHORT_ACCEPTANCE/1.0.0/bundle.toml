@@ -19,7 +19,7 @@ RECIPE_ADAPTER = "crypto.v3.recipe_adapter.v1"
 
 [scope]
 symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
-scenario_tfs = ["H1"]
+scenario_tfs = ["M15", "H1"]
 variants = ["RB-R", "SX-A"]
 required_capabilities = ["OHLCV_1M"]
 optional_capabilities = ["BOOK_TICKER", "FUNDING", "OPEN_INTEREST", "TRADE"]
