@@ -253,6 +253,56 @@ impl StepCampaign<'_> {
             candidate.scenario_policy = assessment.policy;
             selected = Some((hit, evaluation));
         }
+        // D-54 entry score (literature priors, `crypto_scenario::score`): a qualified stage whose
+        // expected R is below the gate is refused here, before approval and sizing.
+        if let Some((hit, _)) = &selected {
+            let card = &candidate.card;
+            let zone = current
+                .and_then(|l| l.views)
+                .and_then(|v| v.read_view(card.view_id))
+                .map(|view| (view.view.lo, view.view.hi));
+            if let Some((zone_lo, zone_hi)) = zone {
+                let map_bias = current
+                    .and_then(|l| l.trend)
+                    .and_then(|observed| observed.value)
+                    .map(|trend| trend.map_bias);
+                let six_days = Ts(self.at.0 - 6 * 86_400_000_000);
+                let input = crypto_scenario::score::ScoreInput {
+                    at: self.at,
+                    symbol: card.symbol,
+                    side: card.side,
+                    kind: card.kind,
+                    variant: card.variant,
+                    alignment: facts.alignment.map(|observed| observed.value),
+                    map_bias,
+                    trigger: hit.event.event,
+                    zone_lo,
+                    zone_hi,
+                    net_room_r: card.net_room_r,
+                    atr_15m,
+                    m15: slice_series(&lane.feed.m15, six_days).bars,
+                    m5: inputs.feed.m5.bars,
+                    episode_start: candidate.ctx.episode_start,
+                };
+                let reading = crypto_scenario::score::evaluate_score(
+                    &input,
+                    &self.config.policies.entry.score,
+                );
+                if !reading.enter {
+                    let card_id = card.card_id;
+                    self.bump_drop("trigger", "SCORE_EXPECTED_R_BELOW");
+                    self.record_input_judgment(
+                        card_id,
+                        Judgment::refused(format!(
+                            "SCORE_EXPECTED_R_BELOW:{:?}:p_e8={}:er_e8={}",
+                            reading.playbook, reading.p_e8, reading.expected_r_e8
+                        )),
+                    );
+                    return Ok(None);
+                }
+                candidate.score_tier = Some(reading.tier);
+            }
+        }
         Ok(selected)
     }
 }

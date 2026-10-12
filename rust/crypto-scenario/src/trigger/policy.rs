@@ -33,6 +33,9 @@ pub struct EntryPolicy {
     pub scout_time_box_5m_bars: u32,
     /// `exec.time_box` CONFIRMATION / CONVICTION 1 sTF bar (PARAM-00).
     pub stage_time_box_stf_bars: u32,
+    /// `entry.score` (D-54): literature-prior entry score, expected-R gate and size tier
+    /// (`crate::score`). `ScorePolicy::OFF` = the v59 arm.
+    pub score: crate::score::ScorePolicy,
 }
 
 impl EntryPolicy {
@@ -44,6 +47,7 @@ impl EntryPolicy {
             k_trail: 2,
             scout_time_box_5m_bars: 3,
             stage_time_box_stf_bars: 1,
+            score: crate::score::ScorePolicy::V60,
         }
     }
 }

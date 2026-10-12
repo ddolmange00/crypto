@@ -46,6 +46,8 @@ pub(super) struct StageCandidate<'l> {
     pub(super) stage: EntryStage,
     pub(super) ctx: CardContext,
     pub(super) scenario_policy: ScenarioPolicy,
+    /// D-54 size tier of the qualified stage (`None` until scored; sizing reads it).
+    pub(super) score_tier: Option<crypto_scenario::score::SizeTier>,
 }
 
 /// What a stage decision records in `TriggerObserved`.
@@ -193,16 +195,17 @@ impl StepCampaign<'_> {
         card.stages.iter().copied().find(|stage| {
             !retired(*stage)
                 && bundle.entry.iter().any(|entry| {
-                entry.stage == *stage
-                    && card.pin.recipe_versions.iter().any(|version| {
-                        version.recipe_id.0 == entry.recipe_id
-                            && bundle.recipes.get(&entry.recipe_id).is_some_and(|recipe| {
-                                recipe.package.version == version.version
-                                    && recipe.stages.contains_key(stage)
-                                    && !recipe.package.stages.skipped.contains(stage)
-                            })
-                    })
-            }) && !book.filled.contains(stage)
+                    entry.stage == *stage
+                        && card.pin.recipe_versions.iter().any(|version| {
+                            version.recipe_id.0 == entry.recipe_id
+                                && bundle.recipes.get(&entry.recipe_id).is_some_and(|recipe| {
+                                    recipe.package.version == version.version
+                                        && recipe.stages.contains_key(stage)
+                                        && !recipe.package.stages.skipped.contains(stage)
+                                })
+                        })
+                })
+                && !book.filled.contains(stage)
                 && !working(*stage)
                 && self.config.policies.reservation.stage_share(*stage).0 > 0
                 && campaign.is_none_or(|c| {
@@ -300,6 +303,7 @@ impl StepCampaign<'_> {
                 stage,
                 ctx,
                 scenario_policy: self.config.policies.scenario,
+                score_tier: None,
             })),
             Err(reason) => {
                 self.bump_drop("trigger", reason);

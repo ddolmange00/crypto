@@ -1,0 +1,450 @@
+//! D-54 (engine v60) entry score: literature-prior log-odds per playbook → p(T1 before the stop)
+//! → expected R → enter or not, and a size tier. 정민님 2026-10-13: "각 상황마다 가중치를 다르게
+//! … 점수화해서 일정 수치 이상이면 진입하고 시드 분배", "이미 연구된 것·전문가들이 말한 것
+//! 보고", "백테스트 결과는 그닥 못 믿겠다, 섀도우 결과를 믿고 싶다".
+//!
+//! - Weights are priors with sources (`session_20261013_pro_pipeline_v60.md` §8). They change only
+//!   from shadow evidence under the §7-1 rule, never from a backtest fit.
+//! - Every feature is three-valued (−1 against / 0 neutral or unknown / +1 for); an unreadable
+//!   input is 0, never a pass.
+//! - Base rate: with every feature neutral, p = 1 / (1 + R_T1) — the symmetric random-walk chance
+//!   of reaching a target R_T1 stop-distances away before the stop — so the expected R is 0 and
+//!   only the features move it. R_T1 is the card's net room (costs already deducted).
+//! - Pure and deterministic over its inputs; available-at discipline is the caller's (every bar
+//!   read here closed by the decision).
+use serde::Serialize;
+
+use crypto_domain::num::{Px, Rate, Ts};
+use crypto_domain::scenario::{CardKind, CardVariant};
+use crypto_domain::symbol::{Side, Symbol};
+use crypto_domain::trend::{Alignment, MapBias};
+use crypto_domain::trigger::TriggerEventKind;
+
+use crate::trigger::TriggerBar;
+
+const DAY_US: i64 = 86_400_000_000;
+const HOUR_US: i64 = 3_600_000_000;
+
+/// The playbook a qualified entry belongs to (§6-3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Playbook {
+    /// P1: rejection at a level with the higher-TF trend (or neutral).
+    TrendPullback,
+    /// P2: rejection against the higher-TF trend.
+    CounterTrend,
+    /// P4: a broken level reclaimed (SB-S · RF-U).
+    FailedBreak,
+    /// P3/P5: acceptance through a level (RB-R · SX-A, entry rests in the retest band).
+    Breakout,
+}
+
+/// Log-odds weights of one playbook, in hundredths (0.20 = 20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PlaybookWeights {
+    pub trend: i32,
+    pub overextended: i32,
+    pub support_long: i32,
+    pub round_number: i32,
+    pub sweep: i32,
+    pub rvol: i32,
+    pub choch: i32,
+    pub high_vol: i32,
+    pub session: i32,
+}
+
+/// `entry.score` (D-54). All values `# unverified initial` unless a source is cited (§8 table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ScorePolicy {
+    /// Score gate on; `false` = v59 arm (no score, every qualified stage proceeds, tier 1.0).
+    pub enabled: bool,
+    /// Minimum expected R to enter (0.00: a neutral setup is allowed at the low tier).
+    pub min_expected_r: Rate,
+    /// Expected R at or above which the size tier is high (×1.5).
+    pub high_tier_r: Rate,
+    /// Expected R below which the size tier is low (×0.5).
+    pub low_tier_r: Rate,
+    /// Short-term move (4 h) of at least this many ATR_1H counts as overextended.
+    pub overextension_atr_1h: Rate,
+    /// RVOL (trigger 15m volume / same-slot mean of prior days) at or above = +1.
+    pub rvol_high: Rate,
+    /// RVOL at or below = −1.
+    pub rvol_low: Rate,
+    /// Realized 1-day / 5-day mean daily range at or above = high-volatility regime.
+    pub high_vol_ratio: Rate,
+    pub trend_pullback: PlaybookWeights,
+    pub counter_trend: PlaybookWeights,
+    pub failed_break: PlaybookWeights,
+    pub breakout: PlaybookWeights,
+}
+
+const fn hundredths(value: i64) -> Rate {
+    Rate(value * 1_000_000)
+}
+
+impl ScorePolicy {
+    /// §8 priors (sources in the session doc): daily trend (Detzel 2021, Gerritsen 2020),
+    /// 1-4 h reversal (De Nicola 2021, Wen 2022), support > resistance (Tsinaslanidis), round
+    /// numbers (Urquhart 2017, Osler), sweep-reclaim (Connors & Raschke, practitioner), breakout
+    /// volume (practitioner), CHoCH (practitioner, 정민님 P2), volatility/session windows (Eross
+    /// 2019, Shen 2022).
+    pub const V60: ScorePolicy = ScorePolicy {
+        enabled: true,
+        min_expected_r: hundredths(0),
+        high_tier_r: hundredths(30),
+        low_tier_r: hundredths(10),
+        overextension_atr_1h: hundredths(100),
+        rvol_high: hundredths(150),
+        rvol_low: hundredths(67),
+        high_vol_ratio: hundredths(150),
+        trend_pullback: PlaybookWeights {
+            trend: 20,
+            overextended: 20,
+            support_long: 10,
+            round_number: 10,
+            sweep: 20,
+            rvol: 10,
+            choch: 10,
+            high_vol: 0,
+            session: 0,
+        },
+        counter_trend: PlaybookWeights {
+            trend: 20,
+            overextended: 20,
+            support_long: 10,
+            round_number: 10,
+            sweep: 30,
+            rvol: 10,
+            choch: 40,
+            high_vol: -10,
+            session: 0,
+        },
+        failed_break: PlaybookWeights {
+            trend: 0,
+            overextended: 20,
+            support_long: 0,
+            round_number: 10,
+            sweep: 30,
+            rvol: 10,
+            choch: 10,
+            high_vol: 10,
+            session: 0,
+        },
+        breakout: PlaybookWeights {
+            trend: 30,
+            overextended: -20,
+            support_long: 0,
+            round_number: 10,
+            sweep: 0,
+            rvol: 40,
+            choch: 0,
+            high_vol: 10,
+            session: 10,
+        },
+    };
+
+    /// The v59 arm: no score layer.
+    pub const OFF: ScorePolicy = ScorePolicy {
+        enabled: false,
+        ..ScorePolicy::V60
+    };
+
+    fn read_weights(&self, playbook: Playbook) -> &PlaybookWeights {
+        match playbook {
+            Playbook::TrendPullback => &self.trend_pullback,
+            Playbook::CounterTrend => &self.counter_trend,
+            Playbook::FailedBreak => &self.failed_break,
+            Playbook::Breakout => &self.breakout,
+        }
+    }
+}
+
+/// Size tier of an entry (multiplies the stage risk budget).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SizeTier {
+    Low,
+    Base,
+    High,
+}
+
+impl SizeTier {
+    /// Risk-budget multiplier in hundredths (0.5 · 1.0 · 1.5).
+    pub fn read_multiplier(self) -> Rate {
+        match self {
+            SizeTier::Low => hundredths(50),
+            SizeTier::Base => hundredths(100),
+            SizeTier::High => hundredths(150),
+        }
+    }
+}
+
+/// Three-valued feature readings (−1 · 0 · +1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ScoreFeatures {
+    pub trend: i8,
+    pub overextended: i8,
+    pub support_long: i8,
+    pub round_number: i8,
+    pub sweep: i8,
+    pub rvol: i8,
+    pub choch: i8,
+    pub high_vol: i8,
+    pub session: i8,
+}
+
+/// The score of one qualified entry.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ScoreReading {
+    pub playbook: Playbook,
+    pub features: ScoreFeatures,
+    /// Sum of weight × feature, hundredths of a log-odds unit.
+    pub tilt: i32,
+    /// p(T1 before the stop) in e8.
+    pub p_e8: i64,
+    /// Expected R (e8): p · R_T1 − (1 − p).
+    pub expected_r_e8: i64,
+    pub enter: bool,
+    pub tier: SizeTier,
+}
+
+/// What the score reads at one decision.
+pub struct ScoreInput<'a> {
+    pub at: Ts,
+    pub symbol: Symbol,
+    pub side: Side,
+    pub kind: CardKind,
+    pub variant: CardVariant,
+    pub alignment: Option<Alignment>,
+    /// D1-led `map_bias` of the card's lane (W1 fallback, STATE-03).
+    pub map_bias: Option<MapBias>,
+    pub trigger: TriggerEventKind,
+    /// The anchor zone.
+    pub zone_lo: Px,
+    pub zone_hi: Px,
+    /// Net room to T1 in R (card gate, costs deducted).
+    pub net_room_r: Rate,
+    /// ATR14 of 15m bars (`TriggerFeed::atr_15m_f64`).
+    pub atr_15m: Option<f64>,
+    /// Closed 15m bars, ascending, covering at least the last 6 days when available.
+    pub m15: &'a [TriggerBar],
+    /// Closed 5m bars from the episode start, ascending.
+    pub m5: &'a [TriggerBar],
+    pub episode_start: Ts,
+}
+
+/// Which playbook a card belongs to (§6-3).
+pub fn classify_playbook(
+    kind: CardKind,
+    variant: CardVariant,
+    alignment: Option<Alignment>,
+) -> Playbook {
+    match (kind, variant) {
+        (_, CardVariant::SbS | CardVariant::RfU) => Playbook::FailedBreak,
+        (CardKind::RB | CardKind::SX, _) => Playbook::Breakout,
+        _ if alignment == Some(Alignment::Against) => Playbook::CounterTrend,
+        _ => Playbook::TrendPullback,
+    }
+}
+
+/// Feature readings and the expected R of one qualified entry.
+pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreReading {
+    let playbook = classify_playbook(input.kind, input.variant, input.alignment);
+    let features = ScoreFeatures {
+        trend: read_trend(input.side, input.map_bias),
+        overextended: read_overextended(input, policy),
+        support_long: i8::from(input.side == Side::Long && input.kind == CardKind::SB),
+        round_number: i8::from(contains_round_number(
+            input.symbol,
+            input.zone_lo,
+            input.zone_hi,
+        )),
+        sweep: i8::from(matches!(
+            input.trigger,
+            TriggerEventKind::SweepReclaim | TriggerEventKind::SweepReturn
+        )),
+        rvol: read_rvol(input, policy),
+        choch: read_choch(input),
+        high_vol: read_high_vol(input, policy),
+        session: i8::from(is_open_session(input.at)),
+    };
+    let w = policy.read_weights(playbook);
+    let tilt = [
+        (w.trend, features.trend),
+        (w.overextended, features.overextended),
+        (w.support_long, features.support_long),
+        (w.round_number, features.round_number),
+        (w.sweep, features.sweep),
+        (w.rvol, features.rvol),
+        (w.choch, features.choch),
+        (w.high_vol, features.high_vol),
+        (w.session, features.session),
+    ]
+    .iter()
+    .map(|(weight, x)| weight * i32::from(*x))
+    .sum::<i32>();
+    let room = (input.net_room_r.0 as f64 / 1e8).max(0.0);
+    let base = 1.0 / (1.0 + room);
+    let logit = (base / (1.0 - base)).ln() + f64::from(tilt) / 100.0;
+    let p = 1.0 / (1.0 + (-logit).exp());
+    let expected = p * room - (1.0 - p);
+    let expected_r_e8 = (expected * 1e8).round() as i64;
+    let tier = if expected_r_e8 >= policy.high_tier_r.0 {
+        SizeTier::High
+    } else if expected_r_e8 < policy.low_tier_r.0 {
+        SizeTier::Low
+    } else {
+        SizeTier::Base
+    };
+    ScoreReading {
+        playbook,
+        features,
+        tilt,
+        p_e8: (p * 1e8).round() as i64,
+        expected_r_e8,
+        enter: !policy.enabled || expected_r_e8 >= policy.min_expected_r.0,
+        tier: if policy.enabled { tier } else { SizeTier::Base },
+    }
+}
+
+fn read_trend(side: Side, bias: Option<MapBias>) -> i8 {
+    match (side, bias) {
+        (Side::Long, Some(MapBias::Up)) | (Side::Short, Some(MapBias::Down)) => 1,
+        (Side::Long, Some(MapBias::Down)) | (Side::Short, Some(MapBias::Up)) => -1,
+        _ => 0,
+    }
+}
+
+/// +1: the last 4 h moved against the entry by ≥ k·ATR_1H (a reversal entry after a stretch);
+/// −1: it moved with the entry by that much (chasing). ATR_1H ≈ 2 · ATR_15m (√4 scaling).
+fn read_overextended(input: &ScoreInput<'_>, policy: &ScorePolicy) -> i8 {
+    let (Some(atr), Some(last)) = (input.atr_15m, input.m15.last()) else {
+        return 0;
+    };
+    let cutoff = last.bar.open_time.0 - 4 * HOUR_US;
+    let Some(before) = input.m15.iter().rev().find(|b| b.bar.open_time.0 <= cutoff) else {
+        return 0;
+    };
+    let move_px = (last.bar.close.0 - before.bar.close.0) as f64 / 1e8;
+    let threshold = 2.0 * atr * (policy.overextension_atr_1h.0 as f64 / 1e8);
+    if threshold <= 0.0 || !threshold.is_finite() {
+        return 0;
+    }
+    let with_entry = match input.side {
+        Side::Long => move_px,
+        Side::Short => -move_px,
+    };
+    if with_entry <= -threshold {
+        1
+    } else if with_entry >= threshold {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Round-number step per symbol (BTC 1,000 · ETH 100 · SOL / BNB 10 · XRP 0.1).
+fn contains_round_number(symbol: Symbol, lo: Px, hi: Px) -> bool {
+    let step: i64 = match symbol {
+        Symbol::BTC => 1_000 * 100_000_000,
+        Symbol::ETH => 100 * 100_000_000,
+        Symbol::SOL | Symbol::BNB => 10 * 100_000_000,
+        Symbol::XRP => 10_000_000,
+    };
+    let first = lo.0.div_euclid(step) * step + if lo.0.rem_euclid(step) == 0 { 0 } else { step };
+    first <= hi.0
+}
+
+/// Volume of the last closed 15m bar / mean volume of the same time-of-day slot on prior days.
+fn read_rvol(input: &ScoreInput<'_>, policy: &ScorePolicy) -> i8 {
+    let Some(last) = input.m15.last() else {
+        return 0;
+    };
+    let slot = last.bar.open_time.0.rem_euclid(DAY_US);
+    let prior: Vec<f64> = input
+        .m15
+        .iter()
+        .rev()
+        .skip(1)
+        .filter(|b| b.bar.open_time.0.rem_euclid(DAY_US) == slot)
+        .take(5)
+        .map(|b| b.bar.volume.0 as f64)
+        .collect();
+    if prior.len() < 3 {
+        return 0;
+    }
+    let mean = prior.iter().sum::<f64>() / prior.len() as f64;
+    if mean <= 0.0 {
+        return 0;
+    }
+    let ratio = last.bar.volume.0 as f64 / mean;
+    if ratio >= policy.rvol_high.0 as f64 / 1e8 {
+        1
+    } else if ratio <= policy.rvol_low.0 as f64 / 1e8 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// CHoCH on 5m bars for a rejection entry: after the episode's extreme against the entry, a 5m
+/// close beyond the extreme of the 3 bars just before that extreme bar (+1). Breakouts: 0.
+fn read_choch(input: &ScoreInput<'_>) -> i8 {
+    if matches!(input.kind, CardKind::RB | CardKind::SX) {
+        return 0;
+    }
+    let bars: Vec<&TriggerBar> = input
+        .m5
+        .iter()
+        .filter(|b| b.bar.open_time >= input.episode_start)
+        .collect();
+    let extreme = match input.side {
+        Side::Long => bars.iter().enumerate().min_by_key(|(_, b)| b.bar.low.0),
+        Side::Short => bars.iter().enumerate().max_by_key(|(_, b)| b.bar.high.0),
+    };
+    let Some((index, _)) = extreme else {
+        return 0;
+    };
+    if index < 3 {
+        return 0;
+    }
+    let pivot = match input.side {
+        Side::Long => bars[index - 3..index].iter().map(|b| b.bar.high.0).max(),
+        Side::Short => bars[index - 3..index].iter().map(|b| b.bar.low.0).min(),
+    };
+    let Some(pivot) = pivot else {
+        return 0;
+    };
+    let broke = bars[index + 1..].iter().any(|b| match input.side {
+        Side::Long => b.bar.close.0 > pivot,
+        Side::Short => b.bar.close.0 < pivot,
+    });
+    i8::from(broke)
+}
+
+/// High-volatility regime: the last day's summed 15m ranges ≥ ratio × the prior days' mean.
+fn read_high_vol(input: &ScoreInput<'_>, policy: &ScorePolicy) -> i8 {
+    let Some(last) = input.m15.last() else {
+        return 0;
+    };
+    let end = last.bar.open_time.0;
+    let mut days = [0f64; 6];
+    for b in input.m15 {
+        let age = (end - b.bar.open_time.0) / DAY_US;
+        if (0..6).contains(&age) {
+            days[age as usize] += (b.bar.high.0 - b.bar.low.0) as f64;
+        }
+    }
+    let prior: Vec<f64> = days[1..].iter().copied().filter(|d| *d > 0.0).collect();
+    if prior.len() < 3 || days[0] <= 0.0 {
+        return 0;
+    }
+    let mean = prior.iter().sum::<f64>() / prior.len() as f64;
+    i8::from(days[0] / mean >= policy.high_vol_ratio.0 as f64 / 1e8)
+}
+
+/// US cash open 13:30–15:30 UTC or European open 07:00–09:00 UTC (volatility windows).
+fn is_open_session(at: Ts) -> bool {
+    let minute = at.0.rem_euclid(DAY_US) / 60_000_000;
+    (810..930).contains(&minute) || (420..540).contains(&minute)
+}

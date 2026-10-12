@@ -23,6 +23,7 @@ pub mod pairing;
 pub mod rank;
 pub mod recipe;
 pub mod risk_geometry;
+pub mod score;
 pub mod room_gate;
 pub mod sentiment_ctx;
 pub mod tags;
