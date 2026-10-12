@@ -71,7 +71,8 @@ pub enum ChurnRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ZoneGeometry {
-    /// OBS-04 2층 steps 3–5: member bands at the sTF scale (default, D-29).
+    /// OBS-04 2층 steps 3–5: member bands projected on the card sTF (default, D-29); band and
+    /// view widths follow `map.view_width` (D-48 per-TF bands and view cap, v59 shared `A_s`).
     #[default]
     StfProjection,
     /// Arm ⑯: each card view is its first-layer zone band at the zone's own TF scale
@@ -151,6 +152,63 @@ impl BlockingRule {
     }
 }
 
+/// `map.view_width` (STRATEGY D-48 · OBS-04 2층 steps 3–6 under `map.zone_geometry =
+/// StfProjection`; MapRaw ignores it): how wide one sTF view may be and how wide each member band
+/// is. Grade and blocking read the same rules either way; only the geometry (which members share a
+/// view, `lo`/`hi`, the view id's anchor member) moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ViewWidthRule {
+    /// D-48 (engine v60, default): zones per timeframe, sized like a trader draws them on the card
+    /// sTF. Measured problem (`session_20261013_pro_pipeline_v60.md` §1): under the v59 rule every
+    /// member band was `member_w · A_s` and a single-link chain could reach `core_cap + 2·member_w`
+    /// = 2·A_s before step-6 absorptions (BTC 4H "current zone" 82,787–85,736 ≈ 3.5% of price), so
+    /// a 1H swing near a D1 member vanished into one blob.
+    /// - member band = `member_w · min(ATR_TF(member), tf_band_cap · A_s)` (the member's own-TF
+    ///   ATR, `PitFacts::atrs`; an sTF member reads `A_s`), floored at `min_width · A_s`;
+    /// - a view (chain part + bands, after step 6) is at most `max_view_width · A_s` wide: step 4
+    ///   splits a chain at its largest gap while its band hull is wider, and a step-6 absorption that
+    ///   would widen a holder past it is refused (`views` module doc).
+    ///
+    /// Consequences at the initial values (`member_w` 0.5): a HIGH anchor below a LOW anchor never
+    /// shares a view unless they coincide (their bands face away from each other, hull = gap +
+    /// 1.0·A_s), so a level that flipped from resistance to support a little higher is two zones;
+    /// a LOW below a HIGH within `link` stays one, and so does a same-kind pair within `link`.
+    /// Longer chains (anchor span > 0.5·A_s with same-side bands) and HIGH-below-LOW seams split,
+    /// which can separate the pivots of a D-45 swing cluster, so fewer views may block — the
+    /// blocking rule is unchanged, the views it reads are not.
+    ///
+    /// Both values `# unverified initial`. `max_view_width` 1.0: a zone a trader can trade on the
+    /// sTF is about one sTF ATR wide (ε, the stop buffer and the entry peg are all fractions of
+    /// `A_s`). `tf_band_cap` 1.0: a W1 / MO1 member on a 1H card must not stretch its band to its
+    /// own ATR; since every view member has TF ≥ sTF and a higher TF's ATR is normally larger, the
+    /// cap binds for almost every member at 1.0 — the per-TF ATR narrows a band only when the
+    /// member's TF is calmer than the card sTF.
+    TfCapped {
+        tf_band_cap: Rate,
+        max_view_width: Rate,
+    },
+    /// v59 (D-29 projection as built through engine v59): every member band at `member_w · A_s`,
+    /// width bound `core_cap + 2·member_w + k·min_width` (k = step-6 absorptions). Kept as an arm
+    /// (comparison).
+    SharedStf,
+}
+
+impl ViewWidthRule {
+    /// D-48 initial values (`# unverified initial`, rationale on [`ViewWidthRule::TfCapped`]).
+    pub const D48: ViewWidthRule = ViewWidthRule::TfCapped {
+        tf_band_cap: hundredths(100),
+        max_view_width: hundredths(100),
+    };
+
+    /// The D-48 default is identified by the engine version (v60) and not serialized, so the
+    /// baseline policy bytes (config hash) do not change; the v59 arm and any other D-48 value
+    /// serialize.
+    fn is_default(&self) -> bool {
+        *self == Self::D48
+    }
+}
+
 /// `map.major_rule` (OBS-04 "등급과 합류"): MAJOR ⇔ a member with TF ≥ D1 (period level or pivot)
 /// ∨ (4H members ≥ `min_h4_members` ∧ reaction ≥ `min_reaction_h4_atr` · ATR_4H) ∨ parent MAJOR.
 /// §12 writes "4H 터치 ≥ 2" where OBS-04 writes "4H 구성원 ≥ 2"; OBS-04 (§3, the semantic owner)
@@ -213,6 +271,10 @@ pub struct MapPolicy {
     /// (the baseline policy bytes do not change).
     #[serde(skip_serializing_if = "ZoneGeometry::is_default")]
     pub zone_geometry: ZoneGeometry,
+    /// `map.view_width` D-48 per-TF bands and `1.0 × A_s` view cap (engine v60; arm: v59
+    /// `SharedStf`). Applies under `zone_geometry = StfProjection` only.
+    #[serde(skip_serializing_if = "ViewWidthRule::is_default")]
+    pub view_width: ViewWidthRule,
     /// `map.near_major` 1.0 × A_s (ENTRY-15).
     pub near_major: Rate,
     /// `map.vp_window`: 1H 168 · 4H 180 confirmed bars (SAF-11).
@@ -277,6 +339,7 @@ impl MapPolicy {
             blocking_rule: BlockingRule::D45,
             level_scope: LevelScope::D1AndAbove,
             zone_geometry: ZoneGeometry::StfProjection,
+            view_width: ViewWidthRule::D48,
             near_major: hundredths(100),
             vp_window: BarsPerTf {
                 mo1: None,

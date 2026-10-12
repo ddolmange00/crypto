@@ -55,7 +55,7 @@ use crypto_domain::num::{NumError, Px, Ts};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::{Tf, TimeError};
 
-use crate::atr::AtrError;
+use crate::atr::{AtrError, MapTfAtrs};
 use crate::member::MapMember;
 use crate::policy::MapPolicy;
 
@@ -250,6 +250,7 @@ pub struct PitFacts {
     zone_index: Arc<BTreeMap<LevelId, usize>>,
     members: Vec<MapMember>,
     unscaled: u32,
+    atrs: MapTfAtrs,
 }
 
 impl PitFacts {
@@ -281,6 +282,11 @@ impl PitFacts {
     /// without a scale they have no width and no join ruler.
     pub fn unscaled(&self) -> u32 {
         self.unscaled
+    }
+
+    /// `map.atr` of every map timeframe in force at `decision_at` ([`MapTfAtrs`]).
+    pub fn atrs(&self) -> MapTfAtrs {
+        self.atrs
     }
 }
 

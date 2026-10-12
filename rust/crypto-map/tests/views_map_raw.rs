@@ -1,9 +1,10 @@
 //! Ablation ⑯ `map.zone_geometry = MapRaw` (STRATEGY D-29 대안, EVID-00 ⑯): card views are the
 //! first-layer zone bands at their own TF scale. Zone A (D1, band [9 900, 10 300], one CENTER member
 //! at 10 100) and the weaker zone B (H4, band [10 250, 10 350], a HIGH member at 10 350), 1H card
-//! with A_s = 100 (member_w 50, core_cap 100, min_w 25). The sTF projection gives A the member band
-//! [10 075, 10 125]; MapRaw gives A its zone band (width 400 > core_cap + 2·member_w = 200) and cuts
-//! B to [10 300, 10 350] (step 6), disjoint.
+//! with A_s = 100 (member_w 50, core_cap 100, min_w 25). The sTF projection (pinned to the v59
+//! `map.view_width = SharedStf` arm the expectations were derived under; MapRaw ignores the rule)
+//! gives A the member band [10 075, 10 125]; MapRaw gives A its zone band (width 400 > core_cap +
+//! 2·member_w = 200) and cuts B to [10 300, 10 350] (step 6), disjoint.
 use std::collections::BTreeSet;
 use std::error::Error;
 
@@ -14,9 +15,10 @@ use crypto_domain::level::{Grade, LevelProducer, LevelZone, LevelZoneFields, Str
 use crypto_domain::num::{E8, Px, Ts, Vol};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
+use crypto_map::atr::MapTfAtrs;
 use crypto_map::blocking::Mo1Status;
 use crypto_map::member::{AnchorKind, MapMember, MemberSource};
-use crypto_map::policy::{MapPolicy, ZoneGeometry};
+use crypto_map::policy::{MapPolicy, ViewWidthRule, ZoneGeometry};
 use crypto_map::views::{ViewInput, ViewSet, build_zone_views};
 
 type Fallible<T> = Result<T, Box<dyn Error>>;
@@ -118,9 +120,11 @@ fn build(geometry: ZoneGeometry) -> Fallible<ViewSet> {
         mo1: Mo1Status::Ready,
         churn_eps: None,
         role_uncertain: &role_uncertain,
+        tf_atrs: MapTfAtrs::default(),
     };
     let policy = MapPolicy {
         zone_geometry: geometry,
+        view_width: ViewWidthRule::SharedStf,
         ..MapPolicy::v3_initial()
     };
     Ok(build_zone_views(&input, &policy)?)

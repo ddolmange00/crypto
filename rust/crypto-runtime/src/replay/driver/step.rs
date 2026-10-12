@@ -8,10 +8,11 @@ use crypto_domain::campaign::CampaignView;
 use crypto_domain::capability::CapabilityState;
 use crypto_domain::envelope::Provenance;
 use crypto_domain::ids::{LevelTrackId, Revision};
-use crypto_domain::level::{LevelEvent, LsmState};
+use crypto_domain::level::{LevelEvent, LevelEventKind, LsmState};
 use crypto_domain::num::{Px, Ts};
 use crypto_map::alignment::BtcZoneState;
 use crypto_map::liquidation::{LiqMapPolicy, LiqMapSnapshot};
+use crypto_map::lsm::geometry::evaluate_price_side;
 use crypto_map::views::ViewSet;
 use crypto_scenario::book::{
     CostInputs, FillFact, LiqFeed, MicroFeed, StepInput, StepOutput, StfStep, SymbolEvidence,
@@ -179,6 +180,118 @@ impl ScenarioDriver<'_> {
             sweeps: self.sweeps.read(stf),
             gapped,
         }))
+    }
+
+    /// D-49 (engine v60) minute arming: the book input of a lane that did NOT close at this
+    /// barrier but received a LevelApproach / Touch since its last close. The card is created in
+    /// the minute the price reaches the zone instead of waiting up to one sTF bar (1H · 4H) for
+    /// the close, so the 1m/5m reaction trigger of that same minute qualifies (`bundle/entry.rs`
+    /// `available_at >= created_at`). Point in time: the view set, trend observation, approach
+    /// origins and leg are the last close's (`views.decision_at`); only the LSM states, events
+    /// and sweeps are this minute's, all available at it. `None` when the lane has no such event
+    /// or no view set yet; the pending events then wait for the close as before.
+    pub(super) fn build_minute_parts(
+        &mut self,
+        index: usize,
+        sink: &mut dyn ReplaySink,
+    ) -> Result<Option<LaneInput>, DumpError> {
+        let settings = self.settings;
+        let lane = &self.lanes[index];
+        let arming = lane.pending.iter().any(|event| {
+            matches!(
+                event.kind,
+                LevelEventKind::LevelApproach | LevelEventKind::Touch
+            )
+        });
+        let (Some(views), true) = (lane.lane.views.as_ref(), arming) else {
+            return Ok(None);
+        };
+        // The track's approach side `a` was decided at the close; an intrabar touch reports no
+        // side. If the price has crossed to the far side of an arming event's zone since, the
+        // card kinds of that side would be wrong (a support bounce armed under the support), so
+        // the lane waits for its close, which re-decides the side (L03 · L21).
+        let Some(price) = self.recent.last().map(|bar| bar.close) else {
+            return Ok(None);
+        };
+        let crossed = lane.pending.iter().any(|event| {
+            let arming_event = matches!(
+                event.kind,
+                LevelEventKind::LevelApproach | LevelEventKind::Touch
+            );
+            let (Some(view), Some(track)) = (
+                views.read_view(event.view_id),
+                lane.lane.lsm.read_track(event.view_id),
+            ) else {
+                return arming_event;
+            };
+            arming_event
+                && evaluate_price_side(price, view.view.lo, view.view.hi)
+                    .is_some_and(|side| side != track.state.a)
+        });
+        if crossed {
+            return Ok(None);
+        }
+        let close = views.decision_at;
+        let stf = lane.stf;
+        let request = TrendRequest {
+            book: self.history.book(),
+            history_start: settings.history_start,
+            map: settings.map,
+            trend: settings.trend,
+            stf,
+            close,
+            trend_bars: Some(settings.trend_bars),
+        };
+        // The price the close itself measured location against (`apply_lane_close` sets
+        // `last_px` from the finest sTF bar, which closes with every coarser sTF bar).
+        let Some(close_px) = read_trend_bars(&request, stf).last().map(|bar| bar.close) else {
+            return Ok(None);
+        };
+        let trend = lane.trend.as_ref().and_then(|observation| observation.value);
+        let events = self.lanes[index].pending.clone();
+        let lane = &self.lanes[index];
+        let views = lane.lane.views.as_ref().ok_or_else(|| {
+            DumpError::History("minute arming lost its view set".into())
+        })?;
+        let (origins, leg) = match compute_trend(&request, Some((views, close_px)), &lane.lane.lsm) {
+            Ok(report) => {
+                let bars = read_trend_bars(&request, stf);
+                (
+                    build_origins(views, &events, &report.card, bars),
+                    build_leg(&report.card),
+                )
+            }
+            Err(error) => {
+                self.counts.trend_errors += 1;
+                self.write_error(sink, (Some(stf), close, "TREND"), error.to_string())?;
+                return Ok(None);
+            }
+        };
+        let lane = &mut self.lanes[index];
+        lane.pending.clear();
+        let mut states: Vec<LsmState> = lane
+            .lane
+            .lsm
+            .tracks
+            .iter()
+            .map(|t| t.state.clone())
+            .collect();
+        for event in &events {
+            let known = states.iter().any(|state| state.track_id == event.track_id);
+            if !known && let Some(state) = lane.dropped.get(&event.track_id) {
+                states.push(state.clone());
+            }
+        }
+        Ok(Some(LaneInput::Ready(StepParts {
+            index,
+            trend,
+            states,
+            events,
+            origins,
+            leg,
+            sweeps: self.sweeps.read(stf),
+            gapped: false,
+        })))
     }
 
     /// The context of a step at `at` (`super::super::context`).

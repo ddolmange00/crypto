@@ -127,6 +127,7 @@ impl ViewSet {
             || p.link.0 < 0
             || p.core_cap.0 < 0
             || p.max_width.0 < 0
+            || (p.width_capped && p.max_width <= p.min_width)
         {
             return Err(fail("invalid view scales"));
         }

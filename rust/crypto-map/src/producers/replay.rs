@@ -119,7 +119,8 @@ impl<'a> MapReplay<'a> {
     /// [`super::build_pit_facts`] over the bars closed by `decision_at` (module docs).
     pub fn apply_through(&mut self, decision_at: Ts) -> Result<PitFacts, ProducerError> {
         self.apply_batches(decision_at, |at| at <= decision_at)?;
-        Ok(self.book.build_pit_facts(decision_at, self.unscaled))
+        let atrs = self.series.read_atrs(decision_at);
+        Ok(self.book.build_pit_facts(decision_at, self.unscaled, atrs))
     }
 
     /// Applies every batch dated strictly before `before` without a snapshot (the history a first

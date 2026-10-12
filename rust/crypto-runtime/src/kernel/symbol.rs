@@ -726,7 +726,7 @@ impl<'a> SymbolLane<'a> {
             .apply_management_change(at, campaign, request, events, btc, packages)?)
     }
 
-    /// Step ⑦ for this symbol (runs only when a lane closed at this barrier).
+    /// Step ⑦ for this symbol: at a lane close, or on a minute that armed a lane (D-49).
     pub fn apply_book(
         &mut self,
         at: Ts,
@@ -736,10 +736,10 @@ impl<'a> SymbolLane<'a> {
         btc: &[BtcZoneState],
         packages: &dyn crypto_scenario::book::CardPackageSelector,
     ) -> Result<(), KernelError> {
+        // D-49: the book also steps on a minute with no close when a lane was armed (an
+        // approach / touch since its last close); `step_book_at` returns `None` otherwise.
         let closed = std::mem::take(&mut self.closed);
-        if closed.is_empty() {
-            return Ok(());
-        }
+        let arm_minutes = !out.minutes.iter().any(|bar| bar.late);
         let mut sink = LineSink::default();
         let ctx = BookContext {
             campaigns,
@@ -751,7 +751,7 @@ impl<'a> SymbolLane<'a> {
         let close = out.closed_boundary.unwrap_or(Tf::M1.bar_open(at)?);
         out.book = self
             .driver
-            .step_book_at(close, at, closed, &ctx, &mut sink)?;
+            .step_book_at(close, at, closed, arm_minutes, &ctx, &mut sink)?;
         for record in &sink.package_decisions {
             out.transitions.push(DurableTransition::build(
                 DurableTransitionKind::PackageEvaluated,

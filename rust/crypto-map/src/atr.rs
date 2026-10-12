@@ -16,6 +16,7 @@
 //! series).
 use crypto_domain::bar::Bar;
 use crypto_domain::error::ContractError;
+use crypto_domain::time::Tf;
 
 use crate::float_sum::compute_neumaier_sum;
 
@@ -33,6 +34,34 @@ pub enum AtrError {
     Disorder { index: usize },
     #[error(transparent)]
     Contract(#[from] ContractError),
+}
+
+/// `map.atr` of every map timeframe in force at one decision time (OBS-04 `ATR_TF`): the latest
+/// usable Wilder ATR of a bar closed by it — the scale the producers keep for an existing zone
+/// (`producers` `TfSeries::scale_at`, a hole never removes it). `None` = that timeframe has no
+/// usable ATR yet. Carried by `producers::PitFacts` to the D-48 sTF views, which scale a member
+/// band by the ATR of the member's own TF (`policy::ViewWidthRule`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MapTfAtrs {
+    pub mo1: Option<f64>,
+    pub w1: Option<f64>,
+    pub d1: Option<f64>,
+    pub h4: Option<f64>,
+    pub h1: Option<f64>,
+}
+
+impl MapTfAtrs {
+    /// ATR of `tf`; `None` for a timeframe without a map series (15m · 5m · 1m).
+    pub const fn get(&self, tf: Tf) -> Option<f64> {
+        match tf {
+            Tf::MO1 => self.mo1,
+            Tf::W1 => self.w1,
+            Tf::D1 => self.d1,
+            Tf::H4 => self.h4,
+            Tf::H1 => self.h1,
+            Tf::M15 | Tf::M5 | Tf::M1 => None,
+        }
+    }
 }
 
 /// Shared Wilder recurrence for batch and append-only confirmed-bar producers. The raw value

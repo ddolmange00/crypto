@@ -40,6 +40,25 @@
 //! `map.zone_geometry = MapRaw` (ablation ⑯, D-29 대안) replaces steps 3–5 with the first-layer zone
 //! bands at their own TF scale (`raw` module rules); steps 1–2, 6 and 7 are unchanged and the width
 //! bound becomes the widest raw band of the build (`ViewScales::max_width`) + `k·min_w`.
+//!
+//! `map.view_width = TfCapped` (STRATEGY D-48, engine v60 default; the paragraphs above are the
+//! v59 rule, kept as the `SharedStf` arm) changes steps 4–6 of the sTF projection so a zone is
+//! drawn per timeframe at a tradable width (a 1H swing next to a D1 level stays its own zone
+//! instead of disappearing into a 2·A_s blob):
+//! - step 5: a member band is `w_TF = member_w · min(ATR_TF, tf_band_cap · A_s)` (ceil), where
+//!   `ATR_TF` is the ATR of the member's own TF at `T` ([`ViewInput::tf_atrs`]; an sTF member reads
+//!   `A_s`), floored at `min_w` and capped at `W_max`; CENTER pads `⌈w_TF / 2⌉`. A member TF without
+//!   a usable ATR is refused ([`ViewError::MemberAtr`]), never given a guessed width;
+//! - step 4: a chain part is also split (same largest-gap rule, equal gaps → lowest) while the
+//!   hull of its member bands is wider than `W_max = max_view_width · A_s` (floor); a one-member
+//!   part never is (its band is capped);
+//! - step 6: a fragment below `min_w` joins its stronger cutter only when the grown holder stays
+//!   ≤ `W_max`, else the other cutter (if any) under the same test; when neither fits, its members
+//!   are listed in `excluded` (`ExclusionReason::ViewWidthCap`) and no view widens.
+//!
+//! Its width invariant is `min_w ≤ width ≤ W_max` with no absorption allowance
+//! (`ViewScales::width_capped`), checked on every build and every snapshot restore. Grade and
+//! blocking (step 7) read the same rules on whatever members a view holds.
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,16 +67,21 @@ use crypto_domain::error::ContractError;
 use crypto_domain::ids::{LevelId, ViewId, canonical_digest};
 use crypto_domain::level::{EpisodeGeom, EpisodeGeomFields, LevelZone, RelativePosition};
 use crypto_domain::level::{ZoneView, ZoneViewFields, is_scenario_tf};
-use crypto_domain::num::{NumError, Px, Rate, Rounding, Ts};
+use crypto_domain::num::{E8, NumError, Px, Rate, Rounding, Ts};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
 
-use crate::blocking::{BlockingError, ExcludedMember, MemberScope, Mo1Status, VerdictInput};
+use crate::atr::MapTfAtrs;
+use crate::blocking::VerdictInput;
+use crate::blocking::{BlockingError, ExcludedMember, ExclusionReason, MemberScope, Mo1Status};
 use crate::blocking::{evaluate_view_verdict, select_view_members, validate_stf_bars};
 use crate::member::{AnchorKind, MapMember, MemberSource};
-use crate::policy::{LevelScope, MapPolicy, ZoneGeometry};
+use crate::policy::{LevelScope, MapPolicy, ViewWidthRule, ZoneGeometry};
 
 mod raw;
+mod strength;
+
+pub use strength::ViewStrength;
 
 /// Why a view set was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -66,6 +90,8 @@ pub enum ViewError {
     NotScenarioTf { stf: Tf },
     #[error("A_s is not finite and > 0")]
     InvalidAtr,
+    #[error("no usable {tf:?} ATR at the decision time for a {tf:?} member band (D-48)")]
+    MemberAtr { tf: Tf },
     #[error("map policy: {rule}")]
     Policy { rule: &'static str },
     #[error("view invariant: {rule}")]
@@ -99,15 +125,28 @@ pub struct ViewScales {
     pub core_cap: Px,
     /// `map.min_width · A_s`, ceil.
     pub min_width: Px,
-    /// Width bound of a view without step-6 absorption: `core_cap + 2·member_w` (2·A_s at the
-    /// initial values) under the sTF projection, the widest raw band of the build under MapRaw
-    /// (⑯); each absorption adds < `min_width` ([`ViewScales::compute_width_bound`]).
+    /// Width bound of a view without step-6 absorption: `map.max_view_width · A_s` (floor) under
+    /// the D-48 sTF projection, `core_cap + 2·member_w` (2·A_s at the initial values) under the v59
+    /// arm, the widest raw band of the build under MapRaw (⑯); under the last two each absorption
+    /// adds < `min_width` ([`ViewScales::compute_width_bound`]).
     pub max_width: Px,
+    /// D-48: `max_width` is a hard cap — step-6 absorptions never widen a view past it, so the
+    /// bound has no `k·min_width` allowance. `false` (not serialized: v59 snapshot bytes keep their
+    /// shape) under the v59 arm and MapRaw.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub width_capped: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl ViewScales {
     /// Width bound of a view with `absorptions` step-6 absorptions (module doc).
     pub fn compute_width_bound(&self, absorptions: usize) -> Result<Px, ViewError> {
+        if self.width_capped {
+            return Ok(self.max_width);
+        }
         let count = i64::try_from(absorptions).map_err(|_| NumError::Overflow { op: "width" })?;
         let allowance = self.min_width.0.checked_mul(count);
         let allowance = allowance.ok_or(NumError::Overflow { op: "width" })?;
@@ -184,7 +223,7 @@ pub struct ViewSet {
     /// `map.mo1` tag (T41).
     pub mo1: Mo1Status,
     pub views: Vec<ViewEntry>,
-    /// Visible members left out (steps 1–2), in member order.
+    /// Visible members left out (steps 1–2, and under D-48 the step-6 view cap), in member order.
     pub excluded: Vec<ExcludedMember>,
 }
 
@@ -195,8 +234,9 @@ impl ViewSet {
             .find(|entry| entry.view.view_id == view_id)
     }
 
-    /// OBS-04 "불변": no overlap, `min_w ≤ width ≤ max_width + (members − 1)·min_w` (module doc),
-    /// members visible at `T`, TF ≥ sTF and anchored inside their view.
+    /// OBS-04 "불변": no overlap, `min_w ≤ width ≤ max_width + (members − 1)·min_w` (module doc;
+    /// D-48 `width_capped`: `≤ max_width`), members visible at `T`, TF ≥ sTF and anchored inside
+    /// their view.
     pub fn validate_invariants(&self) -> Result<(), ViewError> {
         let fail = |rule| Err(ViewError::Invariant { rule });
         if self
@@ -247,6 +287,9 @@ pub struct ViewInput<'a> {
     pub churn_eps: Option<Px>,
     /// Views the LSM marked `role_uncertain` (L21).
     pub role_uncertain: &'a BTreeSet<ViewId>,
+    /// `map.atr` of every map TF at `decision_at` (`producers::PitFacts::atrs`): the D-48 member
+    /// bands (`map.view_width = TfCapped`). Unread by the v59 arm and MapRaw.
+    pub tf_atrs: MapTfAtrs,
 }
 
 /// Step-6 working band with its strength `(top TF, members, latest formation, lowest anchor)`.
@@ -299,17 +342,26 @@ pub fn build_zone_views(input: &ViewInput<'_>, policy: &MapPolicy) -> Result<Vie
         stf_bars: input.stf_bars,
         scales: &scales,
     };
-    let (members, excluded) = select_view_members(&scope, policy)?;
+    let (members, mut excluded) = select_view_members(&scope, policy)?;
     let mut scales = scales;
     let drafts = match policy.zone_geometry {
-        ZoneGeometry::StfProjection => build_drafts(members, &scales)?,
+        ZoneGeometry::StfProjection => {
+            let bands = compute_band_widths(&members, input, policy, &scales)?;
+            build_drafts(members, &scales, &bands)?
+        }
         ZoneGeometry::MapRaw => {
             let (drafts, widest) = raw::build_raw_drafts(members, &parents, &scales)?;
             scales.max_width = widest;
             drafts
         }
     };
-    let drafts = apply_overlap_cuts(drafts, scales.min_width)?;
+    let (drafts, capped_out) = apply_overlap_cuts(drafts, &scales)?;
+    if !capped_out.is_empty() {
+        let reason = ExclusionReason::ViewWidthCap;
+        let capped_out = capped_out.into_iter();
+        excluded.extend(capped_out.map(|member| ExcludedMember { member, reason }));
+        excluded.sort_by_key(|entry| member_order_key(&entry.member));
+    }
     for draft in &drafts {
         scales.validate_width(draft.lo, draft.hi, draft.absorbed)?;
     }
@@ -339,17 +391,57 @@ pub fn compute_view_scales(a_s: f64, policy: &MapPolicy) -> Result<ViewScales, V
     let scaled = |rate: Rate| rate.to_f64() * a_s;
     let member_w = Px::from_stat(scaled(p.member_w), Rounding::Ceil)?;
     let core_cap = Px::from_stat(scaled(p.core_cap), Rounding::Floor)?;
+    let min_width = Px::from_stat(scaled(p.min_width), Rounding::Ceil)?;
+    let (max_width, width_capped) = match (p.zone_geometry, p.view_width) {
+        (ZoneGeometry::StfProjection, ViewWidthRule::TfCapped { max_view_width, .. }) => {
+            validate_view_width(p)?;
+            let cap = Px::from_stat(scaled(max_view_width), Rounding::Floor)?;
+            if cap <= min_width {
+                let rule = "view_width: max_view_width · A_s > min_width · A_s on the e8 grid";
+                return Err(ViewError::Policy { rule });
+            }
+            (cap, true)
+        }
+        _ => (
+            core_cap.checked_add(member_w)?.checked_add(member_w)?,
+            false,
+        ),
+    };
     Ok(ViewScales {
         member_w,
         center_half_w: Px::from_stat(scaled(p.member_w) / 2.0, Rounding::Ceil)?,
         link: Px::from_stat(scaled(p.link), Rounding::Floor)?,
         core_cap,
-        min_width: Px::from_stat(scaled(p.min_width), Rounding::Ceil)?,
-        max_width: core_cap.checked_add(member_w)?.checked_add(member_w)?,
+        min_width,
+        max_width,
+        width_capped,
     })
 }
 
-/// Step 5 band of one member: HIGH `[p − w_m, p]`, LOW `[p, p + w_m]`, CENTER `[p ∓ w_m/2]`.
+/// D-48 dials: `tf_band_cap > 0`, `min_width < max_view_width` and `member_w · tf_band_cap <=
+/// max_view_width` (one member band fits in one view, so the view cap never clips a band at the
+/// policy values — only e8 rounding can reach it).
+fn validate_view_width(policy: &MapPolicy) -> Result<(), ViewError> {
+    let ViewWidthRule::TfCapped {
+        tf_band_cap,
+        max_view_width,
+    } = policy.view_width
+    else {
+        return Ok(());
+    };
+    let widest_band = i128::from(policy.member_w.0) * i128::from(tf_band_cap.0);
+    let cap = i128::from(max_view_width.0) * i128::from(E8);
+    if tf_band_cap.0 <= 0 || policy.min_width >= max_view_width || widest_band > cap {
+        let rule = "view_width: tf_band_cap > 0, min_width < max_view_width, \
+                    member_w · tf_band_cap <= max_view_width";
+        return Err(ViewError::Policy { rule });
+    }
+    Ok(())
+}
+
+/// Step 5 band of one member at the sTF width `w_m = member_w · A_s`: HIGH `[p − w_m, p]`, LOW
+/// `[p, p + w_m]`, CENTER `[p ∓ w_m/2]`. The v59 view band, and the step-2 fatigue band under every
+/// arm (fatigue reads sTF-TF members only, whose D-48 band is this `w_m` while `tf_band_cap ≥ 1`).
 pub fn compute_member_band(member: &MapMember, scales: &ViewScales) -> Result<(Px, Px), NumError> {
     let (p, w, half) = (member.anchor, scales.member_w, scales.center_half_w);
     Ok(match member.kind {
@@ -357,6 +449,67 @@ pub fn compute_member_band(member: &MapMember, scales: &ViewScales) -> Result<(P
         AnchorKind::Low => (p, p.checked_add(w)?),
         AnchorKind::Center => (p.checked_sub(half)?, p.checked_add(half)?),
     })
+}
+
+/// Step-5 band widths `(w, ⌈w / 2⌉)` (HIGH · LOW pad, CENTER half pad) of every member TF.
+type BandWidths = BTreeMap<Tf, (Px, Px)>;
+
+/// Band widths of the members' TFs: the sTF pair of [`ViewScales`] under the v59 arm; under D-48
+/// `member_w · min(ATR_TF, tf_band_cap · A_s)` (module doc), clamped to `[min_w, W_max]`.
+fn compute_band_widths(
+    members: &[MapMember],
+    input: &ViewInput<'_>,
+    policy: &MapPolicy,
+    scales: &ViewScales,
+) -> Result<BandWidths, ViewError> {
+    let mut widths = BandWidths::new();
+    for member in members {
+        let tf = member.tf;
+        if widths.contains_key(&tf) {
+            continue;
+        }
+        let pair = match policy.view_width {
+            ViewWidthRule::SharedStf => (scales.member_w, scales.center_half_w),
+            ViewWidthRule::TfCapped { tf_band_cap, .. } => {
+                let atr = if tf == input.stf {
+                    Some(input.a_s)
+                } else {
+                    input.tf_atrs.get(tf)
+                };
+                let atr = atr.filter(|atr| atr.is_finite() && *atr > 0.0);
+                let atr = atr.ok_or(ViewError::MemberAtr { tf })?;
+                let band = policy.member_w.to_f64() * atr.min(tf_band_cap.to_f64() * input.a_s);
+                let (min, max) = (scales.min_width, scales.max_width);
+                let w = Px::from_stat(band, Rounding::Ceil)?.max(min).min(max);
+                let half = Px::from_stat(band / 2.0, Rounding::Ceil)?;
+                (w, half.max(Px((min.0 + 1) / 2)).min(Px(max.0 / 2)))
+            }
+        };
+        widths.insert(tf, pair);
+    }
+    Ok(widths)
+}
+
+/// Step 5 band of one member at its TF's width ([`compute_member_band`] with [`BandWidths`]).
+fn compute_tf_member_band(member: &MapMember, bands: &BandWidths) -> Result<(Px, Px), ViewError> {
+    let rule = "every view member's TF has a band width";
+    let (w, half) = *bands.get(&member.tf).ok_or(ViewError::Invariant { rule })?;
+    let p = member.anchor;
+    Ok(match member.kind {
+        AnchorKind::High => (p.checked_sub(w)?, p),
+        AnchorKind::Low => (p, p.checked_add(w)?),
+        AnchorKind::Center => (p.checked_sub(half)?, p.checked_add(half)?),
+    })
+}
+
+/// Hull of the member bands of one part (steps 4–5).
+fn compute_band_hull(part: &[MapMember], bands: &BandWidths) -> Result<(Px, Px), ViewError> {
+    let (mut lo, mut hi) = (Px(i64::MAX), Px(i64::MIN));
+    for member in part {
+        let (band_lo, band_hi) = compute_tf_member_band(member, bands)?;
+        (lo, hi) = (lo.min(band_lo), hi.max(band_hi));
+    }
+    Ok((lo, hi))
 }
 
 /// Step-6 strength of a band's members `(top TF, members, latest formation, lowest anchor)`.
@@ -370,8 +523,13 @@ fn compute_draft_rank(part: &[MapMember]) -> (Tf, usize, Ts, Reverse<Px>) {
     rank
 }
 
-/// Steps 3–5: single-link chains on ascending anchors (gap ≤ link), core cap, band hull.
-fn build_drafts(members: Vec<MapMember>, scales: &ViewScales) -> Result<Vec<Draft>, ViewError> {
+/// Steps 3–5: single-link chains on ascending anchors (gap ≤ link), core cap (and the D-48 view
+/// cap), band hull.
+fn build_drafts(
+    members: Vec<MapMember>,
+    scales: &ViewScales,
+    bands: &BandWidths,
+) -> Result<Vec<Draft>, ViewError> {
     let mut chains: Vec<Vec<MapMember>> = Vec::new();
     for member in members {
         let last = chains.last().and_then(|chain| chain.last());
@@ -382,36 +540,41 @@ fn build_drafts(members: Vec<MapMember>, scales: &ViewScales) -> Result<Vec<Draf
         }
     }
     let mut drafts = Vec::new();
-    for part in chains
-        .into_iter()
-        .flat_map(|chain| apply_core_cap(chain, scales))
-    {
-        let (mut lo, mut hi) = (Px(i64::MAX), Px(i64::MIN));
-        for member in &part {
-            let (band_lo, band_hi) = compute_member_band(member, scales)?;
-            (lo, hi) = (lo.min(band_lo), hi.max(band_hi));
+    for chain in chains {
+        for part in apply_core_cap(chain, scales, bands)? {
+            let (lo, hi) = compute_band_hull(&part, bands)?;
+            let rank = compute_draft_rank(&part);
+            drafts.push(Draft {
+                lo,
+                hi,
+                members: part,
+                rank,
+                absorbed: 0,
+            });
         }
-        let rank = compute_draft_rank(&part);
-        drafts.push(Draft {
-            lo,
-            hi,
-            members: part,
-            rank,
-            absorbed: 0,
-        });
     }
     Ok(drafts)
 }
 
-/// Step 4: split at the largest internal gap while the anchor span exceeds `core_cap`.
-fn apply_core_cap(chain: Vec<MapMember>, scales: &ViewScales) -> Vec<Vec<MapMember>> {
+/// Step 4: split at the largest internal gap while the anchor span exceeds `core_cap` or, under
+/// D-48 (`scales.width_capped`), the band hull exceeds the view cap `max_width`.
+fn apply_core_cap(
+    chain: Vec<MapMember>,
+    scales: &ViewScales,
+    bands: &BandWidths,
+) -> Result<Vec<Vec<MapMember>>, ViewError> {
     let (mut done, mut pending) = (Vec::new(), vec![chain]);
     while let Some(mut part) = pending.pop() {
         let span = match (part.first(), part.last()) {
             (Some(first), Some(last)) => last.anchor.0 - first.anchor.0,
             _ => continue,
         };
-        if span <= scales.core_cap.0 {
+        let mut too_wide = false;
+        if scales.width_capped && part.len() > 1 {
+            let (lo, hi) = compute_band_hull(&part, bands)?;
+            too_wide = hi.0 - lo.0 > scales.max_width.0;
+        }
+        if span <= scales.core_cap.0 && !too_wide {
             done.push(part);
             continue;
         }
@@ -426,11 +589,18 @@ fn apply_core_cap(chain: Vec<MapMember>, scales: &ViewScales) -> Vec<Vec<MapMemb
         pending.push(part);
     }
     done.sort_by_key(|part| part.first().map(|member| member.anchor));
-    done
+    Ok(done)
 }
 
-/// Step 6: strongest first; each band keeps what no stronger band covers.
-fn apply_overlap_cuts(mut drafts: Vec<Draft>, min_width: Px) -> Result<Vec<Draft>, ViewError> {
+/// Step 6: strongest first; each band keeps what no stronger band covers. Also returns the
+/// members the D-48 view cap left without a view (module doc).
+fn apply_overlap_cuts(
+    mut drafts: Vec<Draft>,
+    scales: &ViewScales,
+) -> Result<(Vec<Draft>, Vec<MapMember>), ViewError> {
+    let min_width = scales.min_width;
+    let cap = scales.width_capped.then_some(scales.max_width);
+    let mut capped_out = Vec::new();
     drafts.sort_by_key(|draft| Reverse(draft.rank));
     let mut accepted: Vec<Draft> = Vec::with_capacity(drafts.len());
     for draft in drafts {
@@ -461,12 +631,12 @@ fn apply_overlap_cuts(mut drafts: Vec<Draft>, min_width: Px) -> Result<Vec<Draft
                     absorbed: 0,
                 });
             } else {
-                apply_absorption(&mut accepted, piece, members)?;
+                capped_out.extend(apply_absorption(&mut accepted, piece, members, cap)?);
             }
         }
     }
     accepted.sort_by_key(|draft| draft.lo);
-    Ok(accepted)
+    Ok((accepted, capped_out))
 }
 
 fn compute_uncut_pieces(draft: &Draft, accepted: &[Draft]) -> Vec<Piece> {
@@ -490,32 +660,48 @@ fn compute_uncut_pieces(draft: &Draft, accepted: &[Draft]) -> Vec<Piece> {
 }
 
 /// A fragment below `min_w` joins its stronger cutter (the earlier accepted band), which grows
-/// only to the absorbed anchors.
+/// only to the absorbed anchors. Under the D-48 view cap (`cap`) a cutter that would grow past
+/// it is passed over for the other cutter; the members no cutter can take are returned (no view
+/// widens). Without a cap the stronger cutter always takes them (v59 arm, MapRaw).
 fn apply_absorption(
     accepted: &mut [Draft],
     piece: Piece,
     members: Vec<MapMember>,
-) -> Result<(), ViewError> {
-    let (holder, holder_below) = match (piece.2, piece.3) {
-        (Some(below), Some(above)) if above < below => (above, false),
-        (Some(below), _) => (below, true),
-        (None, Some(above)) => (above, false),
-        (None, None) => (usize::MAX, false),
+    cap: Option<Px>,
+) -> Result<Vec<MapMember>, ViewError> {
+    let holders = match (piece.2, piece.3) {
+        (Some(below), Some(above)) if above < below => [Some((above, false)), Some((below, true))],
+        (Some(below), Some(above)) => [Some((below, true)), Some((above, false))],
+        (Some(below), None) => [Some((below, true)), None],
+        (None, Some(above)) => [Some((above, false)), None],
+        (None, None) => [None, None],
     };
     let rule = "a fragment below min_w has a stronger cutter";
-    let view = accepted
-        .get_mut(holder)
-        .ok_or(ViewError::Invariant { rule })?;
-    for member in &members {
-        if holder_below {
-            view.hi = view.hi.max(member.anchor);
-        } else {
-            view.lo = view.lo.min(member.anchor);
-        }
+    if holders[0].is_none() {
+        return Err(ViewError::Invariant { rule });
     }
-    view.members.extend(members);
-    view.absorbed = view.absorbed.saturating_add(1);
-    Ok(())
+    let tried = if cap.is_some() { holders.len() } else { 1 };
+    for (holder, holder_below) in holders.into_iter().take(tried).flatten() {
+        let view = accepted
+            .get_mut(holder)
+            .ok_or(ViewError::Invariant { rule })?;
+        let (mut lo, mut hi) = (view.lo, view.hi);
+        for member in &members {
+            if holder_below {
+                hi = hi.max(member.anchor);
+            } else {
+                lo = lo.min(member.anchor);
+            }
+        }
+        if cap.is_some_and(|cap| hi.0 - lo.0 > cap.0) {
+            continue;
+        }
+        (view.lo, view.hi) = (lo, hi);
+        view.members.extend(members);
+        view.absorbed = view.absorbed.saturating_add(1);
+        return Ok(Vec::new());
+    }
+    Ok(members)
 }
 
 /// Step 7: identity, grade · blocking, geometry.

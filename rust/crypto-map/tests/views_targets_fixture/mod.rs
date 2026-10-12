@@ -14,11 +14,12 @@ use crypto_domain::num::{Px, Ts, Vol};
 use crypto_domain::scenario::CardKind;
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
+use crypto_map::atr::MapTfAtrs;
 use crypto_map::blocking::Mo1Status;
 use crypto_map::member::AnchorKind::{self, Center, High, Low};
 use crypto_map::member::MapMember;
 use crypto_map::member::MemberSource::{self, NakedPoc, PeriodClose, PeriodHigh, SwingPivot};
-use crypto_map::policy::{BlockingRule, MapPolicy};
+use crypto_map::policy::{BlockingRule, MapPolicy, ViewWidthRule};
 use crypto_map::targets::{ApproachWindow, ConfirmedLeg};
 use crypto_map::views::{ViewInput, ViewSet, build_zone_views};
 
@@ -240,6 +241,11 @@ impl Fixture {
     }
 
     pub fn build(&self, policy: &MapPolicy) -> Fallible<ViewSet> {
+        self.build_with_atrs(policy, MapTfAtrs::default())
+    }
+
+    /// [`Fixture::build`] with the map-TF ATRs the D-48 member bands read (`ViewInput::tf_atrs`).
+    pub fn build_with_atrs(&self, policy: &MapPolicy, tf_atrs: MapTfAtrs) -> Fallible<ViewSet> {
         let none = BTreeSet::new();
         let input = ViewInput {
             symbol: Symbol::BTC,
@@ -253,6 +259,7 @@ impl Fixture {
             mo1: self.mo1,
             churn_eps: None,
             role_uncertain: &none,
+            tf_atrs,
         };
         Ok(build_zone_views(&input, policy)?)
     }
@@ -282,10 +289,22 @@ impl Fixture {
     }
 }
 
+/// The initial values under the v59 view geometry (`map.view_width = SharedStf`: every member band
+/// at `member_w · A_s`, width bound `core_cap + 2·member_w + k·min_w`). The view and target
+/// expectations of `views_targets*.rs` and `views_blocking_d45.rs` were derived under it; the D-48
+/// geometry (engine v60 default) has its own tests in `views_width_d48.rs`.
+pub fn v59_geometry() -> MapPolicy {
+    MapPolicy {
+        view_width: ViewWidthRule::SharedStf,
+        ..MapPolicy::v3_initial()
+    }
+}
+
+/// [`v59_geometry`] with `map.fatigue_tau_max = ∞`.
 pub fn no_fatigue() -> MapPolicy {
     MapPolicy {
         fatigue_tau_max: None,
-        ..MapPolicy::v3_initial()
+        ..v59_geometry()
     }
 }
 

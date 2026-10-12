@@ -190,7 +190,8 @@ pub struct CardMap {
     pub views: ViewSet,
 }
 
-/// [`collect_members`] → parent revisions in force at `T` (I1) → [`build_zone_views`].
+/// [`collect_members`] → parent revisions in force at `T` (I1) → [`build_zone_views`], with the
+/// facts' map-TF ATRs at `T` for the D-48 member bands (`PitFacts::atrs`).
 pub fn build_card_views(
     facts: &PitFacts,
     card: &CardViewInput<'_>,
@@ -211,6 +212,7 @@ pub fn build_card_views(
         mo1: card.mo1,
         churn_eps: card.churn_eps,
         role_uncertain: card.role_uncertain,
+        tf_atrs: facts.atrs(),
     };
     let views = build_zone_views(&input, policy)?;
     Ok(CardMap { members, views })

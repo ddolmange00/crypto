@@ -5,7 +5,9 @@
 //! [59541.0, 59611.63] and the single-pivot draft {60369.4} to [60295.77, 60369.4], both narrower
 //! than min_w = 89.18, so the holder absorbs one fragment on each side: [59541.0, 60369.4], width
 //! 828.4 > core_cap + 2·member_w + min_w = 802.66 (the refused 2026-09-25 bound) and within the
-//! exact bound for two absorptions.
+//! exact bound for two absorptions. That is the v59 geometry (`map.view_width = SharedStf`, pinned
+//! below); under D-48 (engine v60 default) the same members give views no wider than
+//! `max_view_width · A_s` = 356.74, absorptions included, and lose no member.
 use std::collections::BTreeSet;
 use std::error::Error;
 
@@ -16,12 +18,13 @@ use crypto_domain::level::{Grade, LevelProducer, LevelZone, LevelZoneFields, Str
 use crypto_domain::num::{Px, Ts, Vol};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
-use crypto_map::blocking::Mo1Status;
+use crypto_map::atr::MapTfAtrs;
+use crypto_map::blocking::{ExclusionReason, Mo1Status};
 use crypto_map::member::AnchorKind::{self, Center, High, Low};
 use crypto_map::member::MapMember;
 use crypto_map::member::MemberSource::{self, NakedPoc, SwingPivot, VolumeHvn};
-use crypto_map::policy::MapPolicy;
-use crypto_map::views::{ViewInput, build_zone_views};
+use crypto_map::policy::{MapPolicy, ViewWidthRule};
+use crypto_map::views::{ViewInput, ViewSet, build_zone_views};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -206,8 +209,17 @@ fn flat_stf_bars() -> Result<Vec<Bar>, Box<dyn Error>> {
         .collect()
 }
 
-#[test]
-fn two_sided_absorption_widens_a_view_beyond_one_min_w() -> TestResult {
+/// Map-TF ATRs of BTC at that close, rounded (4H · D1 · W1 wider than A_s, so every band is capped
+/// at `tf_band_cap · A_s`); the 1H member reads A_s itself.
+const TF_ATRS: MapTfAtrs = MapTfAtrs {
+    mo1: None,
+    w1: Some(4_500.0),
+    d1: Some(1_800.0),
+    h4: Some(800.0),
+    h1: Some(A_S),
+};
+
+fn build(policy: &MapPolicy) -> Result<(Vec<MapMember>, ViewSet), Box<dyn Error>> {
     let members: Vec<MapMember> = ROWS.into_iter().map(member).collect();
     let mut parents = Vec::new();
     let mut seen = BTreeSet::new();
@@ -230,8 +242,19 @@ fn two_sided_absorption_widens_a_view_beyond_one_min_w() -> TestResult {
         mo1: Mo1Status::Ready,
         churn_eps: None,
         role_uncertain: &role_uncertain,
+        tf_atrs: TF_ATRS,
     };
-    let set = build_zone_views(&input, &MapPolicy::v3_initial())?;
+    let set = build_zone_views(&input, policy)?;
+    Ok((members, set))
+}
+
+#[test]
+fn two_sided_absorption_widens_a_view_beyond_one_min_w() -> TestResult {
+    let v59 = MapPolicy {
+        view_width: ViewWidthRule::SharedStf,
+        ..MapPolicy::v3_initial()
+    };
+    let (_, set) = build(&v59)?;
     let bands: Vec<(i64, i64)> = set
         .views
         .iter()
@@ -248,5 +271,59 @@ fn two_sided_absorption_widens_a_view_beyond_one_min_w() -> TestResult {
     assert!(width > one_absorption.0, "{width} ≤ {one_absorption:?}");
     assert!(width <= set.scales.compute_width_bound(2)?.0);
     set.validate_invariants()?;
+    Ok(())
+}
+
+/// D-48 on the same real members: no view is wider than `max_view_width · A_s` (the build and
+/// `validate_invariants` check it without an absorption allowance), the views stay disjoint, and
+/// every member is either in a view or listed with `ViewWidthCap` — none lost, none duplicated.
+#[test]
+fn d48_caps_every_view_at_one_a_s_on_the_same_members() -> TestResult {
+    let (members, set) = build(&MapPolicy::v3_initial())?;
+    let cap = set.scales.max_width;
+    assert!(set.scales.width_capped);
+    assert_eq!(
+        cap,
+        Px::from_stat(A_S, crypto_domain::num::Rounding::Floor)?
+    );
+    assert_eq!(
+        set.scales.compute_width_bound(5)?,
+        cap,
+        "no absorption allowance"
+    );
+    for pair in set.views.windows(2) {
+        assert!(pair[0].view.hi <= pair[1].view.lo, "no overlap");
+    }
+    for entry in &set.views {
+        let width = entry.view.hi.0 - entry.view.lo.0;
+        assert!(
+            width <= cap.0,
+            "{:?} wider than A_s",
+            (entry.view.lo, entry.view.hi)
+        );
+        assert!(width >= set.scales.min_width.0);
+    }
+    let in_views = set
+        .views
+        .iter()
+        .map(|entry| entry.members.len())
+        .sum::<usize>();
+    let fatigue_or_cap = set.excluded.iter().all(|excluded| {
+        matches!(
+            excluded.reason,
+            ExclusionReason::ViewWidthCap | ExclusionReason::Fatigue { .. }
+        )
+    });
+    assert!(fatigue_or_cap, "{:?}", set.excluded);
+    assert_eq!(in_views + set.excluded.len(), members.len());
+    // The v59 holder [59,541.0, 60,369.4] (828.4 wide) no longer exists.
+    assert!(
+        set.views
+            .iter()
+            .all(|entry| entry.view.hi.0 - entry.view.lo.0 < 82_840_000_000)
+    );
+    set.validate_invariants()?;
+    let (_, again) = build(&MapPolicy::v3_initial())?;
+    assert_eq!(format!("{set:?}"), format!("{again:?}"), "deterministic");
     Ok(())
 }

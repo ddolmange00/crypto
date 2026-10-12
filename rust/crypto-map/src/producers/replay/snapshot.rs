@@ -124,7 +124,8 @@ impl<'a> MapReplay<'a> {
             self.batches.peek().is_none_or(|(next, _)| *next > at),
             "restored held facts omit an immutable due batch",
         )?;
-        Ok(self.book.build_pit_facts(at, self.unscaled))
+        let atrs = self.series.read_atrs(at);
+        Ok(self.book.build_pit_facts(at, self.unscaled, atrs))
     }
 }
 

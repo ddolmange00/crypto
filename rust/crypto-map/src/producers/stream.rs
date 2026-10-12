@@ -160,7 +160,8 @@ impl<'a> MapStream<'a> {
             }
         }
         self.at = Some(at);
-        Ok(self.book.build_pit_facts(at, self.unscaled))
+        let atrs = series.read_atrs(at);
+        Ok(self.book.build_pit_facts(at, self.unscaled, atrs))
     }
 
     pub fn measure_book(&self) -> BookCounts {

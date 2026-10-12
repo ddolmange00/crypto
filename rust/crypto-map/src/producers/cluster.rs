@@ -26,6 +26,7 @@ use super::replay::BookCounts;
 use super::series::SeriesSet;
 use super::zone::{ZoneMember, ZoneState, compute_level_id, producer_of};
 use super::{PitFacts, ProducerError, ZoneLineage};
+use crate::atr::MapTfAtrs;
 use crate::member::MapMember;
 use crate::policy::MapPolicy;
 
@@ -220,8 +221,9 @@ impl<'a> ZoneBook<'a> {
     }
 
     /// Facts at `decision_at` after every batch through it: the zone lineages so far (shared, not
-    /// copied) and the live members ordered by anchor.
-    pub fn build_pit_facts(&self, decision_at: Ts, unscaled: u32) -> PitFacts {
+    /// copied), the live members ordered by anchor and the map-TF ATRs in force (`atrs`, read by
+    /// the caller from its series at `decision_at`).
+    pub fn build_pit_facts(&self, decision_at: Ts, unscaled: u32, atrs: MapTfAtrs) -> PitFacts {
         let symbol = self.symbol;
         let mut members: Vec<MapMember> = self
             .zones
@@ -249,6 +251,7 @@ impl<'a> ZoneBook<'a> {
             zone_index: Arc::clone(&self.ids),
             members,
             unscaled,
+            atrs,
         }
     }
 

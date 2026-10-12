@@ -93,9 +93,11 @@ const ASSETS: &[Column] = &[
     text("price_basis"),
     integer("price_as_of_us"),
 ];
-/// Append-only: the surface still reads the original 8- and 11-column generations
+/// Append-only: the surface still reads the original 8-, 11- and 26-column generations
 /// (missing attributes surface as null). `kind` = VIEW (level view) | TREND (the lane's
-/// last trend observation; null in older files = VIEW).
+/// last trend observation; null in older files = VIEW). The strength columns (engine v60,
+/// `crypto_map::views::ViewStrength`) are VIEW-only: the highest member TF, members per map TF
+/// and per source class — display facts, never a gate.
 const MAP: &[Column] = &[
     text("key"),
     text("symbol"),
@@ -123,6 +125,15 @@ const MAP: &[Column] = &[
     integer("valid_until_us"),
     text("status"),
     text("reason"),
+    text("top_tf"),
+    integer("members_mo1"),
+    integer("members_w1"),
+    integer("members_d1"),
+    integer("members_h4"),
+    integer("members_h1"),
+    integer("swing_pivots"),
+    integer("period_levels"),
+    integer("volume_nodes"),
 ];
 const DERIVS: &[Column] = &[
     text("key"),

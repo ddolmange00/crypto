@@ -19,7 +19,7 @@ use crypto_map::targets::{
 };
 use crypto_map::views::ViewSet;
 use views_targets_fixture::{
-    Fixture, STACKED, T, TestResult, at, flat_bars, leg, no_fatigue, px, stacked, vid,
+    Fixture, STACKED, T, TestResult, at, flat_bars, leg, no_fatigue, px, stacked, v59_geometry, vid,
 };
 
 #[test]
@@ -30,7 +30,7 @@ fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() ->
     // W1/MO1 period high, D1 pivot) block; 1H/4H-only views stay on the map as non-blocking.
     let policy = MapPolicy {
         blocking_rule: BlockingRule::TfFloor,
-        ..MapPolicy::v3_initial()
+        ..v59_geometry()
     };
     let set = stacked()?.build(&policy)?;
     let expected = [
@@ -86,9 +86,10 @@ fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() ->
     reversed.parents.reverse();
     let again = reversed.build(&policy)?;
     assert_eq!(format!("{set:?}"), format!("{again:?}"));
-    // D-45 (default): the fixture leaves the W1 pivots out and holds one D1 pivot (81,500), so no
-    // view is a swing cluster — same views, grades and positions, none blocking.
-    let d45 = stacked()?.build(&MapPolicy::v3_initial())?;
+    // D-45 (default blocking, v59 geometry): the fixture leaves the W1 pivots out and holds one D1
+    // pivot (81,500), so no view is a swing cluster — same views, grades and positions, none
+    // blocking.
+    let d45 = stacked()?.build(&v59_geometry())?;
     assert_eq!(d45.views.len(), set.views.len());
     for (new, old) in d45.views.iter().zip(&set.views) {
         assert_eq!(
@@ -111,7 +112,7 @@ fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() ->
 fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
     let tf_floor = MapPolicy {
         blocking_rule: BlockingRule::TfFloor,
-        ..MapPolicy::v3_initial()
+        ..v59_geometry()
     };
     let set = stacked()?.build(&tf_floor)?;
     // FX-0918-A under D-43 (v58 arm): the 1H/4H-only Ztop (114) is no anchor, so the active pair is the
@@ -183,7 +184,7 @@ fn t78_fatigue_removes_only_stf_minor_swing_members() -> TestResult {
     ];
     let mut fixture = Fixture::small(&rows, &[202, 204])?;
     fixture.bars = flat_bars(Tf::H1, at(-6), &["97", "101", "94", "101", "94", "101"])?;
-    let one_hour = fixture.build(&MapPolicy::v3_initial())?;
+    let one_hour = fixture.build(&v59_geometry())?;
     let removed: Vec<_> = one_hour
         .excluded
         .iter()
@@ -204,7 +205,7 @@ fn t78_fatigue_removes_only_stf_minor_swing_members() -> TestResult {
     fixture.stf = Tf::H4;
     let swings = ["97", "97", "101", "94", "101", "94", "101"];
     fixture.bars = flat_bars(Tf::H4, at(-31), &swings)?;
-    let four_hour = fixture.build(&MapPolicy::v3_initial())?;
+    let four_hour = fixture.build(&v59_geometry())?;
     let fatigued: Vec<_> = four_hour
         .excluded
         .iter()

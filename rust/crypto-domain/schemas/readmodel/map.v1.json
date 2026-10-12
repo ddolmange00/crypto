@@ -160,6 +160,60 @@
         "string",
         "null"
       ]
+    },
+    "top_tf": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "members_mo1": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "members_w1": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "members_d1": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "members_h4": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "members_h1": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "swing_pivots": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "period_levels": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "volume_nodes": {
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   }
 }

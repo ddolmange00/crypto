@@ -223,10 +223,13 @@ impl Kernel<'_> {
                             .lsm
                             .read_track(view.view_id)
                             .map(|track| format!("{:?}", track.state.phase));
+                        // Member composition only: the lane keeps no first-layer zones, so the
+                        // touch / reaction counts of `ViewStrength` stay out of the row.
+                        let strength = entry.compute_strength(|_| None);
                         append(
                             rows,
                             "map",
-                            json!({"key":format!("{symbol}:{:?}:{}",view_lane.stf,serde_json::to_string(&view.view_id).map_err(refuse)?),"symbol":symbol,"tf":format!("{:?}",view_lane.stf),"view_id":serde_json::to_string(&view.view_id).map_err(refuse)?,"phase":phase,"lo_e8":view.lo.0.to_string(),"hi_e8":view.hi.0.to_string(),"source_ref":format!("map:{}",lane.map_revision()),"grade":format!("{:?}",view.grade),"blocking":view.blocking,"relative_position":format!("{:?}",view.relative_position),"kind":"VIEW"}),
+                            json!({"key":format!("{symbol}:{:?}:{}",view_lane.stf,serde_json::to_string(&view.view_id).map_err(refuse)?),"symbol":symbol,"tf":format!("{:?}",view_lane.stf),"view_id":serde_json::to_string(&view.view_id).map_err(refuse)?,"phase":phase,"lo_e8":view.lo.0.to_string(),"hi_e8":view.hi.0.to_string(),"source_ref":format!("map:{}",lane.map_revision()),"grade":format!("{:?}",view.grade),"blocking":view.blocking,"relative_position":format!("{:?}",view.relative_position),"kind":"VIEW","top_tf":strength.top_tf.map(|tf|format!("{tf:?}")),"members_mo1":u64::from(strength.mo1),"members_w1":u64::from(strength.w1),"members_d1":u64::from(strength.d1),"members_h4":u64::from(strength.h4),"members_h1":u64::from(strength.h1),"swing_pivots":u64::from(strength.swing_pivots),"period_levels":u64::from(strength.period_levels),"volume_nodes":u64::from(strength.volume_nodes)}),
                         )?;
                     }
                 }

@@ -156,11 +156,17 @@ impl<'a> ScenarioDriver<'a> {
 
     /// Native current close: bar/map/trend geometry uses `close`, while every live reading and
     /// resulting decision uses the original actual cut. Archive/backfill callers keep step_book.
+    ///
+    /// D-49 (engine v60): one book step per barrier also carries the lanes that did not close
+    /// but were armed this minute (`build_minute_parts`), so a minute never steps the book twice
+    /// and a :00 close never drops a minute's events. `arm_minutes` is false on a barrier with
+    /// late bars (no retroactive creation, T93).
     pub fn step_book_at(
         &mut self,
         close: Ts,
         decision_at: Ts,
         closed: Vec<(usize, bool)>,
+        arm_minutes: bool,
         ctx: &BookContext<'_>,
         sink: &mut dyn ReplaySink,
     ) -> Result<Option<StepOutput>, DumpError> {
@@ -170,11 +176,25 @@ impl<'a> ScenarioDriver<'a> {
             ));
         }
         let mut parts = Vec::new();
+        let closed_lanes: Vec<usize> = closed.iter().map(|(index, _)| *index).collect();
         for (index, applied) in closed {
             parts.push(self.build_parts(index, close, !applied, sink)?);
             if let Some(trend) = &mut self.lanes[index].trend {
                 trend.available_at = decision_at;
             }
+        }
+        if arm_minutes {
+            for index in 0..self.lanes.len() {
+                if closed_lanes.contains(&index) {
+                    continue;
+                }
+                if let Some(part) = self.build_minute_parts(index, sink)? {
+                    parts.push(part);
+                }
+            }
+        }
+        if parts.is_empty() {
+            return Ok(None);
         }
         self.apply_book_step(decision_at, parts, ctx, sink)
     }

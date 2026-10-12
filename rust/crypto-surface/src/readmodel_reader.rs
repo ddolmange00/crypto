@@ -266,11 +266,13 @@ fn read_snapshot(
         columns(axis).ok_or_else(|| SurfaceError::new("AXIS_UNSUPPORTED", "axis unregistered"))?;
     // Original map.v1 and whynot.v1 files have these exact prefixes. Attributes
     // that were not projected then remain null, never synthetic candidate evidence.
-    // map.v1 11 = view attributes before the trend rows (`kind` onward) were appended.
+    // map.v1 11 = view attributes before the trend rows (`kind` onward) were appended;
+    // map.v1 26 = before the v60 view strength columns (`top_tf` onward).
     // No other truncated, reordered or partially upgraded schema is accepted.
     let legacy_prefix = match (axis, schema.fields().len()) {
         ("map", 8) => Some(8),
         ("map", 11) => Some(11),
+        ("map", 26) => Some(26),
         ("whynot", 22) => Some(22),
         _ => None,
     };

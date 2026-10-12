@@ -14,7 +14,7 @@ use crypto_domain::time::Tf;
 use std::borrow::Cow;
 
 use super::{ProducerError, ProducerInput};
-use crate::atr::compute_wilder_atr_series;
+use crate::atr::{MapTfAtrs, compute_wilder_atr_series};
 
 /// One validated series.
 pub(crate) struct TfSeries<'a> {
@@ -187,6 +187,17 @@ impl<'a> SeriesSet<'a> {
             h4: load(Tf::H4, input.bars.h4)?,
             h1: load(Tf::H1, input.bars.h1)?,
         })
+    }
+
+    /// [`TfSeries::scale_at`] of every map timeframe at `at` (the ATR the D-48 views read).
+    pub fn read_atrs(&self, at: Ts) -> MapTfAtrs {
+        MapTfAtrs {
+            mo1: self.mo1.scale_at(at),
+            w1: self.w1.scale_at(at),
+            d1: self.d1.scale_at(at),
+            h4: self.h4.scale_at(at),
+            h1: self.h1.scale_at(at),
+        }
     }
 
     pub fn get(&self, tf: Tf) -> Result<&TfSeries<'a>, ProducerError> {

@@ -169,6 +169,10 @@ pub enum ExclusionReason {
     BelowStf,
     /// sTF-TF MINOR swing member with τ > `map.fatigue_tau_max` (view step 2, T78).
     Fatigue { tau: u32 },
+    /// D-48 (`map.view_width = TfCapped`, view step 6): the member's anchor lay in a fragment below
+    /// `min_width` that no adjacent stronger view could absorb without growing past the view cap
+    /// `max_view_width · A_s`; the views keep their width and the member is listed here instead.
+    ViewWidthCap,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

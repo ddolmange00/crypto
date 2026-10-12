@@ -129,9 +129,10 @@ impl<'a> MapStream<'a> {
         if let Some(error) = &self.refusal {
             return Err(error.clone());
         }
-        Ok(self
-            .at
-            .map(|at| self.book.build_pit_facts(at, self.unscaled)))
+        Ok(self.at.map(|at| {
+            let atrs = self.series.view(at).read_atrs(at);
+            self.book.build_pit_facts(at, self.unscaled, atrs)
+        }))
     }
 
     pub fn read_applied_at(&self) -> Option<Ts> {
