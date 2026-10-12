@@ -86,6 +86,14 @@ fn default_off_identity_matches_base_commit() -> TestResult {
         "61ea602c503b92c1e9c86fa7a110cdc334b9d7c4e63665085d80c60e3b59cc14",
     );
     assert_eq!(historical.matches(v47_scenario).count(), 1);
+    // v59 (D-46) serialises `trend.w1_ema_warmup_factor` and `trend.max_bridged_gap_bars`, the one
+    // intended change to the trend policy hash; D-45 `map.blocking_rule` at its default is not
+    // serialised, so the map hash stays byte exact.
+    let (v47_trend, v59_trend) = (
+        "47c746246b4bf90e74b57c01aa13271bd2a000995e868ef5407a0278e54c24f0",
+        "6eb1757d447d75a4a393ec6634d141c81e3f25748aa510a35b76c8b6afbfff4a",
+    );
+    assert_eq!(historical.matches(v47_trend).count(), 1);
     assert_eq!(
         serde_json::to_string(&fingerprint)?,
         historical
@@ -94,6 +102,7 @@ fn default_off_identity_matches_base_commit() -> TestResult {
                 crypto_runtime::replay::kernel_run::KERNEL_ENGINE_VERSION
             )
             .replace(v47_scenario, v58_scenario)
+            .replace(v47_trend, v59_trend)
     );
     Ok(())
 }
