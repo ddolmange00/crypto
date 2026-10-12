@@ -78,6 +78,17 @@ try {
     await shot('brief_sim_trend_regime', '#regimeHead', '#regimeHead');
     await js(`document.querySelector('[data-go="obs"]').click(); true`); await sleep(1200);
   }
+  if (process.env.DRAG_TEST) {  // 가격 칸 아래 경계를 60px 끌어 내림 → 이름표가 따라오고, 재생성(봉 버튼) 뒤에도 비율 유지
+    const sep = await js(`(() => { const c = document.querySelector('#mainChart'); c.scrollIntoView({ block: 'center' }); const rows = [...c.querySelectorAll('table tr')], r0 = rows[0].getBoundingClientRect(), b = c.getBoundingClientRect(); return { x: b.left + b.width * 0.4, y: r0.bottom + 0.5 }; })()`);
+    await sleep(400);
+    const mouse = (type, y, extra = {}) => send('Input.dispatchMouseEvent', { type, x: sep.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra });
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: sep.x, y: sep.y, buttons: 0 }); await sleep(150);
+    await mouse('mousePressed', sep.y); for (let k = 1; k <= 6; k++) { await mouse('mouseMoved', sep.y + k * 10); await sleep(40); } await mouse('mouseReleased', sep.y + 60); await sleep(600);
+    console.log('after-drag', JSON.stringify(await js(layout)));
+    await js(`document.querySelector('#tfSeg [data-tf="${tf}"]').click(); true`); await sleep(1800);
+    console.log('after-drag-rebuild', JSON.stringify(await js(layout)));
+    await shot(`${sym}_${tf}_after_drag`, '.obs .toolbar', '#dataNote');
+  }
   if (process.env.SIM_ERROR) {  // readmodel 조회 실패: 추세 행 없음/있음 두 경우의 엔진 칸 문구
     const text = () => js(`document.querySelector('#synth .sb').innerText.replace(/\\s+/g, ' ').slice(0, 160)`);
     await js(`window.__desk.liveError = 'simulated'; window.__desk.symbols['${sym}'].trend = []; document.querySelector('[data-osym="${sym}"]').click(); true`); await sleep(1200);

@@ -48,11 +48,11 @@
 - 안 돌린 것: `npm run build`(아래 5-1), `svelte-check`(tsconfig `checkJs: false`·include가 ts/svelte뿐이라 바뀐 JS를 검사하지 않음), `tests/v3/desk_projection.mjs`(대상 `data.js`·`scenario-projection.js`는 안 바꿈).
 
 ## 5. 남은 문제
-1. **반영 대기**: crypto-surface는 요청마다 `ui/desk/dist`를 디스크에서 읽는다(`rust/crypto-surface/src/routes.rs` `read_static`, `scripts/ops/crypto_surface.py` `DIST`). `npm run build` = :9113 즉시 반영이라 정민님 승인 뒤 실행. 커밋도 승인 뒤.
+1. **반영 대기**: crypto-surface는 요청마다 `ui/desk/dist`를 디스크에서 읽는다(`rust/crypto-surface/src/routes.rs` `read_static`, `scripts/ops/crypto_surface.py` `DIST`). `npm run build` = :9113 즉시 반영이라 정민님 승인 뒤 실행. 커밋도 승인 뒤. → **3차에서 배포 완료**(커밋 dd2f45aa 외, surface·runtime·데스크 — `session_20261012_desk_trend_readmodel.md` §7-3).
 2. **엔진 추세 사실 미노출**: 화면에 엔진 direction/health/maturity를 나란히 보이려면 readmodel 스키마 + surface 투영(Rust) 변경이 필요하다 — 이 브리프 범위 밖. → **후속(같은 날 2차 지시)에서 처리**: readmodel map 축 TREND 행 + 데스크 엔진 추세 칸 — `session_20261012_desk_trend_readmodel.md`.
 3. **종합 점수 로직**(표시만 했고 고치지 않음): 호가 잔량 불균형 미연결, 펀딩 이중 반영, 강한 구간 근거 기각, EMA 시드·진행 중 봉(리페인트), 4H 모멘텀의 심볼 공통 고정 % 임계, 추종·역발상 한 평균 → 브리프 02(예측력 조사) 결과 뒤 정리. 브리프 02 결과(`session_20261012_signal_predictiveness.md` §0: 데스크 방향으로 통과한 신호 0, 4h 짧은 되돌림은 부호 반대)는 이 작업 중에 나왔고 화면 점수·문구에는 반영하지 않았다 — 채택 여부는 정민님 결정(화면 문구는 "조사 결과 반영 전"으로 둠). → **후속에서 처리**: 조사 §7 권고대로 합산 점수 삭제·포지셔닝/맥락 분리 — 같은 파일.
 4. **피드 데이터**: 레이크 구간 거래량·OI가 1e8배 작던 결함(전 화면: 4H 547봉 중 509봉 거래량 0, OI 08-28~09-25 0.001 고정)은 crypto-8c가 `scripts/ops/crypto_desk_feed.py`에서 고쳤다(미커밋, 이 작업은 그 파일을 건드리지 않음). 최종 BTC 4H 스크린샷에서 거래량·OI가 전 구간에 그려지는 것을 확인. 1년 VPVR·'1년 거래 %'는 피드의 느린 갱신 주기 뒤 다시 볼 것.
-5. 칸 경계 끌기는 꺼 두었다. 원하면 칸 이름표를 칸 프리미티브(캔버스)로 옮겨 켤 수 있다.
+5. 칸 경계 끌기는 꺼 두었다. 원하면 칸 이름표를 칸 프리미티브(캔버스)로 옮겨 켤 수 있다. → 3차에서 다시 켬(이름표 추적·비율 유지).
 6. 종합 패널이 두 줄 행 때문에 1680px에서 약 438px → 563px로 길어져 차트가 그만큼 아래로 내려간다. 1280px에서도 값·배지가 잘리지 않게 하려고 고른 절충이다. 더 짧게 원하면 0점 신호를 접는 방식 등을 정민님 판단으로 고를 수 있다.
 
 ## 6. 정리
