@@ -33,7 +33,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     let near_minor = FirstTarget::View {
         view_id: vid(&set, 402)?,
@@ -70,7 +70,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         leg("90", "140")?,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(past_poc.t1_near, px("145")?);
     // D-43: a 1H swing (< D1) stays on the map but is not blocking, so T1 passes over it.
@@ -86,12 +86,13 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         leg("90", "140")?,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(past_ltf.t1_near, px("145")?);
-    // D-51 NextZone (short-term packages): the same 1H view is the scalp T1, and the runner's T2
-    // stays the strong (blocking) structure beyond it.
-    let scalp = select_targets(
+    // D-51 NextZone (short-term packages): a 1H view closer than the 2 R minimum reward is not a
+    // scalp target, so T1 falls to the next real obstacle (403); a 1H view far enough away is the
+    // scalp T1 while T2 stays the strong (blocking) structure beyond it.
+    let near_scalp = select_targets(
         &ltf_set,
         vid(&ltf_set, 401)?,
         CardKind::SB,
@@ -100,15 +101,32 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         AnchorRule::NearestBlocking,
         TargetRule::NextZone,
     )?;
-    assert!(
-        matches!(scalp.t1, FirstTarget::View { view_id, .. } if view_id == vid(&ltf_set, 405)?),
-        "NextZone takes the nearest view of any grade"
+    assert_eq!(
+        near_scalp.t1_near,
+        px("145")?,
+        "2 above a [100, 105] anchor is too close"
     );
-    assert!(scalp.t1_near < px("145")?);
+    let mut far_rows = rows;
+    far_rows[1] = (405, Tf::H1, SwingPivot, High, "130", -20);
+    let far_set = Fixture::small(&far_rows, &[403])?.build(&tf_floor())?;
+    let scalp = select_targets(
+        &far_set,
+        vid(&far_set, 401)?,
+        CardKind::SB,
+        None,
+        leg("90", "140")?,
+        AnchorRule::NearestBlocking,
+        TargetRule::NextZone,
+    )?;
+    assert!(
+        matches!(scalp.t1, FirstTarget::View { view_id, .. } if view_id == vid(&far_set, 405)?),
+        "NextZone takes the nearest view of any grade at least 2 R away: {:?}",
+        scalp.t1
+    );
     assert_eq!(
         scalp.t2,
         SecondTarget::View {
-            view_id: vid(&ltf_set, 403)?,
+            view_id: vid(&far_set, 403)?,
             near: px("145")?
         }
     );
@@ -120,7 +138,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         leg("90", "140")?,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(
         blue.t2,
@@ -135,7 +153,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     );
     assert_eq!(no_leg, Err(TargetError::MissingLeg));
     let below = select_targets(
@@ -145,7 +163,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     );
     assert_eq!(below, Err(TargetError::NoFirstTarget));
     Ok(())
@@ -176,7 +194,7 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
         Some(&origin),
         None,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(targets.t1, FirstTarget::Provisional(origin));
     assert_eq!((targets.t1_near, targets.t1_gap), (px("124")?, px("19")?));
@@ -207,7 +225,7 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
         Some(&kept_origin),
         None,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(still.t1, FirstTarget::Provisional(kept_origin));
     Ok(())
@@ -229,7 +247,7 @@ fn t65_breakout_cards_do_not_use_the_approach_origin() -> TestResult {
         None,
         leg,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(
         breakout.t1_near,
@@ -247,7 +265,7 @@ fn t65_breakout_cards_do_not_use_the_approach_origin() -> TestResult {
         Some(&origin),
         leg,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     );
     let (card, provisional) = (CardKind::RB, CardKind::SB);
     assert_eq!(
@@ -272,7 +290,7 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
         None,
         blue_sky_leg,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(pinned.t1_near, px("145")?);
     let band = ZoneBand {
@@ -299,7 +317,7 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(revised.t1_near, expected.near);
     let poc = base.build_with_new_member((504, Tf::D1, NakedPoc, Center, "125", -1), &policy)?;
@@ -343,7 +361,7 @@ fn t77_nearest_of_four_mixed_blocking_kinds_is_t1() -> TestResult {
             Some(&origin),
             None,
             AnchorRule::NearestBlocking,
-            TargetRule::NextBlocking,
+            TargetRule::NearestBlocking,
         )?;
         let nearest = (0..4)
             .find(|&kind| place(kind) == 120)

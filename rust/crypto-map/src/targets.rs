@@ -75,9 +75,12 @@ impl AnchorRule {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TargetRule {
-    /// T1 = the nearest blocking view beyond the anchor (T63 · T77; every package before v60).
+    /// v60 default: T1 = the nearest blocking view beyond the anchor that is not contiguous with
+    /// it (D-51); a separate blocking view is never skipped (T63 · T77).
     #[default]
     NextBlocking,
+    /// v59 arm (T63 · T77 literally): the nearest blocking view, contiguous slivers included.
+    NearestBlocking,
     /// T1 = the nearest view of any grade beyond the anchor — the next short-term level where a
     /// scalp takes its partial — while T2 stays the next blocking view beyond it (the strong
     /// structure the runner holds for), else BLUE_SKY. 정민님 2026-10-12: "사이사이에서도 매매,
@@ -320,16 +323,21 @@ pub fn select_targets(
         lo: entry.view.lo,
         hi: entry.view.hi,
     };
-    // D-51: neither rule takes a T1 closer than the minimum reward distance — a blocking sliver
-    // stuck to the anchor (a D-48 split of the same structure) is part of the entry zone, not a
-    // target; T63's "never skip a nearer blocking view" holds beyond that distance.
+    // D-51: a blocking view contiguous with the anchor (gap ≤ `CONTIGUOUS_GAP_A`·A_s, a D-48
+    // split of the same structure) is part of the entry zone, never its target. Any other blocking
+    // view is a real obstacle and stays T1 when nearest (T63), even when it leaves no room.
+    // NextZone (scalp) takes the nearest view of any grade at least the minimum reward away, but
+    // never beyond that obstacle.
     let a_s = entry.view.a_s_f64;
+    let obstacle = select_rewarding_view(set, anchor, band, side, a_s, true, CONTIGUOUS_GAP_A)
+        .or_else(|| select_nearest_blocking(set, band, side, None));
     let view_t1 = match target {
-        TargetRule::NextBlocking => select_rewarding_view(set, anchor, band, side, a_s, true)
-            .or_else(|| select_nearest_blocking(set, band, side, None)),
-        TargetRule::NextZone => select_rewarding_view(set, anchor, band, side, a_s, false)
-            .or_else(|| select_rewarding_view(set, anchor, band, side, a_s, true))
-            .or_else(|| select_nearest_blocking(set, band, side, None)),
+        TargetRule::NearestBlocking => select_nearest_blocking(set, band, side, None),
+        TargetRule::NextBlocking => obstacle,
+        TargetRule::NextZone => {
+            let scalp = select_rewarding_view(set, anchor, band, side, a_s, false, f64::NAN);
+            select_nearer_view(scalp, obstacle, side)
+        }
     };
     let view_t1 = view_t1.map(|entry| {
         let (view_id, lo, hi) = (entry.view.view_id, entry.view.lo, entry.view.hi);
@@ -419,6 +427,36 @@ fn select_nearest_blocking(
 /// ~31 showed 1.5 still left ROOM_FAIL 1,418 / COST_FAIL 492. `# unverified initial`.
 const NEXT_ZONE_MIN_REWARD: f64 = 2.0;
 const NEXT_ZONE_STOP_BUFFER_A: f64 = 0.25;
+/// A blocking view whose near edge is within this many A_s of the anchor belongs to the anchor's
+/// structure (`map.min_width` 0.25, the D-48 sliver scale). `# unverified initial`.
+const CONTIGUOUS_GAP_A: f64 = 0.25;
+
+/// The nearer of two candidate T1 views by near edge (`None` loses).
+fn select_nearer_view<'v>(
+    a: Option<&'v ViewEntry>,
+    b: Option<&'v ViewEntry>,
+    side: Side,
+) -> Option<&'v ViewEntry> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(match side {
+            Side::Long => {
+                if a.view.lo <= b.view.lo {
+                    a
+                } else {
+                    b
+                }
+            }
+            Side::Short => {
+                if a.view.hi >= b.view.hi {
+                    a
+                } else {
+                    b
+                }
+            }
+        }),
+        (a, b) => a.or(b),
+    }
+}
 
 /// The nearest view (any grade, or blocking only) wholly beyond the anchor band and at least the
 /// minimum reward distance away (D-51); `None` lets the caller fall back.
@@ -429,9 +467,15 @@ fn select_rewarding_view(
     side: Side,
     a_s: f64,
     blocking_only: bool,
+    gap_a: f64,
 ) -> Option<&ViewEntry> {
     let width = (anchor.hi.0 - anchor.lo.0) as f64;
-    let min_gap = NEXT_ZONE_MIN_REWARD * (width + NEXT_ZONE_STOP_BUFFER_A * a_s * 1e8);
+    // `gap_a` NaN = the minimum reward distance; otherwise strictly more than `gap_a`·A_s.
+    let min_gap = if gap_a.is_nan() {
+        NEXT_ZONE_MIN_REWARD * (width + NEXT_ZONE_STOP_BUFFER_A * a_s * 1e8)
+    } else {
+        gap_a * a_s * 1e8 + f64::EPSILON
+    };
     if !min_gap.is_finite() {
         return None;
     }

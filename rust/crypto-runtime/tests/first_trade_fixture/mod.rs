@@ -36,6 +36,7 @@ pub fn config() -> Fallible<KernelConfig> {
     // depend on the blocking rule, so the fixture keeps the v58 arm. D-45 itself is tested in
     // `crypto-map/tests/views_blocking_d45.rs`.
     config.policies.map.blocking_rule = crypto_map::policy::BlockingRule::TfFloor;
+    kernel_fixture::apply_v59_strategy_arms(&mut config.policies);
     let loaded = load_bundle_catalog(&kernel_fixture::repo_root().join("strategies"))?;
     let mut catalog = BundleCatalog::default();
     let mut active = Vec::new();

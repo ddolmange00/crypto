@@ -137,12 +137,23 @@ pub fn bar_step(bar: &Bar) -> Fallible<TapeStep> {
     Ok(TapeStep { batch, payloads, execution: None })
 }
 
-/// The §12 policies with the v59/v60 one-leg SCOUT arm (`card.scout_ladder` = 1, D-53): the
-/// synthetic kernel tests were written for one SCOUT order per card; the ladder has its own tests.
+/// The §12 policies with the v59 strategy arms: one-leg SCOUT (D-53), nearest-blocking anchors
+/// (D-47), shared-sTF view geometry (D-48), no entry score (D-54) and the time-fired checkpoint
+/// (D-52). The synthetic kernel tests pin order, kill, recovery and fill contracts that do not
+/// depend on those strategy rules; each rule has its own tests.
 pub fn one_leg_scout_policies() -> KernelPolicies {
     let mut policies = KernelPolicies::v3_initial();
-    policies.scenario.scout_ladder = crypto_scenario::cards::ScoutLadder::SINGLE;
+    apply_v59_strategy_arms(&mut policies);
     policies
+}
+
+/// Sets the v59 strategy arms on `policies` (see [`one_leg_scout_policies`]).
+pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
+    policies.scenario.scout_ladder = crypto_scenario::cards::ScoutLadder::SINGLE;
+    policies.scenario.anchor_rule = crypto_map::targets::AnchorRule::NearestBlocking;
+    policies.map.view_width = crypto_map::policy::ViewWidthRule::SharedStf;
+    policies.entry.score = crypto_scenario::score::ScorePolicy::OFF;
+    policies.checkpoint.time_horizon = true;
 }
 
 /// The synthetic kernel's config (BTC spec from the MMR table, no recipes; one-leg SCOUT arm).

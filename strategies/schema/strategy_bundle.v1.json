@@ -727,6 +727,7 @@
               "type": "string",
               "enum": [
                 "NEXT_BLOCKING",
+                "NEAREST_BLOCKING",
                 "NEXT_ZONE"
               ]
             }

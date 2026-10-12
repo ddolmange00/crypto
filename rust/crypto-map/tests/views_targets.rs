@@ -133,7 +133,7 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
         None,
         None,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(
         (zlow_rb.t1_near, zlow_rb.t1_gap),
@@ -154,7 +154,7 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
         None,
         leg("78800", "76283")?,
         AnchorRule::NearestBlocking,
-        TargetRule::NextBlocking,
+        TargetRule::NearestBlocking,
     )?;
     assert_eq!(
         (mo1_rf.t1_near, mo1_rf.t1_gap),
@@ -169,7 +169,7 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
             None,
             None,
             AnchorRule::NearestBlocking,
-            TargetRule::NextBlocking
+            TargetRule::NearestBlocking
         ),
         Err(TargetError::Anchor { .. })
     ));

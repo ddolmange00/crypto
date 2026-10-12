@@ -124,12 +124,15 @@ impl ScenarioBook {
             // (STRATEGY.md:632 T66, :716 T67, :763 I17). `net_room_r` stays on the record.
             let entry_allowed = !invalidated && assessment.invalidate.truth == Truth::False;
             let no_fill = entry.filled.is_empty();
-            let mut valid_until =
-                card.scenario_tf
-                    .bar_close(ctx.input.decision_at)
-                    .map_err(|_| {
-                        super::input_error("package review has a valid next scenario close")
-                    })?;
+            // D-49: a minute-armed step reviews between closes; the review lasts until the close
+            // of the sTF bar the decision falls in (at a close boundary: the next bar's close).
+            let mut valid_until = card
+                .scenario_tf
+                .bar_open(ctx.input.decision_at)
+                .and_then(|open| card.scenario_tf.bar_close(open))
+                .map_err(|_| {
+                    super::input_error("package review has a valid next scenario close")
+                })?;
             if let Some(expiry) = assessment.invalidate.valid_until {
                 valid_until = valid_until.min(expiry);
             }
