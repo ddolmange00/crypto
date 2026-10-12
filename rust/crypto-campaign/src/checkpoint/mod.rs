@@ -68,6 +68,11 @@ pub struct CheckpointPolicy {
     pub horizon_bars: StfTable<u32>,
     /// `mgmt.checkpoint_ext` 2 extensions (REDUCE once) (v3.1 통합; 격자 {1, 2}).
     pub max_extensions: u8,
+    /// `mgmt.time_horizon` off (D-52, engine v60; 정민님 2026-10-13 "시간손절은 빼자"): elapsed
+    /// sTF bars alone never fire the checkpoint. Exits come from the invalidation / stop, targets
+    /// and structure events; the cost-budget, BREAK_VOID and CRITICAL-event fires stay. `true` =
+    /// the v59 horizon arm (`horizon_bars` then also paces the extensions).
+    pub time_horizon: bool,
 }
 
 impl CheckpointPolicy {
@@ -78,6 +83,7 @@ impl CheckpointPolicy {
             h4: 60,
         },
         max_extensions: 2,
+        time_horizon: false,
     };
 
     /// Every scenario horizon admits a checkpoint (≥ 2 sTF bars, the `horizon` rule) and at least
@@ -272,6 +278,7 @@ pub fn compute_room_now(market: &CheckpointMarket<'_>) -> Result<RoomNow, Checkp
 fn evaluate_fire(
     state: &CheckpointState,
     horizon: u32,
+    time_horizon: bool,
     facts: &CheckpointFacts,
 ) -> BTreeSet<CheckpointFire> {
     let recent_proof = facts
@@ -282,7 +289,7 @@ fn evaluate_fire(
     }
     [
         (
-            facts.bars_elapsed >= state.due_bars,
+            time_horizon && facts.bars_elapsed >= state.due_bars,
             CheckpointFire::Horizon,
         ),
         (
@@ -320,7 +327,7 @@ pub fn evaluate_checkpoint(
     market: &CheckpointMarket<'_>,
 ) -> Result<CheckpointDecision, CheckpointError> {
     let horizon = policy.horizon(facts.stf)?;
-    let fired = evaluate_fire(state, horizon, facts);
+    let fired = evaluate_fire(state, horizon, policy.time_horizon, facts);
     if fired.is_empty() {
         return Ok(CheckpointDecision::NotFired);
     }

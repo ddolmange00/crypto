@@ -29,6 +29,12 @@ use crypto_scenario::tags::MacroWindow;
 
 const T0: Ts = Ts(1_790_380_800_000_000);
 
+/// The v59 horizon arm: these tests pin the time-fired checkpoint; D-52 (engine v60) turns it off.
+const V59_TIME_HORIZON: CheckpointPolicy = CheckpointPolicy {
+    time_horizon: true,
+    ..CheckpointPolicy::INITIAL
+};
+
 fn c(cents: i64) -> Px {
     Px(cents * 1_000_000)
 }
@@ -90,7 +96,25 @@ fn market(mark: Px, spec: &InstrumentSpec) -> CheckpointMarket<'_> {
 }
 
 fn open_state() -> Result<CheckpointState, String> {
-    CheckpointState::open(&CheckpointPolicy::INITIAL, Tf::H1).map_err(|e| e.to_string())
+    CheckpointState::open(&V59_TIME_HORIZON, Tf::H1).map_err(|e| e.to_string())
+}
+
+/// D-52 (정민님 2026-10-13 "시간손절은 빼자"): under the v60 default, elapsed bars alone never
+/// fire the checkpoint — not at the horizon, not far beyond it — while the cost budget still does.
+#[test]
+fn d52_default_policy_has_no_time_fired_checkpoint() {
+    let spec = spec().unwrap();
+    let policy = CheckpointPolicy::INITIAL;
+    assert!(!policy.time_horizon);
+    let state = CheckpointState::open(&policy, Tf::H1).unwrap();
+    let roomy = market(c(10300), &spec);
+    for bars in [72, 144, 10_000] {
+        assert_eq!(
+            evaluate_checkpoint(&state, &policy, &quiet_facts(bars), &roomy).unwrap(),
+            CheckpointDecision::NotFired,
+            "{bars} quiet bars"
+        );
+    }
 }
 
 /// T87 (room path): at 72 quiet bars the decision is "enter now?": enough room → HOLD (+36 bars),
@@ -98,7 +122,7 @@ fn open_state() -> Result<CheckpointState, String> {
 /// (within 36 bars) or a reached T keeps it silent. Same input → same decision.
 #[test]
 fn t87_quiet_horizon_is_decided_by_room_now_hold_twice_then_reduce_then_exit() {
-    let (policy, spec) = (CheckpointPolicy::INITIAL, spec().unwrap());
+    let (policy, spec) = (V59_TIME_HORIZON, spec().unwrap());
     let state = open_state().unwrap();
     assert_eq!(state.due_bars, 72);
     let roomy = market(c(10300), &spec);
@@ -186,7 +210,7 @@ fn t87_quiet_horizon_is_decided_by_room_now_hold_twice_then_reduce_then_exit() {
 /// losing campaign exits at once.
 #[test]
 fn t87_cost_budget_fire_cannot_hold_reduces_once_then_exits() {
-    let (policy, spec) = (CheckpointPolicy::INITIAL, spec().unwrap());
+    let (policy, spec) = (V59_TIME_HORIZON, spec().unwrap());
     let roomy = market(c(10300), &spec);
     let spent = CheckpointFacts {
         cost_spent: usdt(25),
@@ -279,7 +303,7 @@ fn t86_funding_settlement_close_is_cost_only_and_keeps_size() {
     assert_eq!(
         evaluate_checkpoint(
             &open_state().unwrap(),
-            &CheckpointPolicy::INITIAL,
+            &V59_TIME_HORIZON,
             &facts,
             &market(c(10300), &spec)
         )
@@ -459,7 +483,7 @@ fn recipe_set_change_keeps_pins_engine_change_is_protect_only() {
 /// runner fraction: a failing room exits instead of reducing.
 #[test]
 fn against_or_latched_campaign_exits_at_checkpoint_whatever_the_runner_fraction() {
-    let (policy, spec) = (CheckpointPolicy::INITIAL, spec().unwrap());
+    let (policy, spec) = (V59_TIME_HORIZON, spec().unwrap());
     let tight = market(c(11000), &spec);
     assert!(matches!(
         evaluate_checkpoint(&open_state().unwrap(), &policy, &quiet_facts(72), &tight).unwrap(),
