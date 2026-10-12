@@ -657,29 +657,32 @@ export async function startDesk() {
   const MAT_KO = { Early: '초기', Mid: '중기', Late: '후기', Exhausted: '소진', Unknown: '미확인' };
   const HAZ_KO = { Low: '낮음', Rising: '높아지는 중', High: '높음', Confirmed: '전환 확정' };
   const BIAS_KO = { Up: '상승', Down: '하락', Neutral: '중립' };
-  const SRC_KO = { D1: '일봉', W1: '주봉(일봉 판정 없음)', Range: '일봉 박스 → 중립', Transition: '일봉·주봉 판정 없음 → 중립' };
+  // 지도 편향 출처(crypto-map alignment.rs compute_map_bias): 일봉 방향 → 없으면 주봉 방향 → 둘 다 박스면 중립. 일봉·주봉 중 하나라도
+  // 전환이면 출처가 Transition으로 바뀐다(편향이 상승·하락이어도) — 그래서 '판정 없음'이 아니라 '전환 중' 표시로 읽는다.
+  const srcText = t => ({ D1: '일봉 기준', W1: '주봉 기준(일봉 방향 없음)', Range: '일봉·주봉 박스', Transition: t.mapBias === 'Neutral' ? '일봉·주봉 전환·미확인' : '일봉·주봉 중 하나가 전환 중' })[t.mapBiasSource] || esc(t.mapBiasSource);
   const TST_KO = { STALE: '지연 — 다음 마감이 지남', UNAVAILABLE: '산출 불가(봉 공백·입력 없음)', MISSING: '첫 마감 전' };
   const TF_KO = { H1: '1시간', H4: '4시간' };
   const dirCls = d => d === 'Up' ? 'up' : d === 'Down' ? 'down' : 'faint';
   const hasFacts = t => t.status === 'READY' || t.status === 'STALE';
   const freshest = T => T.filter(t => t.status === 'READY').sort((a, b) => (b.at || 0) - (a.at || 0))[0] || T.filter(t => t.status === 'STALE').sort((a, b) => (b.at || 0) - (a.at || 0))[0];
-  const atrRoom = (v, side) => v == null ? `${side} 주요 구역 없음` : `${side} 주요 구역까지 ${v.toFixed(1)} ATR`;
+  const atrRoom = (v, side) => v == null ? `${side} 주요 구역 없음` : v === 0 ? `${side} 주요 구역에 맞닿음` : `${side} 주요 구역까지 ${v.toFixed(1)} ATR`;
+  const roomsText = t => t.roomUp === 0 && t.roomDown === 0 ? '주요 구역 안' : `${atrRoom(t.roomUp, '위')} · ${atrRoom(t.roomDown, '아래')}`;
   function trendBlock(s) {
     const T = S[s].trend || [];
     if (!T.length) return `<p class="faint" style="font-size:12.5px">${D.liveError ? '엔진 조회 실패 — 추세 행을 읽지 못했습니다.' : 'readmodel에 추세 행이 없습니다 — 추세를 내보내기 전 런타임이 쓴 세대(런타임 재기동 전)입니다.'}</p>`;
     const stale = D.liveError ? '<p class="faint" style="font-size:12px">엔진 조회 실패 · 마지막 확인 결과</p>' : '';
     const lines = T.map(t => `<div class="fact"><span class="tfk">${TF_KO[t.tf] || esc(t.tf)}</span>${hasFacts(t)
       ? `<b class="${dirCls(t.direction)}">${DIR_KO[t.direction] || esc(t.direction)}</b><span class="at num">${t.at ? kst(t.at / 1e6) + ' 마감' : ''}${t.status === 'STALE' ? ' · <span class="warnc">지연</span>' : ''}</span>
-        <span class="dt">건강 ${HEALTH_KO[t.health] || '—'} · 성숙 ${MAT_KO[t.maturity] || '—'} · 전환 위험 ${HAZ_KO[t.hazard] || '—'}${t.nearMajor ? ' · 주요 구역 근처' : ''} · ${atrRoom(t.roomUp, '위')} · ${atrRoom(t.roomDown, '아래')}</span>`
+        <span class="dt">건강 ${HEALTH_KO[t.health] || '—'} · 성숙 ${MAT_KO[t.maturity] || '—'} · 전환 위험 ${HAZ_KO[t.hazard] || '—'}${t.nearMajor ? ' · 진행 방향 앞 주요 구역 가까움' : ''} · ${roomsText(t)}</span>`
       : `<b class="faint">—</b><span class="at num">${t.at ? kst(t.at / 1e6) + ' 마감' : ''}</span><span class="dt faint">${TST_KO[t.status] || esc(t.status)}</span>`}</div>`).join('');
     const src = freshest(T);
-    return stale + lines + (src ? `<div class="fact"><span class="tfk">지도 편향</span><b class="${dirCls(src.mapBias)}">${BIAS_KO[src.mapBias] || '—'}</b><span class="at"></span><span class="dt">D1 → W1 순서로 정함 · 출처 ${SRC_KO[src.mapBiasSource] || esc(src.mapBiasSource)}</span></div>` : '');
+    return stale + lines + (src ? `<div class="fact"><span class="tfk">지도 편향</span><b class="${dirCls(src.mapBias)}">${BIAS_KO[src.mapBias] || '—'}</b><span class="at"></span><span class="dt">D1 → W1 순서로 정함 · ${srcText(src)}</span></div>` : '');
   }
   // 브리핑 국면 칩: BTC 엔진 추세 + 롱숏비 포지셔닝(합산 점수 없음)
   function regimeChips() {
     const T = S.BTC.trend || [], src = freshest(T);
     const chips = T.map(t => `<span class="rg">BTC ${TF_KO[t.tf] || esc(t.tf)} <b class="${t.status === 'READY' ? dirCls(t.direction) : 'faint'}">${hasFacts(t) ? DIR_KO[t.direction] || esc(t.direction) : TST_KO[t.status] || esc(t.status)}</b></span>`);
-    if (src) chips.push(`<span class="rg">지도 편향 <b class="${dirCls(src.mapBias)}">${BIAS_KO[src.mapBias] || '—'}</b><span class="faint">${SRC_KO[src.mapBiasSource] || ''}</span></span>`);
+    if (src) chips.push(`<span class="rg">지도 편향 <b class="${dirCls(src.mapBias)}">${BIAS_KO[src.mapBias] || '—'}</b><span class="faint">${srcText(src)}</span></span>`);
     if (!T.length) chips.push(`<span class="rg">엔진 추세 <b class="faint">${D.liveError ? '조회 실패' : 'readmodel 미수신'}</b></span>`);
     const L = S.BTC.live.lsr; if (L != null) chips.push(`<span class="rg">롱숏비 <b class="num">${L.toFixed(2)}</b><span class="faint">${L >= 2.5 ? '개인 롱 쏠림' : L <= 0.8 ? '개인 숏 쏠림' : '쏠림 작음'}</span></span>`);
     return chips.join('');
@@ -721,7 +724,7 @@ export async function startDesk() {
     const T = S[s].trend || [];
     if (!T.length) return D.liveError ? '추세 조회 실패' : '추세 행 미수신(런타임 재기동 전)';
     const parts = T.map(t => hasFacts(t) ? `${TF_KO[t.tf] || t.tf} ${DIR_KO[t.direction] || t.direction}(${HEALTH_KO[t.health] || '—'}·${MAT_KO[t.maturity] || '—'})${t.status === 'STALE' ? ' 지연' : ''}` : `${TF_KO[t.tf] || t.tf} ${TST_KO[t.status] || t.status}`);
-    const src = freshest(T); if (src) parts.push(`지도 편향 ${BIAS_KO[src.mapBias] || '—'}(${SRC_KO[src.mapBiasSource] || src.mapBiasSource})`);
+    const src = freshest(T); if (src) parts.push(`지도 편향 ${BIAS_KO[src.mapBias] || '—'}(${srcText(src)})`);
     return (D.liveError ? '마지막 확인 · ' : '') + parts.join(' · ');
   }
   // 엔진 카드: 진입가가 가까운 2개(진입가·현재가 대비·비용 반영 여유 R), 없으면 엔진이 준 상태 그대로
