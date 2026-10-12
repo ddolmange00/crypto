@@ -7,6 +7,7 @@
 use crypto_domain::num::{Dur, Rate};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Rank};
+use crypto_map::targets::AnchorRule;
 
 use serde::Serialize;
 use serde::ser::SerializeStruct;
@@ -131,6 +132,9 @@ pub struct ScenarioPolicy {
     /// `exec.entry_price` ([`EntryPriceRule`]), read by `crate::intent::build_entry_intent`.
     #[serde(skip_serializing_if = "is_entry_price_default")]
     pub entry_price: EntryPriceRule,
+    /// `card.anchor_rule` touched view (D-47; arm: v59 nearest blocking view).
+    #[serde(skip_serializing_if = "AnchorRule::is_default")]
+    pub anchor_rule: AnchorRule,
 }
 
 /// Default-off ablation switches (② ⑱) are left out of the config hash at their default
@@ -236,6 +240,7 @@ impl ScenarioPolicy {
             room_gate: true,
             range_rejection_rank: Rank::Primary,
             entry_price: EntryPriceRule::ZoneCap,
+            anchor_rule: AnchorRule::TouchedView,
         }
     }
 

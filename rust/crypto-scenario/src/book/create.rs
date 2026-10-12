@@ -9,7 +9,9 @@ use crypto_domain::trend::{Alignment, Rank, TrendContext};
 use crypto_map::alignment::is_btc_scout_exception;
 use crypto_map::alignment::{MapFrame, apply_btc_context, evaluate_alignment};
 use crypto_map::lsm::geometry::evaluate_tested_role;
-use crypto_map::targets::{TargetError, TargetGeometry, select_active_levels, select_targets};
+use crypto_map::targets::{
+    AnchorRule, TargetError, TargetGeometry, select_active_levels, select_targets,
+};
 
 use super::evidence::{CardEvidenceKey, build_card_evidence};
 use super::input::{FunnelRecord, RevisionRecord, StfStep, SymbolStep, WhyNot};
@@ -82,13 +84,14 @@ pub(super) fn select_card_targets(
     stf: &StfStep<'_>,
     anchor: crypto_domain::ids::ViewId,
     kind: CardKind,
+    rule: AnchorRule,
 ) -> Result<Result<TargetGeometry, WhyNot>, BookError> {
     let origin = stf
         .origins
         .iter()
         .find(|origin| origin.anchor == anchor && origin.origin.kind == kind)
         .map(|origin| &origin.origin);
-    match select_targets(stf.views, anchor, kind, origin, stf.leg) {
+    match select_targets(stf.views, anchor, kind, origin, stf.leg, rule) {
         Ok(targets) => Ok(Ok(targets)),
         Err(TargetError::Anchor { .. }) => Ok(Err(WhyNot::NotActive)),
         Err(TargetError::NoFirstTarget) => Ok(Err(WhyNot::NoTarget)),
@@ -203,10 +206,16 @@ impl ScenarioBook {
             consume,
             scout_triggers,
         };
-        let active = select_active_levels(stf.views, stf.last_px);
         // Intrabar events carry the view id of the previous close; the track's state is re-keyed
-        // to this close's view set (`lsm::continuity`), the same set `active` reads.
-        let is_active = [active.below, active.above].contains(&Some(state.view_id));
+        // to this close's view set (`lsm::continuity`), the same set `active` reads. D-47: the
+        // touched view anchors (`AnchorRule`); N1 arm: only the nearest blocking view per side.
+        let is_active = match ctx.policy.anchor_rule {
+            AnchorRule::TouchedView => stf.views.read_view(state.view_id).is_some(),
+            AnchorRule::NearestBlocking => {
+                let active = select_active_levels(stf.views, stf.last_px);
+                [active.below, active.above].contains(&Some(state.view_id))
+            }
+        };
         let mut created = Vec::new();
         for kind in kinds {
             if !is_active {
@@ -307,7 +316,9 @@ impl ScenarioBook {
         let duplicate = || self.find_duplicate(ctx, key, event.track_id, event.stf);
         let targets = match suppressed.or_else(duplicate) {
             Some(reason) => Err(reason),
-            None => select_card_targets(stf, candidate.state.view_id, kind)?,
+            None => {
+                select_card_targets(stf, candidate.state.view_id, kind, ctx.policy.anchor_rule)?
+            }
         };
         let pricing = compute_pricing(symbol, kind.side(), event.stf, ctx.policy)?;
         let (targets, pricing) = match (targets, pricing) {

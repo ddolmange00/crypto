@@ -18,7 +18,7 @@ use crypto_domain::scenario::{
 use crypto_domain::symbol::Side;
 use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Direction, MapBias, MapBiasSource, Rank};
-use crypto_map::targets::ApproachOrigin;
+use crypto_map::targets::{AnchorRule, ApproachOrigin};
 use crypto_scenario::arbitrate::{ArbitrationDecision, DenyReason};
 use crypto_scenario::book::{CardSignal, FillFact, ProvisionalOrigin, ScenarioBook, WhyNot};
 use crypto_scenario::cards::{PyramidEligibility, StageAnchor, StagePlanEntry};
@@ -806,8 +806,9 @@ fn tf_conflict_from_the_other_stf_makes_the_card_secondary() -> TestResult {
     Ok(())
 }
 
-/// ① N1 and ⑤: a view that is not the nearest anchor-eligible level makes no card; D1 missing
-/// makes the symbol NOT_READY. Both leave funnel records per kind.
+/// ① N1 arm (v59) and ⑤: a view that is not the nearest anchor-eligible level makes no card; D1
+/// missing makes the symbol NOT_READY. Both leave funnel records per kind. Under D-47 (default)
+/// the touched view itself anchors, so the same touch is never refused as NOT_ACTIVE.
 #[test]
 fn inactive_level_and_missing_d1_leave_funnel_records_only() -> TestResult {
     let track_d = LevelTrackId(300);
@@ -829,15 +830,28 @@ fn inactive_level_and_missing_d1_leave_funnel_records_only() -> TestResult {
         None,
         hour(1),
     )?];
-    let out = run_step(
+    let mut nearest = policy();
+    nearest.anchor_rule = AnchorRule::NearestBlocking;
+    let out = run_step_with(
+        &mut book_new(),
+        hour(1),
+        &btc_1h(states.clone(), events.clone(), hour(1))?,
+        &Extras::default(),
+        &nearest,
+    )?;
+    assert!(out.revisions.is_empty());
+    assert_eq!(out.funnel.len(), 2);
+    assert!(out.funnel.iter().all(|f| f.reason == WhyNot::NotActive));
+    let touched = run_step(
         &mut book_new(),
         hour(1),
         &btc_1h(states, events, hour(1))?,
         &Extras::default(),
     )?;
-    assert!(out.revisions.is_empty());
-    assert_eq!(out.funnel.len(), 2);
-    assert!(out.funnel.iter().all(|f| f.reason == WhyNot::NotActive));
+    assert!(
+        touched.funnel.iter().all(|f| f.reason != WhyNot::NotActive),
+        "D-47: the touched view anchors the card"
+    );
     let mut symbols = btc_1h(vec![approaching()], vec![approach(hour(1))?], hour(1))?;
     symbols[0].caps.bars.remove(&Tf::D1);
     let out = run_step(&mut book_new(), hour(1), &symbols, &Extras::default())?;

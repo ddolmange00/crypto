@@ -48,9 +48,36 @@ pub enum TargetError {
     Contract(#[from] ContractError),
 }
 
-/// Blocking views are the anchor-eligible ones (real zones, TF ≥ sTF by construction).
-pub fn is_anchor_eligible(entry: &ViewEntry) -> bool {
-    entry.view.blocking
+/// `card.anchor_rule`: which views a card may anchor on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AnchorRule {
+    /// D-47 (default, engine v60): the view the level event touched anchors the card. Every view
+    /// is a real sTF zone by construction; the package `create_when` (e.g. grade MAJOR) and the
+    /// room/cost gate still decide. Evidence (`session_20261012_map_hierarchy.md` §13, §21): no
+    /// level class stopped price more often than random prices, so restricting anchors to blocking
+    /// views has no basis — and under D-45 (sparse blocking) it refused 83% of live candidates
+    /// (NOT_ACTIVE 1,430 of 1,710, 10-12 20:25~23:00). Blocking still owns T1/T2 and room.
+    TouchedView,
+    /// v59 and earlier (N1): only the nearest blocking view below / above the close anchors a card.
+    NearestBlocking,
+}
+
+impl AnchorRule {
+    /// The D-47 default is identified by the engine version and not serialized, so the baseline
+    /// scenario policy bytes do not change; the v59 arm serializes.
+    pub fn is_default(&self) -> bool {
+        *self == Self::TouchedView
+    }
+}
+
+/// Blocking views are the anchor-eligible ones under N1 (real zones, TF ≥ sTF by construction);
+/// under D-47 every view of the set is.
+pub fn is_anchor_eligible(entry: &ViewEntry, rule: AnchorRule) -> bool {
+    match rule {
+        AnchorRule::TouchedView => true,
+        AnchorRule::NearestBlocking => entry.view.blocking,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +88,11 @@ pub struct ActiveLevels {
 
 /// `active_below` = highest `lo` below `price`, `active_above` = lowest `hi` above it.
 pub fn select_active_levels(set: &ViewSet, price: Px) -> ActiveLevels {
-    let eligible = || set.views.iter().filter(|entry| is_anchor_eligible(entry));
+    let eligible = || {
+        set.views
+            .iter()
+            .filter(|entry| is_anchor_eligible(entry, AnchorRule::NearestBlocking))
+    };
     let below = eligible().filter(|entry| entry.view.lo < price);
     let above = eligible().filter(|entry| entry.view.hi > price);
     ActiveLevels {
@@ -248,10 +279,11 @@ pub fn select_targets(
     kind: CardKind,
     provisional: Option<&ApproachOrigin>,
     leg: Option<ConfirmedLeg>,
+    rule: AnchorRule,
 ) -> Result<TargetGeometry, TargetError> {
     let entry = set
         .read_view(anchor)
-        .filter(|entry| is_anchor_eligible(entry));
+        .filter(|entry| is_anchor_eligible(entry, rule));
     let entry = entry.ok_or(TargetError::Anchor { view_id: anchor })?;
     if let Some(origin) = provisional
         && origin.kind != kind

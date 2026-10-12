@@ -146,7 +146,7 @@ impl ScenarioBook {
             return Ok(());
         };
         let anchor = view_anchor(view, symbol.tick, ctx.lsm)?;
-        let targets = match select_card_targets(stf, view_id, kind)? {
+        let targets = match select_card_targets(stf, view_id, kind, ctx.policy.anchor_rule)? {
             Ok(targets) => targets,
             Err(_) => return self.invalidate_room(ctx, card_id),
         };

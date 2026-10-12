@@ -68,7 +68,8 @@ impl ScenarioBook {
         }
         let event = read_cause_event(entry, stf, input, request)?;
         validate_delta(entry, symbol, stf, campaign, request, event, lsm)?;
-        let targets = select_management_targets(entry, symbol, stf, request, event)?;
+        let targets =
+            select_management_targets(entry, symbol, stf, request, event, policy.anchor_rule)?;
         let alignment = request
             .requested_policy_delta
             .runner_alignment
@@ -272,6 +273,7 @@ fn select_management_targets(
     stf: &StfStep<'_>,
     request: &ScenarioChangeRequest,
     event: Option<&LevelEvent>,
+    rule: crypto_map::targets::AnchorRule,
 ) -> Result<Targets, BookError> {
     let Some(wanted) = request.requested_policy_delta.target_view else {
         return Ok(entry.card.targets);
@@ -279,7 +281,7 @@ fn select_management_targets(
     let anchor = event
         .filter(|e| e.kind == LevelEventKind::Accept)
         .map_or(entry.card.view_id, |e| e.view_id);
-    let selected = select_targets(stf.views, anchor, entry.card.kind, None, stf.leg)?;
+    let selected = select_targets(stf.views, anchor, entry.card.kind, None, stf.leg, rule)?;
     let near = stop_outward(selected.t1_near, symbol.tick, entry.card.side)?;
     let targets = build_card_targets(&selected, near);
     if targets.t1 != (FirstTargetRef::View { view_id: wanted }) {

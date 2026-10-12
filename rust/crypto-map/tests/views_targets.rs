@@ -14,7 +14,9 @@ use crypto_map::member::AnchorKind::{Center, High, Low};
 use crypto_map::member::MapMember;
 use crypto_map::member::MemberSource::{PeriodClose, SwingPivot};
 use crypto_map::policy::{BlockingRule, MapPolicy};
-use crypto_map::targets::{ActiveLevels, TargetError, select_active_levels, select_targets};
+use crypto_map::targets::{
+    ActiveLevels, AnchorRule, TargetError, select_active_levels, select_targets,
+};
 use crypto_map::views::ViewSet;
 use views_targets_fixture::{
     Fixture, STACKED, T, TestResult, at, flat_bars, leg, no_fatigue, px, stacked, vid,
@@ -123,7 +125,14 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
         );
     }
     // The former adjacent T1 (gap 0, no card) now has room: Zlow RB → 121 at 78,458.025.
-    let zlow_rb = select_targets(&set, vid(&set, 104)?, CardKind::RB, None, None)?;
+    let zlow_rb = select_targets(
+        &set,
+        vid(&set, 104)?,
+        CardKind::RB,
+        None,
+        None,
+        AnchorRule::NearestBlocking,
+    )?;
     assert_eq!(
         (zlow_rb.t1_near, zlow_rb.t1_gap),
         (px("78458.025")?, px("1308.225")?)
@@ -142,6 +151,7 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
         CardKind::RF,
         None,
         leg("78800", "76283")?,
+        AnchorRule::NearestBlocking,
     )?;
     assert_eq!(
         (mo1_rf.t1_near, mo1_rf.t1_gap),
@@ -149,7 +159,14 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
     );
     // A non-blocking view cannot anchor a card.
     assert!(matches!(
-        select_targets(&set, vid(&set, 114)?, CardKind::RB, None, None),
+        select_targets(
+            &set,
+            vid(&set, 114)?,
+            CardKind::RB,
+            None,
+            None,
+            AnchorRule::NearestBlocking
+        ),
         Err(TargetError::Anchor { .. })
     ));
     Ok(())
