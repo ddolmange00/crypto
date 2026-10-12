@@ -1,4 +1,6 @@
 //! Incremental finalized-bar cuts must reproduce cumulative PIT producers without future data.
+#[path = "producer_stream_snapshot/m15.rs"]
+mod m15;
 #[path = "../../crypto-map/tests/producers_fixture/mod.rs"]
 mod producers_fixture;
 #[path = "producer_stream_snapshot/retention.rs"]
@@ -81,8 +83,20 @@ fn truncate<'a>(bars: &MapBars<'a>, at: Ts) -> Result<MapBars<'a>, Box<dyn std::
         d1: closed_by(bars.d1, at)?,
         h4: closed_by(bars.h4, at)?,
         h1: closed_by(bars.h1, at)?,
-        m15: &[],
+        m15: closed_by(bars.m15, at)?,
     })
+}
+
+/// A stream that owns a 15m series exactly when the input supplies 15m bars (D-50).
+fn create_stream(
+    policy: &MapPolicy,
+    m15: bool,
+) -> Result<MapStream<'_>, crypto_map::producers::ProducerError> {
+    if m15 {
+        MapStream::create_with_m15(Symbol::BTC, tenths(1), policy, limits())
+    } else {
+        MapStream::new(Symbol::BTC, tenths(1), policy, limits())
+    }
 }
 
 /// A few semantic boundaries, rather than a full-history batch rebuild at every input bar.
@@ -91,15 +105,19 @@ fn assert_stream_matches_batch(
     policy: &MapPolicy,
     cuts: &[Ts],
 ) -> Result<Vec<PitFacts>, Box<dyn std::error::Error>> {
-    let mut stream = MapStream::new(Symbol::BTC, tenths(1), policy, limits())?;
-    let mut restored = MapStream::new(Symbol::BTC, tenths(1), policy, limits())?;
+    let m15 = !bars.m15.is_empty();
+    let mut stream = create_stream(policy, m15)?;
+    let mut restored = create_stream(policy, m15)?;
+    assert_eq!(stream.is_tracking_m15(), m15);
     let mut previous = None;
     let mut held = Vec::new();
     let mut snapshots = Vec::new();
     for at in cuts {
         let prefix = truncate(&bars, *at)?;
         let mut arrivals = Vec::new();
-        for series in [prefix.mo1, prefix.w1, prefix.d1, prefix.h4, prefix.h1] {
+        for series in [
+            prefix.mo1, prefix.w1, prefix.d1, prefix.h4, prefix.h1, prefix.m15,
+        ] {
             for bar in series {
                 if previous.is_none_or(|last| bar.close_time().is_ok_and(|close| close > last)) {
                     arrivals.push(bar.clone());
@@ -182,6 +200,11 @@ fn assert_stream_matches_batch(
             uninterrupted_wire,
             "restore changes owner at {at:?}"
         );
+        assert_eq!(
+            restored.is_tracking_m15(),
+            m15,
+            "15m section survives restore"
+        );
         let batch = build_pit_facts(&input(*at, prefix), policy)?;
         let expected = format!("{batch:?}");
         assert_eq!(format!("{streamed:?}"), expected, "cut {at:?}");
@@ -208,10 +231,12 @@ fn assert_stream_matches_batch(
     let prefix = truncate(&bars, last)?;
     assert_eq!(
         stream.retained_bars(),
-        [prefix.mo1, prefix.w1, prefix.d1, prefix.h4, prefix.h1]
-            .iter()
-            .map(|series| series.len())
-            .sum::<usize>()
+        [
+            prefix.mo1, prefix.w1, prefix.d1, prefix.h4, prefix.h1, prefix.m15,
+        ]
+        .iter()
+        .map(|series| series.len())
+        .sum::<usize>()
     );
     Ok(held)
 }

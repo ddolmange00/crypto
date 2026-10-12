@@ -1,4 +1,9 @@
 //! Optional owned history checkpoint. Immutable borrowed HOT history is bound externally.
+//!
+//! `series` holds the five map timeframes in `MAP_TFS` order, then a sixth 15m entry only for a
+//! book that keeps 15m bars (D-50, `super` module docs). A book without 15m captures exactly the
+//! five entries it always did (unchanged bytes and hashes); five entries restore a book without
+//! 15m.
 use crypto_data::bars::{BarAggregator, BarAggregatorSnapshot};
 use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
 use crypto_domain::num::Ts;
@@ -7,7 +12,7 @@ use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
 use serde::{Deserialize, Serialize};
 
-use super::{BarBook, DumpError, MAP_TFS, TfBars, UnreadKind, UnreadSpan};
+use super::{BarBook, DumpError, M15Bars, MAP_TFS, TfBars, UnreadKind, UnreadSpan};
 pub(crate) mod artifact;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,16 +63,13 @@ impl BarBook {
     /// Copies this owner's history only when the enclosing checkpoint requests that section.
     pub fn capture_snapshot_checked(&self, at: Ts) -> Result<BarBookSnapshot, DumpError> {
         require(
-            self.m15.is_none(),
-            "15m history is replay-only (D-50); the owned checkpoint has no 15m section",
-        )?;
-        require(
             self.latest_minute_close.is_none_or(|close| close <= at),
             "future latest minute",
         )?;
         let aggregator = self.aggregator.capture_snapshot();
         validate_aggregator_cut(&aggregator, at)?;
-        for series in &self.series {
+        let m15 = self.m15.as_ref().map(|m15| &m15.bars);
+        for series in self.series.iter().chain(m15) {
             require(
                 series.closes.iter().all(|close| *close <= at),
                 "future map bar",
@@ -84,9 +86,9 @@ impl BarBook {
             source: self.source,
             captured_at: at,
             aggregator,
-            series: MAP_TFS
-                .into_iter()
-                .zip(&self.series)
+            series: self
+                .read_tracked_tfs()
+                .zip(self.series.iter().chain(m15))
                 .map(|(tf, series)| BarBookTfSnapshot {
                     tf,
                     bars: series.bars.iter().cloned().map(Bar::into_fields).collect(),
@@ -149,8 +151,11 @@ impl BarBook {
                 && s.captured_at == at,
             "schema/source/cut differs",
         )?;
+        // Five map timeframes, then 15m only for a book that kept it (module docs).
+        let m15 = (s.series.len() == MAP_TFS.len() + 1).then_some(Tf::M15);
+        let order: Vec<Tf> = MAP_TFS.into_iter().chain(m15).collect();
         require(
-            s.series.len() == MAP_TFS.len(),
+            s.series.len() == order.len(),
             "timeframe owner count differs",
         )?;
         require(
@@ -202,7 +207,7 @@ impl BarBook {
         }
         let derived = book.aggregator.capture_snapshot().derived_series;
         for (index, saved) in s.series.into_iter().enumerate() {
-            require(saved.tf == MAP_TFS[index], "timeframe order differs")?;
+            require(saved.tf == order[index], "timeframe order differs")?;
             let mut previous = None;
             let mut series = TfBars::default();
             for fields in saved.bars {
@@ -233,7 +238,20 @@ impl BarBook {
                 series.bars.push(bar);
                 series.closes.push(close);
             }
-            book.series[index] = series;
+            match book.series.get_mut(index) {
+                Some(slot) => *slot = series,
+                None => {
+                    // The 15m start has no wire slot: every record admitted after this cut opens
+                    // at or after `bar_open(at)` (the interval in progress), and older 15m
+                    // intervals are never re-admitted by the owner (a revision refuses), so the
+                    // first kept bar (or `bar_open(at)` when none) is an exact lower bound.
+                    let from = match series.bars.first() {
+                        Some(bar) => bar.open_time,
+                        None => Tf::M15.bar_open(at)?,
+                    };
+                    book.m15 = Some(M15Bars { from, bars: series });
+                }
+            }
         }
         book.aggregator = BarAggregator::restore_snapshot_checked(s.aggregator)?;
         book.latest_minute_close = s.latest_minute_close;

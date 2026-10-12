@@ -76,8 +76,8 @@ impl<'a> TfSeries<'a> {
         })
     }
 
-    /// A series of `tf` without bars (a timeframe the input does not supply: 15m on the resident
-    /// stream, `super` module decision 7).
+    /// A series of `tf` without bars (a timeframe the input does not supply: 15m on a stream built
+    /// without a 15m sTF, `super` module decision 7).
     pub(super) fn empty(tf: Tf, decision_at: Ts) -> TfSeries<'a> {
         TfSeries {
             tf,
@@ -178,9 +178,13 @@ pub(crate) struct SeriesSet<'a> {
 }
 
 impl<'a> SeriesSet<'a> {
-    /// The five map series with an empty 15m series (the resident stream holds no 15m bars).
-    pub(super) fn from_series([mo1, w1, d1, h4, h1]: [TfSeries<'a>; 5]) -> Self {
-        let m15 = TfSeries::empty(Tf::M15, h1.decision_at);
+    /// The five map series and the stream's 15m series; an empty 15m series when the stream owns
+    /// none (no 15m sTF, `super` module decision 7).
+    pub(super) fn from_series(
+        [mo1, w1, d1, h4, h1]: [TfSeries<'a>; 5],
+        m15: Option<TfSeries<'a>>,
+    ) -> Self {
+        let m15 = m15.unwrap_or_else(|| TfSeries::empty(Tf::M15, h1.decision_at));
         Self {
             mo1,
             w1,

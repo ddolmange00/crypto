@@ -50,8 +50,19 @@ fn candle(minute: i64) -> Fallible<Bar> {
 }
 
 fn history() -> Fallible<(BarBook, BarBook, Vec<Bar>)> {
-    let mut complete = BarBook::new(Venue::BinanceUm, Symbol::BTC)?;
-    let mut seed = BarBook::new(Venue::BinanceUm, Symbol::BTC)?;
+    history_with(None)
+}
+
+/// Complete and seed books; both keep 15m bars from `m15_from` when given (D-50 15m sTF).
+fn history_with(m15_from: Option<Ts>) -> Fallible<(BarBook, BarBook, Vec<Bar>)> {
+    let create = || -> Fallible<BarBook> {
+        Ok(match m15_from {
+            Some(from) => BarBook::create_with_m15(Venue::BinanceUm, Symbol::BTC, from)?,
+            None => BarBook::new(Venue::BinanceUm, Symbol::BTC)?,
+        })
+    };
+    let mut complete = create()?;
+    let mut seed = create()?;
     let mut decisions = Vec::new();
     for minute in -SEED_DAYS * 24 * 60..LIVE_HOURS * 60 {
         let bar = candle(minute)?;
@@ -78,6 +89,60 @@ fn owned_seed_derives_future_history_with_identical_kernel_transitions() -> Fall
     let config = kernel_fixture::synthetic_config()?;
     assert!(config.injections.is_empty());
     let (complete, seed, bars) = history()?;
+    let mapped = run_owned_against_borrowed(&config, complete, seed, bars)?;
+    for (tf, hour) in [("H1", 1), ("H1", 32), ("H4", 4), ("H4", 32)] {
+        assert!(
+            mapped.contains(&(tf.into(), Ts(SYNTH_START + hour * HOUR))),
+            "new {tf} close at +{hour}h must apply a nonempty real map"
+        );
+    }
+    Ok(())
+}
+
+/// D-50: an owned (resident) history with a 15m lane derives 15m bars and pivots from admitted
+/// minutes, checkpoints and restores its 15m sections mid-run, and steps exactly like the
+/// borrowed replay of the same complete history.
+#[test]
+fn owned_m15_lane_matches_borrowed_replay_across_owned_checkpoint() -> Fallible<()> {
+    let mut config = kernel_fixture::synthetic_config()?;
+    config.stfs = vec![Tf::M15, Tf::H1, Tf::H4];
+    let m15_from = crypto_runtime::dump::map_close::compute_m15_history_start(
+        &config.stfs,
+        &config.policies.map,
+        Ts(SYNTH_START),
+        config.trend_bars,
+    )?
+    .ok_or("15m sTF keeps 15m bars")?;
+    let (complete, seed, bars) = history_with(Some(m15_from))?;
+    assert!(seed.is_tracking_m15() && complete.is_tracking_m15());
+    assert!(
+        seed.read_closed(Tf::M15, Ts(i64::MIN), Ts(SYNTH_START))
+            .is_some_and(|closed| !closed.is_empty())
+    );
+    let mapped = run_owned_against_borrowed(&config, complete, seed, bars)?;
+    assert!(
+        mapped
+            .iter()
+            .any(|(tf, at)| tf == "M15" && at.0 % HOUR != 0),
+        "a 15m close between hours must apply a nonempty real map"
+    );
+    for (tf, hour) in [("H1", 1), ("H1", 32), ("H4", 4), ("H4", 32)] {
+        assert!(
+            mapped.contains(&(tf.into(), Ts(SYNTH_START + hour * HOUR))),
+            "new {tf} close at +{hour}h must still apply a nonempty real map"
+        );
+    }
+    Ok(())
+}
+
+/// Steps the borrowed (complete history) and owned (seed + admitted minutes) kernels over the same
+/// Tape, restoring the owned history from a checkpoint mid-run; returns the nonempty map closes.
+fn run_owned_against_borrowed(
+    config: &KernelConfig,
+    complete: BarBook,
+    seed: BarBook,
+    bars: Vec<Bar>,
+) -> Fallible<BTreeSet<(String, Ts)>> {
     let history_start = Ts(SYNTH_START - SEED_DAYS * 24 * HOUR);
     let last_close = Ts(SYNTH_START + LIVE_HOURS * HOUR);
     for tf in [Tf::H1, Tf::H4] {
@@ -93,7 +158,7 @@ fn owned_seed_derives_future_history_with_identical_kernel_transitions() -> Fall
         );
     }
     let mut borrowed = Kernel::create(
-        &config,
+        config,
         vec![SymbolSource {
             symbol: Symbol::BTC,
             book: &complete,
@@ -104,7 +169,7 @@ fn owned_seed_derives_future_history_with_identical_kernel_transitions() -> Fall
         None,
     )?;
     let mut owned = Kernel::create_owned(
-        &config,
+        config,
         vec![OwnedSymbolSource {
             symbol: Symbol::BTC,
             book: seed,
@@ -124,7 +189,7 @@ fn owned_seed_derives_future_history_with_identical_kernel_transitions() -> Fall
         assert_eq!(actual, expected, "decision {:?}", step.batch.decision_at);
         assert_eq!(owned.chain(), borrowed.chain());
         if step.batch.decision_at == Ts(SYNTH_START + 8 * HOUR + MINUTE) {
-            restore_owned_history(&mut owned, step.batch.decision_at, &config)?;
+            restore_owned_history(&mut owned, step.batch.decision_at, config)?;
             assert_eq!(owned.chain(), borrowed.chain());
             assert_eq!(
                 owned.state().build_summary(),
@@ -147,19 +212,13 @@ fn owned_seed_derives_future_history_with_identical_kernel_transitions() -> Fall
             }
         }
     }
-    for (tf, hour) in [("H1", 1), ("H1", 32), ("H4", 4), ("H4", 32)] {
-        assert!(
-            mapped.contains(&(tf.into(), Ts(SYNTH_START + hour * HOUR))),
-            "new {tf} close at +{hour}h must apply a nonempty real map"
-        );
-    }
     assert!(level_events > 0, "actual LSM transitions must be exercised");
     assert_eq!(
         owned.state().build_summary(),
         borrowed.state().build_summary()
     );
     assert!(owned.quarantined().is_empty());
-    Ok(())
+    Ok(mapped)
 }
 
 fn restore_owned_history(kernel: &mut Kernel<'_>, at: Ts, config: &KernelConfig) -> Fallible<()> {
@@ -183,16 +242,26 @@ fn restore_owned_history(kernel: &mut Kernel<'_>, at: Ts, config: &KernelConfig)
             budget,
         )?;
         let producer_at = current.read_applied_at().ok_or("producer cut")?;
+        let m15 = current.is_tracking_m15().then_some(Tf::M15);
         let mut bars = Vec::new();
-        for tf in MAP_TFS {
+        for tf in MAP_TFS.into_iter().chain(m15) {
             bars.extend_from_slice(current.read_retained_bars(tf)?);
         }
-        let mut cumulative = MapStream::new(
-            symbol.symbol,
-            config.tick,
-            &config.policies.map,
-            symbol.limits,
-        )?;
+        let mut cumulative = if m15.is_some() {
+            MapStream::create_with_m15(
+                symbol.symbol,
+                config.tick,
+                &config.policies.map,
+                symbol.limits,
+            )?
+        } else {
+            MapStream::new(
+                symbol.symbol,
+                config.tick,
+                &config.policies.map,
+                symbol.limits,
+            )?
+        };
         cumulative.apply_closed(&bars, producer_at)?;
         let counts = cumulative.measure_book();
         assert!(

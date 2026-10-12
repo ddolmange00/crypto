@@ -1,5 +1,10 @@
 //! Exact append-only series state. Restoring keeps original indices; derived close/run metadata
 //! is rebuilt from complete retained bars, never from a truncated or rebased tail.
+//!
+//! The set is the five map timeframes in `TFS` order, then a sixth 15m entry only when the set
+//! owns a 15m series (D-50, `super` module docs). A set without 15m captures exactly the five
+//! entries it always did, so its snapshot bytes and hashes are unchanged; restoring five entries
+//! yields a set without 15m.
 use crypto_domain::snapshot::SnapshotLimits;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +43,7 @@ impl OwnedSeriesSet {
             series: self
                 .0
                 .iter()
+                .chain(self.1.as_ref())
                 .map(|series| OwnedSeriesSnapshot {
                     tf: series.tf,
                     bars: series.bars.clone(),
@@ -60,13 +66,16 @@ impl OwnedSeriesSet {
         max_bars_per_tf: usize,
         budget: SnapshotLimits,
     ) -> Result<Self, ProducerError> {
+        // Five map timeframes, then 15m only for a set that owned one (module docs).
+        let m15 = (snapshot.series.len() == TFS.len() + 1).then_some(Tf::M15);
+        let order: Vec<Tf> = TFS.into_iter().chain(m15).collect();
         require(
-            snapshot.series.len() == TFS.len(),
-            "series snapshot requires five timeframes",
+            snapshot.series.len() == order.len(),
+            "series snapshot requires five timeframes (and 15m when owned)",
         )?;
         let mut entries = snapshot.series.len();
         let mut bytes = 0usize;
-        for (series, tf) in snapshot.series.iter().zip(TFS) {
+        for (series, tf) in snapshot.series.iter().zip(order) {
             require(series.tf == tf, "series snapshot timeframe order mismatch")?;
             require(
                 series.bars.len() <= max_bars_per_tf,
@@ -95,7 +104,7 @@ impl OwnedSeriesSet {
             entries <= budget.max_entries && bytes <= budget.max_string_bytes,
             "series snapshot budget exceeded",
         )?;
-        let mut restored = Vec::with_capacity(TFS.len());
+        let mut restored = Vec::with_capacity(snapshot.series.len());
         for series in snapshot.series {
             restored.push(restore_series(
                 series,
@@ -105,10 +114,14 @@ impl OwnedSeriesSet {
                 budget.max_entries,
             )?);
         }
+        let m15 = match m15 {
+            Some(_) => restored.pop(),
+            None => None,
+        };
         let series = restored.try_into().map_err(|_| ProducerError::Replay {
             rule: "series snapshot timeframe count mismatch",
         })?;
-        Ok(Self(series))
+        Ok(Self(series, m15))
     }
 }
 

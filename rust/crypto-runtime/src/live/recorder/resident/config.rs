@@ -201,7 +201,8 @@ impl ResidentConfig {
             || self
                 .stfs
                 .iter()
-                // 15m (D-50) is replay-only: the owned history stream has no 15m series.
+                // Base lanes only. A 15m lane is opt-in per package binding (D-50): the resident
+                // adds it from the registry's active `scenario_tfs` (`compute_run_stfs`).
                 .any(|tf| !matches!(tf, Tf::H1 | Tf::H4 | Tf::D1))
             || self.trend_bars == 0
             || self.tick_e8 <= 0

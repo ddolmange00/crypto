@@ -1,6 +1,10 @@
 //! Incremental counterpart of MapReplay, sharing the same producer formulas and ZoneBook.
 //! Owns bounded confirmed TF history and advances only newly closed bars. Corrections and a
 //! rolling history-origin change require explicit reconstruction, never silent stale output.
+//!
+//! 15m (STRATEGY D-50): [`MapStream::create_with_m15`] also accepts 15m bars and produces 15m
+//! pivots (lifetime `map.m15.lookback` + one 15m bar, `super` module decision 7) for a run with a
+//! 15m sTF. [`MapStream::new`] refuses 15m bars as before; its state and snapshot are unchanged.
 mod series;
 mod snapshot;
 mod timeline;
@@ -47,6 +51,29 @@ impl<'a> MapStream<'a> {
         limits: StreamLimits,
     ) -> Result<Self, ProducerError> {
         validate_policy(policy)?;
+        let series = OwnedSeriesSet::new(policy.atr_period)?;
+        Self::create(symbol, tick, policy, limits, series)
+    }
+
+    /// A stream that also owns a 15m series (module docs; 15m sTF only).
+    pub fn create_with_m15(
+        symbol: Symbol,
+        tick: Px,
+        policy: &'a MapPolicy,
+        limits: StreamLimits,
+    ) -> Result<Self, ProducerError> {
+        validate_policy(policy)?;
+        let series = OwnedSeriesSet::create_with_m15(policy.atr_period)?;
+        Self::create(symbol, tick, policy, limits, series)
+    }
+
+    fn create(
+        symbol: Symbol,
+        tick: Px,
+        policy: &'a MapPolicy,
+        limits: StreamLimits,
+        series: OwnedSeriesSet,
+    ) -> Result<Self, ProducerError> {
         if tick.0 <= 0 {
             return Err(ProducerError::Tick { tick });
         }
@@ -67,7 +94,7 @@ impl<'a> MapStream<'a> {
             tick,
             policy,
             limits,
-            series: OwnedSeriesSet::new(policy.atr_period)?,
+            series,
             timeline: DeltaTimeline::default(),
             book: ZoneBook::new(symbol, policy),
             at: None,
@@ -169,6 +196,12 @@ impl<'a> MapStream<'a> {
     }
     pub fn retained_bars(&self) -> usize {
         self.series.len()
+    }
+
+    /// The stream owns a 15m series (built with [`MapStream::create_with_m15`] or restored from a
+    /// snapshot that held one).
+    pub fn is_tracking_m15(&self) -> bool {
+        self.series.is_tracking_m15()
     }
 
     /// Release rebuildable producer revision prefixes after the caller has finished old-cut

@@ -83,12 +83,23 @@ impl DeltaTimeline {
                 } else if let (MemberSource::SwingPivot, Some(end)) =
                     (observation.key.source, observation.retires_at)
                 {
-                    // 15m pivot lifetime (`super::super` module decision 7). The resident stream
-                    // receives no 15m bars today (`series::TFS`), so this is never reached there.
+                    // 15m pivot lifetime (`super::super` module decision 7): only a stream that
+                    // owns a 15m series (`MapStream::create_with_m15`) has such a pivot.
                     self.scheduled.entry(end).or_default().push(observation.key);
                 }
             }
         }
+        // The batch API files a 15m pivot's retirement at its `retires_at`, normally after this
+        // decision time; that retirement is scheduled above, so the emptied future batch is
+        // dropped (it would otherwise fall outside the decision interval). Without 15m every
+        // batch is due by `at` and nothing is dropped.
+        batches.retain(|due, batch| {
+            *due <= at
+                || !(batch.arrivals.is_empty()
+                    && batch.bar_closes.is_empty()
+                    && batch.retirements.is_empty()
+                    && batch.unscaled == 0)
+        });
         for tf in PIVOT_TFS {
             let source = series.get(tf)?;
             let first = after.map_or(0, |cut| source.closed_count(cut));

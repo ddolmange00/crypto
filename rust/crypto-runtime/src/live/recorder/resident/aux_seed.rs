@@ -142,7 +142,8 @@ impl OriginalAuxiliaryInputs {
         )
     }
 
-    /// Recover provider selection from the authenticated original registry, never today's files.
+    /// Recover provider selection and the run's sTF lanes from the authenticated original
+    /// registry, never today's files.
     pub(crate) fn read_artifact_selected(
         spec: &mut KernelRunSpec,
         root: &Path,
@@ -216,6 +217,9 @@ impl OriginalAuxiliaryInputs {
                 setup.read_selected_context_providers().map_err(refuse)?,
             )
             .apply(&mut spec.policies.context);
+            // The run's lanes come from the same authenticated original registry (D-50: an
+            // active binding's `scenario_tfs` adds its sTF; a 1H · 4H registry changes nothing).
+            spec.stfs = setup.compute_run_stfs(&spec.stfs);
         }
         let (macro_ctx, text_ctx, options_ctx, cross_venue_ctx) = saved.contexts.restore(
             spec.policies.context,

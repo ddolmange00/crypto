@@ -1,4 +1,11 @@
 //! Owned bounded bars and append-only indices. Views borrow metadata; no historical ATR rebuild.
+//!
+//! 15m (STRATEGY D-50): a set built with [`OwnedSeriesSet::create_with_m15`] also owns an
+//! append-only 15m series (the resident's 15m lane, its 15m pivots). A set built with
+//! [`OwnedSeriesSet::new`] owns none and refuses 15m bars as before (`NotMapTf`). The 15m series is
+//! bounded exactly like the other timeframes: by the caller's `max_bars_per_tf` (a full series
+//! refuses and requires a rebase), never trimmed — pivot, reaction and held cursors are absolute
+//! indices into it, and restore re-derives every ATR from its first bar.
 use std::borrow::Cow;
 
 use crypto_domain::bar::Bar;
@@ -99,11 +106,12 @@ impl OwnedSeries {
     }
 }
 
-pub(super) struct OwnedSeriesSet([OwnedSeries; 5]);
+/// The five map series and, for a 15m sTF only, the 15m series (module docs).
+pub(super) struct OwnedSeriesSet([OwnedSeries; 5], Option<OwnedSeries>);
 
 impl OwnedSeriesSet {
     pub(super) fn release(&mut self) {
-        for series in &mut self.0 {
+        for series in self.0.iter_mut().chain(self.1.as_mut()) {
             series.bars = Vec::new();
             series.closes = Vec::new();
             series.atr = Vec::new();
@@ -112,13 +120,28 @@ impl OwnedSeriesSet {
     }
 
     pub(super) fn new(period: u32) -> Result<Self, ProducerError> {
-        Ok(Self([
-            OwnedSeries::new(Tf::MO1, period)?,
-            OwnedSeries::new(Tf::W1, period)?,
-            OwnedSeries::new(Tf::D1, period)?,
-            OwnedSeries::new(Tf::H4, period)?,
-            OwnedSeries::new(Tf::H1, period)?,
-        ]))
+        Ok(Self(
+            [
+                OwnedSeries::new(Tf::MO1, period)?,
+                OwnedSeries::new(Tf::W1, period)?,
+                OwnedSeries::new(Tf::D1, period)?,
+                OwnedSeries::new(Tf::H4, period)?,
+                OwnedSeries::new(Tf::H1, period)?,
+            ],
+            None,
+        ))
+    }
+
+    /// The five map series and an empty 15m series (module docs).
+    pub(super) fn create_with_m15(period: u32) -> Result<Self, ProducerError> {
+        let mut set = Self::new(period)?;
+        set.1 = Some(OwnedSeries::new(Tf::M15, period)?);
+        Ok(set)
+    }
+
+    /// The set owns a 15m series (built with [`OwnedSeriesSet::create_with_m15`]).
+    pub(super) fn is_tracking_m15(&self) -> bool {
+        self.1.is_some()
     }
 
     pub(super) fn append(
@@ -130,20 +153,32 @@ impl OwnedSeriesSet {
         cap: usize,
     ) -> Result<(), ProducerError> {
         for bar in bars {
-            let slot = TFS
-                .iter()
-                .position(|tf| *tf == bar.tf)
-                .ok_or(ProducerError::NotMapTf { tf: bar.tf })?;
-            self.0[slot].append(bar, symbol, at, after, cap)?;
+            let series = match TFS.iter().position(|tf| *tf == bar.tf) {
+                Some(slot) => &mut self.0[slot],
+                // 15m only on a set that owns it (module docs).
+                None => self
+                    .1
+                    .as_mut()
+                    .filter(|m15| m15.tf == bar.tf)
+                    .ok_or(ProducerError::NotMapTf { tf: bar.tf })?,
+            };
+            series.append(bar, symbol, at, after, cap)?;
         }
         Ok(())
     }
 
     pub(super) fn view(&self, at: Ts) -> SeriesSet<'_> {
-        SeriesSet::from_series(std::array::from_fn(|i| self.0[i].view(at)))
+        SeriesSet::from_series(
+            std::array::from_fn(|i| self.0[i].view(at)),
+            self.1.as_ref().map(|m15| m15.view(at)),
+        )
     }
 
     pub(super) fn len(&self) -> usize {
-        self.0.iter().map(|s| s.bars.len()).sum()
+        self.0
+            .iter()
+            .chain(self.1.as_ref())
+            .map(|s| s.bars.len())
+            .sum()
     }
 }
