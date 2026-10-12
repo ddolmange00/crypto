@@ -127,6 +127,8 @@ pub(crate) struct PostedStage {
     pub geometry: EpisodeGeom,
     /// D-53 SCOUT ladder leg ([`LadderSlot::SINGLE`] for every other stage and the one-leg arm).
     pub ladder: LadderSlot,
+    /// D-54 size tier of the qualified stage; scales R0_plan when this stage opens the campaign.
+    pub score_tier: crypto_scenario::score::SizeTier,
 }
 
 /// An approved increase for ⑩.

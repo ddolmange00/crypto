@@ -487,6 +487,9 @@ impl StepCampaign<'_> {
                     limit_px,
                     geometry: candidate.ctx.geometry,
                     ladder: LadderSlot::SINGLE,
+                    score_tier: candidate
+                        .score_tier
+                        .unwrap_or(crypto_scenario::score::SizeTier::Base),
                 };
                 post_scout_ladder(&candidate, leg1)
             }
