@@ -110,7 +110,11 @@ use crate::strategy_registry::bootstrap::RegistrySetup;
 // T1 view (SB/RF approach-origin T1) manages against the card's T1, never the entry anchor; such a
 // target is PROVISIONAL for PYRAMID and counts as reached by price. Trend (D-46): a 1-bar hole no
 // longer cuts the EMA/slope/ER run; W1 EMAs warm up over 1 × period.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v59";
+// v60: a level event's own view anchors the card (D-47); member bands follow the member TF and a
+// view is at most 1·A_s wide (D-48); a lane armed by an approach / touch creates its card in that
+// minute from the last close's context (D-49); M15 is an opt-in scenario TF (D-50); a package may
+// take T1 = the next zone of any grade (D-51); elapsed bars alone never fire the checkpoint (D-52).
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v60";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

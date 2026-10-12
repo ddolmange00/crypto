@@ -6,14 +6,14 @@ title = "단기 구간 반전 — 1H 구간 근처 장전, 닿고 5m 거부봉·
 lifecycle = "DRAFT"
 
 [compatibility]
-engine_versions = ["crypto-runtime.kernel.v59"]
+engine_versions = ["crypto-runtime.kernel.v60"]
 [compatibility.primitives]
-MAP = "map:v3_initial:crypto-runtime.kernel.v59"
-LSM = "lsm:v3_initial:crypto-runtime.kernel.v59"
-TREND = "trend:v3_initial:crypto-runtime.kernel.v59"
-SCENARIO = "scenario:v3_initial:crypto-runtime.kernel.v59"
-ENTRY = "entry:v3_initial:crypto-runtime.kernel.v59"
-MANAGEMENT = "campaign:v3_initial:crypto-runtime.kernel.v59"
+MAP = "map:v3_initial:crypto-runtime.kernel.v60"
+LSM = "lsm:v3_initial:crypto-runtime.kernel.v60"
+TREND = "trend:v3_initial:crypto-runtime.kernel.v60"
+SCENARIO = "scenario:v3_initial:crypto-runtime.kernel.v60"
+ENTRY = "entry:v3_initial:crypto-runtime.kernel.v60"
+MANAGEMENT = "campaign:v3_initial:crypto-runtime.kernel.v60"
 RECIPE_ADAPTER = "crypto.v3.recipe_adapter.v1"
 
 [scope]
