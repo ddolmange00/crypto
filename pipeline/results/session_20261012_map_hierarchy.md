@@ -268,3 +268,11 @@ crypto-2d 추세 로직 점검 §4 결정 6건 검토:
 - **안전 감사 S2-2 결정 — near_major = MAJOR ∧ blocking 유지**: D-45 뒤 비-blocking MAJOR는 촘촘해 near_major가 거의 늘 참이 되므로 장애물 집합만 센다. STATE-01 ② 문장·`location.rs` 주석을 맞춤.
 - 시험: crypto-map 110/110 통과(새 2건: 결손 1봉 → UP 유지·이어 읽기 끄면 UNKNOWN·2봉 구멍 → UNKNOWN, W1 110주 → UP·3배면 UNKNOWN), clippy 통과. 정책 필드 2개는 직렬화되어 config hash가 바뀐다(엔진 버전과 함께 새 genesis).
 - 같은 엔진 v59에 넣었다(상주 새 genesis 1회).
+
+## 20. 배포 기록(v59 → 상주, 정민님 "반영해서 올려놔"·"필요하면 해제해도 좋다", 2026-10-12)
+
+- **브랜치**: `v3/map-hierarchy-v59` = 4ca982bd(엔진) · a13f5ce6(후보 9종) · e4b443c1·2e8d163d(9f 커밋 병합, 2959ff9c까지) · 6c564c2d(i47 지문: trend 해시만 의도 변경, map 해시는 v47 캡처와 바이트 동일 = D-45 기본값 비직렬화 확인).
+- **사전 시험(16:38~16:48)**: check 통과, crypto-map·crypto-scenario, runtime 4개 대상까지 진행. 16:46 `kernel_book_partial`이 시험 5건을 병렬로 돌려 5.7 GB를 써 호스트 여유가 385 MB로 떨어졌다(stockbot Shadow 실가동 중). 그 프로세스와 실행 전체를 중단했다. 남은 대상은 `C:/pt/hier_ab/v59_tests_serial.ps1`(--test-threads=1, 2.5 GB 미만이면 시험 프로세스 중단)로 공동 큐 ③ 차례에 돈다.
+- **호스트 공동 큐(stockbot-v3-46 조율)**: ① stockbot SB-11 → ② stockbot 러너 측정 → ③ 이 세션 남은 시험 → ④ stockbot → ⑤ 이 세션 release 빌드(-j2) → ⑥·⑦ stockbot. 22:00~23:00은 비운다. 각 차례 전 여유 ≥4 GB를 확인하고 시작·끝을 한 줄로 알린다.
+- **Tape 원본 첫 삭제(05:07) 확인과의 관계**: 10-12 05:07 `maintain --once`는 `source_removals=0`이었다. 현 계보 Tape job 11건이 `NATIVE_TAPE_RETIREMENT_PROOF_REQUIRED`로 거절됐다. 이 거절은 `crypto-store/src/retention/removal.rs` `require_generic_removal_authority`가 store h 원본 Tape를 **무조건** 막는 설계다(02ba37c1, 10-07부터; "future native retirement API" 미구현). 이 증명을 만드는 코드가 없으므로 10-13 05:07도 v58·v59, 보관 이동 여부와 무관하게 같은 거절이 예상된다. 따라서 v59 새 genesis가 그 확인을 망가뜨리지 않는다. Tape 원본 삭제는 native retirement API 구현이 선행 조건이다(별도 작업, 이 배포 범위 밖).
+- **배포 절차(⑤ 뒤)**: release `--features live` 빌드(C:/pt/target_wt) → `./ctl bot stop --backend native` → `rust/target/release/crypto-runtime.exe` 백업 → `data/runtime_v3/{ledger.sqlite3*, checkpoints, tape, readmodel}`을 `data/runtime_v3_archive/v58_20261012a/`로 이동(삭제 0, README) → 새 exe → `./ctl bot start --backend native` → seed 2026-10-06부터 실시간까지 따라잡기 확인(마지막 start 마커 뒤 로그만) → `./ctl bot kill-clear --backend native --reason ...`(genesis부터 KILL_ENTRIES였음).
