@@ -112,6 +112,22 @@ fn original_map_attributes_are_unknown_and_partial_upgrade_is_refused()
             .code,
         "SCHEMA_UNSUPPORTED"
     );
+    // A view-only generation from before the trend rows: every appended attribute is null.
+    fixture.publish_axis("map", 4, "1", "readmodel.map.v1", Some(11))?;
+    let views_only = reader.load("map")?;
+    assert_eq!(views_only.generation, 4);
+    for column in &columns("map").ok_or("schema")?[11..] {
+        assert!(views_only.rows[0][column.name].is_null());
+    }
+    fixture.publish_axis("map", 5, "1", "readmodel.map.v1", Some(12))?;
+    assert_eq!(
+        reader
+            .load("map")
+            .err()
+            .ok_or("partial trend upgrade accepted")?
+            .code,
+        "SCHEMA_UNSUPPORTED"
+    );
     Ok(())
 }
 #[test]

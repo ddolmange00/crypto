@@ -66,12 +66,24 @@ async function loadFeed(D) {
 }
 
 // TF-specific views carry distinct geometry and lifecycle even when their level_id matches.
+// Map rows without `kind` come from generations before the trend rows: they are views.
 export function engineLevels(rows, s) {
-  return rows.filter(r => r.symbol === s && r.lo_e8 != null && r.hi_e8 != null)
+  return rows.filter(r => r.symbol === s && (r.kind ?? 'VIEW') === 'VIEW' && r.lo_e8 != null && r.hi_e8 != null)
     .map(r => ({ key: r.key, view_id: r.view_id, tf: r.tf, lo: e8(r.lo_e8), hi: e8(r.hi_e8),
       grade: r.grade ?? null, blocking: r.blocking ?? null, phase: r.phase,
       relative_position: r.relative_position ?? null, source_ref: r.source_ref }))
     .sort((a, b) => a.lo - b.lo || a.key.localeCompare(b.key));
+}
+
+// Engine trend facts per scenario lane (H1·H4): the lane's last native observation as projected.
+// No rows = the runtime that wrote this generation does not project trend yet.
+export function engineTrend(rows, s) {
+  return rows.filter(r => r.symbol === s && r.kind === 'TREND')
+    .map(r => ({ tf: r.tf, status: r.status ?? 'MISSING', reason: r.reason ?? null,
+      direction: r.direction ?? null, health: r.health ?? null, maturity: r.maturity ?? null, hazard: r.hazard ?? null,
+      mapBias: r.map_bias ?? null, mapBiasSource: r.map_bias_source ?? null, flow: r.flow ?? null, nearMajor: r.near_major ?? null,
+      roomUp: e8(r.room_up_atr_e8), roomDown: e8(r.room_down_atr_e8), at: r.available_at_us ?? null, validUntil: r.valid_until_us ?? null }))
+    .sort((a, b) => String(a.tf).localeCompare(String(b.tf)));
 }
 
 function liveFromDerivs(rows, s) {
@@ -115,6 +127,7 @@ export async function refreshLive(D) {
     S.priceBasis = sum?.price_basis ?? 'DESK_FEED';
     S.priceAt = sum?.price_as_of_us ?? null;
     S.levels = engineLevels(A.map.rows, s);
+    S.trend = engineTrend(A.map.rows, s);
     Object.assign(S, liveFromDerivs(A.derivs.rows, s));
     if (S.hier) S.hier.n_engine_near = S.levels.filter((z) => S.price && z.lo < S.price * 1.03 && z.hi > S.price * 0.97).length;
   }

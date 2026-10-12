@@ -225,6 +225,7 @@ pub(crate) struct OriginalRecipeCatalog {
     packages: Vec<CompiledPackage>,
 }
 #[derive(serde::Serialize)]
+#[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
 pub(crate) struct RecipeCatalogCapture<'a> {
     packages: Vec<(
         &'a crypto_scenario::recipe::RecipePackage,
@@ -233,6 +234,7 @@ pub(crate) struct RecipeCatalogCapture<'a> {
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
 pub(crate) struct RecipeCatalogSnapshot {
     packages: Vec<(
         crypto_scenario::recipe::RecipePackage,
@@ -259,6 +261,7 @@ pub(crate) fn load_original_recipe_catalog(
     Ok(OriginalRecipeCatalog { packages })
 }
 impl OriginalRecipeCatalog {
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
     pub(crate) fn capture(&self) -> RecipeCatalogCapture<'_> {
         RecipeCatalogCapture {
             packages: self
@@ -307,6 +310,7 @@ impl OriginalRecipeCatalog {
     }
 }
 impl RecipeCatalogSnapshot {
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
     pub(crate) fn restore(self) -> Result<OriginalRecipeCatalog, RecipeCliError> {
         let refuse = |e: &dyn std::fmt::Display| RecipeCliError::Refused {
             dir: "original recipe catalog".into(),

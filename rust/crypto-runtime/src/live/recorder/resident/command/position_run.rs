@@ -569,6 +569,7 @@ pub(in crate::live::recorder) fn arm_restart_catchup(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn try_resume_positions(
     command: &ResidentRunCommand,
     config: &ResidentConfig,

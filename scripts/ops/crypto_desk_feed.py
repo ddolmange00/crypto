@@ -65,15 +65,24 @@ def read_json(path: Path):
         return None
 
 
+# ── units ──
+def real_units(name: str, dtype: pl.DataType) -> pl.Expr:
+    """Lake `*_e8` columns come in two encodings: Int64 = value × 1e8 (prices, funding, ratios) and
+    Decimal(38, 8) = the value itself (volumes, OI, CVD). Dividing a Decimal column by 1e8 made every
+    lake-sourced volume/OI 1e8× too small (2026-10-12, crypto-a6 finding)."""
+    expr = pl.col(name).cast(pl.Float64)
+    return expr if isinstance(dtype, pl.Decimal) else expr.truediv(1e8)
+
+
 # ── bars ──
 def scan_bars(sym: str, since: datetime) -> pl.DataFrame:
     files = sorted(glob.glob(str(LAKE / "binance_um" / sym / "bars_1m" / "**" / "*.parquet"), recursive=True))
     lf = pl.scan_parquet(files).select(["open_time", "revision", "open_e8", "high_e8", "low_e8", "close_e8", "volume_e8", "taker_buy_volume_e8"])
     df = lf.filter(pl.col("open_time") >= since).collect().sort(["open_time", "revision"]).unique("open_time", keep="last").sort("open_time")
     return df.select(pl.col("open_time").dt.epoch("s").alias("t"),
-                     *(pl.col(f"{c}_e8").cast(pl.Float64).truediv(1e8).alias(c) for c in ("open", "high", "low", "close")),
-                     pl.col("volume_e8").cast(pl.Float64).truediv(1e8).alias("v"),
-                     pl.col("taker_buy_volume_e8").cast(pl.Float64).truediv(1e8).alias("tb"))
+                     *(real_units(f"{c}_e8", df.schema[f"{c}_e8"]).alias(c) for c in ("open", "high", "low", "close")),
+                     real_units("volume_e8", df.schema["volume_e8"]).alias("v"),
+                     real_units("taker_buy_volume_e8", df.schema["taker_buy_volume_e8"]).alias("tb"))
 
 
 def public_klines(sym: str, start_s: int, end_s: int) -> list[list]:
@@ -123,7 +132,7 @@ def lake_series(sym: str, ds: str, col: str, since: datetime) -> list[list]:
         return []
     d = pl.scan_parquet(files).select(["open_time", "revision", col]).filter(pl.col("open_time") >= since).collect()
     d = d.sort(["open_time", "revision"]).unique("open_time", keep="last").sort("open_time")
-    return [[int(t), float(x) / 1e8] for t, x in d.select(pl.col("open_time").dt.epoch("s"), pl.col(col).cast(pl.Float64)).iter_rows() if x is not None]
+    return [[int(t), float(x)] for t, x in d.select(pl.col("open_time").dt.epoch("s"), real_units(col, d.schema[col])).iter_rows() if x is not None]
 
 
 def fast_symbol(sym: str) -> dict:

@@ -328,6 +328,7 @@ fn validate_native_readiness(kernel: &Kernel<'_>, config: &KernelConfig) -> Fall
     let seen = views
         .rows
         .iter()
+        .filter(|row| row.get("kind").and_then(|kind| kind.as_str()) == Some("VIEW"))
         .filter_map(|row| row.get("symbol")?.as_str())
         .map(Symbol::parse)
         .collect::<Result<BTreeSet<_>, _>>()?;

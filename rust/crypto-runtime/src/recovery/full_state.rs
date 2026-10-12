@@ -28,6 +28,7 @@ pub struct CheckpointRecovery<'a> {
     pub read_control: CheckpointReadControl,
 }
 
+#[cfg_attr(not(feature = "live"), expect(dead_code))] // Read_control and quote_capture are read only by live recovery (live/recorder/checkpoint/recovery/wal.rs, resident/command).
 pub struct FullRecovered<'a> {
     pub kernel: Kernel<'a>,
     pub completed_steps: u64,

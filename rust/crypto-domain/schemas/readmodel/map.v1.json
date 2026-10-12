@@ -70,6 +70,96 @@
         "string",
         "null"
       ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "direction": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "health": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "maturity": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hazard": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "map_bias": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "map_bias_source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "flow": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "near_major": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "room_up_atr_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "room_down_atr_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "available_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "valid_until_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }

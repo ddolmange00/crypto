@@ -14,6 +14,7 @@ mod derivatives;
 mod orders;
 mod retained_entry;
 mod scenario_candidates;
+mod trend;
 
 #[derive(Default)]
 struct RowBuffer {
@@ -213,7 +214,8 @@ impl Kernel<'_> {
                 json!({"key":symbol,"kind":"SUMMARY","symbol":symbol,"price_e8":trade.map(|fact|fact.price.0.to_string()).or_else(||latest.map(|bar|bar.close.0.to_string())),"price_basis":if trade.is_some(){Some("TRADE_PRINT")}else if latest.is_some(){Some("LAST_1M_CLOSE")}else{None},"price_as_of_us":trade.map(|fact|fact.trade_time.0).or_else(||close.map(|v|v.0)),"last_close_us":close.map(|close| close.0),"open_cards":lane.open_card_count() as u64,"status":if self.quarantined().contains(&lane.symbol()) {"QUARANTINED"} else if latest.is_some() || trade.is_some() {"READY"} else {"MISSING"}}),
             )?;
             self.append_chart_projection(rows, lane, &symbol, at, policy)?;
-            for view_lane in lane.lanes() {
+            let lanes = lane.lanes();
+            for view_lane in &lanes {
                 if let Some(views) = view_lane.views {
                     for entry in &views.views {
                         let view = &entry.view;
@@ -224,11 +226,13 @@ impl Kernel<'_> {
                         append(
                             rows,
                             "map",
-                            json!({"key":format!("{symbol}:{:?}:{}",view_lane.stf,serde_json::to_string(&view.view_id).map_err(refuse)?),"symbol":symbol,"tf":format!("{:?}",view_lane.stf),"view_id":serde_json::to_string(&view.view_id).map_err(refuse)?,"phase":phase,"lo_e8":view.lo.0.to_string(),"hi_e8":view.hi.0.to_string(),"source_ref":format!("map:{}",lane.map_revision()),"grade":format!("{:?}",view.grade),"blocking":view.blocking,"relative_position":format!("{:?}",view.relative_position)}),
+                            json!({"key":format!("{symbol}:{:?}:{}",view_lane.stf,serde_json::to_string(&view.view_id).map_err(refuse)?),"symbol":symbol,"tf":format!("{:?}",view_lane.stf),"view_id":serde_json::to_string(&view.view_id).map_err(refuse)?,"phase":phase,"lo_e8":view.lo.0.to_string(),"hi_e8":view.hi.0.to_string(),"source_ref":format!("map:{}",lane.map_revision()),"grade":format!("{:?}",view.grade),"blocking":view.blocking,"relative_position":format!("{:?}",view.relative_position),"kind":"VIEW"}),
                         )?;
                     }
                 }
             }
+            // Every lane, with or without a view set: a symbol with no map still says why.
+            trend::append_trend_rows(rows, &symbol, &lanes, at)?;
             if let Some(book) = reading.book {
                 for (side, levels) in [("BID", &book.bids), ("ASK", &book.asks)] {
                     for (index, level) in levels.iter().enumerate() {

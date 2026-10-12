@@ -13,8 +13,8 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
   <div class="grid brief">
     <div class="col">
       <div class="regime-head" id="regimeHead"><div class="fx-css"></div><canvas id="fxRegime"></canvas>
-        <div class="pn-h" style="margin-bottom:8px"><h2>시장 국면</h2><span class="meta">BTC 단기·중기·장기 점수 = 관찰 종합 해석 <span class="calc">시안 계산</span></span></div>
-        <p class="verdict" id="briefVerdict"></p>
+        <div class="pn-h" style="margin-bottom:8px"><h2>시장 국면</h2><span class="meta">BTC 엔진 추세(readmodel) · 롱숏비 포지셔닝(미검증) · 합산 롱/숏 점수 없음(10-12 예측력 조사)</span></div>
+        <div class="verdict" id="briefVerdict"></div>
         <div class="regime" id="regime" style="margin-top:10px"></div>
       </div>
       <div class="pn"><div class="pn-h"><h2>주요 심볼</h2><span class="meta">행을 누르면 오른쪽 서랍</span></div>
@@ -56,8 +56,7 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
       </div>
       <div class="ovs" id="ovs" role="group" aria-label="차트 겹쳐 보기"></div>
       <div class="chartbox" id="mainChart"><span class="sublabel" id="mainLabel"></span><span class="patlabel" id="patLabel" hidden></span>
-        <span class="sublabel" id="paneVol" style="top:59.5%"></span><span class="sublabel" id="paneOi" style="top:72.5%"></span><span class="sublabel" id="paneFund" style="top:85.5%"></span>
-        <i class="psep" style="top:59%"></i><i class="psep" style="top:72%"></i><i class="psep" style="top:85%"></i></div>
+        <span class="sublabel" id="paneVol" hidden></span><span class="sublabel" id="paneOi" hidden></span><span class="sublabel" id="paneFund" hidden></span></div>
       <p class="faint" style="font-size:12px" id="dataNote"></p>
     </div>
     <aside class="col" style="gap:14px">
