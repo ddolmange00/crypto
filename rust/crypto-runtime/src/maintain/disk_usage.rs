@@ -153,6 +153,7 @@ fn is_archive_location(location: &str, prefix: &str) -> bool {
 }
 
 /// Resolve the same archive-tier declaration as the storage census, without scanning disk.
+#[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident checkpoint retention (live/recorder/resident/command/checkpoint_*.rs, services/retention.rs).
 pub(crate) fn read_archive_root(
     stores: &[StoreSpec],
     repo_root: &Path,

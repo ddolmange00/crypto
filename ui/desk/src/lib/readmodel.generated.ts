@@ -377,6 +377,21 @@ export interface MapRow {
   grade?: string | null
   blocking?: boolean | null
   relative_position?: string | null
+  kind?: string | null
+  direction?: string | null
+  health?: string | null
+  maturity?: string | null
+  hazard?: string | null
+  map_bias?: string | null
+  map_bias_source?: string | null
+  flow?: string | null
+  near_major?: boolean | null
+  room_up_atr_e8?: string | null
+  room_down_atr_e8?: string | null
+  available_at_us?: number | null
+  valid_until_us?: number | null
+  status?: string | null
+  reason?: string | null
 }
 
 export interface OrdersRow {

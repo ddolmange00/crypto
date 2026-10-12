@@ -93,6 +93,9 @@ const ASSETS: &[Column] = &[
     text("price_basis"),
     integer("price_as_of_us"),
 ];
+/// Append-only: the surface still reads the original 8- and 11-column generations
+/// (missing attributes surface as null). `kind` = VIEW (level view) | TREND (the lane's
+/// last trend observation; null in older files = VIEW).
 const MAP: &[Column] = &[
     text("key"),
     text("symbol"),
@@ -105,6 +108,21 @@ const MAP: &[Column] = &[
     text("grade"),
     boolean("blocking"),
     text("relative_position"),
+    text("kind"),
+    text("direction"),
+    text("health"),
+    text("maturity"),
+    text("hazard"),
+    text("map_bias"),
+    text("map_bias_source"),
+    text("flow"),
+    boolean("near_major"),
+    text("room_up_atr_e8"),
+    text("room_down_atr_e8"),
+    integer("available_at_us"),
+    integer("valid_until_us"),
+    text("status"),
+    text("reason"),
 ];
 const DERIVS: &[Column] = &[
     text("key"),

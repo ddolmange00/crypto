@@ -66,6 +66,7 @@ pub mod live_trades;
 pub mod macro_ctx;
 pub mod oi_aggregate_ctx;
 pub mod options_ctx;
+#[cfg_attr(not(feature = "live"), expect(dead_code))] // Original context capture/restore is used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
 pub(crate) mod original;
 pub mod sentiment_ctx;
 pub mod stats;

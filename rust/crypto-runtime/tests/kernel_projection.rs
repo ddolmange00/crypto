@@ -512,6 +512,28 @@ fn actual_kernel_bars_and_authority_project_without_mutating_native_owners() -> 
             .and_then(serde_json::Value::as_str)
             == Some("Entries")
     }));
+    let map = projections
+        .iter()
+        .find(|axis| axis.axis == "map")
+        .ok_or("map")?;
+    // No lane has closed yet: each configured sTF says so instead of lending a trend.
+    for tf in ["H1", "H4"] {
+        let key = format!("BTC:{tf}:TREND");
+        let row = map
+            .rows
+            .iter()
+            .find(|row| row.get("key").and_then(serde_json::Value::as_str) == Some(key.as_str()))
+            .ok_or("lane trend row")?;
+        assert_eq!(
+            row.get("kind").and_then(serde_json::Value::as_str),
+            Some("TREND")
+        );
+        assert_eq!(
+            row.get("status").and_then(serde_json::Value::as_str),
+            Some("MISSING")
+        );
+        assert!(row.get("direction").is_none_or(serde_json::Value::is_null));
+    }
     let interpretation = projections
         .iter()
         .find(|axis| axis.axis == "interpretation")

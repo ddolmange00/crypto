@@ -104,6 +104,7 @@ impl ActivationReceiptCache {
     }
 
     /// Positive original journal evidence suppresses retry but cannot attest its old Tape cut.
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident activation service and WAL recovery (live/recorder/resident/services/activation.rs, checkpoint/recovery).
     pub(crate) fn observe_journal_witness(
         &mut self,
         row: &ActivationInboxRow,
@@ -190,6 +191,7 @@ impl ActivationReceiptCache {
 
     /// Only the original verified reader calls this for covered or fully committed cuts.
     /// This proves consumption, without inventing a historical application receipt.
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident activation service and WAL recovery (live/recorder/resident/services/activation.rs, checkpoint/recovery).
     pub(crate) fn observe_consumed_step(&mut self, step: &TapeStep) -> Result<(), String> {
         for envelope in &step.batch.events {
             if let Some(crate::kernel::event::EventPayload::PackageActivation(request)) =
@@ -214,14 +216,17 @@ impl ActivationReceiptCache {
     }
 
     /// Called only for a fresh genesis or after the entire original prefix is verified.
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident activation service and WAL recovery (live/recorder/resident/services/activation.rs, checkpoint/recovery).
     pub(crate) fn confirm_complete_history(&mut self) {
         self.history_complete = !self.history_truncated;
     }
 
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident activation service and WAL recovery (live/recorder/resident/services/activation.rs, checkpoint/recovery).
     pub(crate) fn has_consumed_request(&self, hash: Digest32) -> bool {
         self.consumed.contains(&hash)
     }
 
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident activation service and WAL recovery (live/recorder/resident/services/activation.rs, checkpoint/recovery).
     pub(crate) fn history_is_complete(&self) -> bool {
         self.history_complete && !self.history_truncated
     }

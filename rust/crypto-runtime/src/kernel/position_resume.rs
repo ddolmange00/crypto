@@ -131,6 +131,7 @@ pub struct CurrentTrade {
 impl<'a> Kernel<'a> {
     /// Cold recovery has already reproduced and matched the durable cut prefix. At the
     /// authenticated Tape EOF, publish only its original queued rows in existing lane order.
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by live WAL adoption (live/recorder/checkpoint/recovery/wal.rs).
     pub(crate) fn flush_recovered_ledger(&mut self) -> Result<(), KernelError> {
         self.ledger.submit(Vec::new())?;
         Ok(())

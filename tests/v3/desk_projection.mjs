@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { axis, readDecisionBundle, refreshLive, engineLevels, SYMS } from '../../ui/desk/src/lib/data.js';
+import { axis, readDecisionBundle, refreshLive, engineLevels, engineTrend, SYMS } from '../../ui/desk/src/lib/data.js';
 import { readScenarioCards, readScenarioState, readScenarioEvaluations } from '../../ui/desk/src/lib/scenario-projection.js';
 
 const page = (url, total = 0, changes = {}) => {
@@ -58,6 +58,24 @@ test('same level in H1 and H4 preserves two view geometries, phase and blocking 
   assert.equal(levels.length, 2);
   assert.deepEqual(levels.find(z => z.tf === 'H1'), { key: 'h1', view_id: rows[0].view_id, tf: 'H1', lo: 1, hi: 2, phase: 'Held', blocking: false, grade: 'Minor', relative_position: null, source_ref: undefined });
   assert.equal(engineLevels([{ ...rows[0], blocking: undefined }], 'BTC')[0].blocking, null);
+});
+
+test('trend rows stay out of the level views and keep the lane facts, times and status as projected', () => {
+  const rows = [
+    { key: 'v', symbol: 'BTC', tf: 'H1', lo_e8: '100000000', hi_e8: '200000000', kind: 'VIEW' },
+    { key: 'old', symbol: 'BTC', tf: 'H4', lo_e8: '90000000', hi_e8: '210000000' },
+    { key: 'BTC:H4:TREND', symbol: 'BTC', tf: 'H4', kind: 'TREND', status: 'STALE', reason: 'LANE_CLOSE_OVERDUE', direction: 'Range', health: 'Healthy', maturity: 'Mid', hazard: 'Low',
+      map_bias: 'Up', map_bias_source: 'D1', flow: 'Range', near_major: false, room_up_atr_e8: '240000000', room_down_atr_e8: null, available_at_us: 10, valid_until_us: 20 },
+    { key: 'BTC:H1:TREND', symbol: 'BTC', tf: 'H1', kind: 'TREND', status: 'MISSING', reason: 'NO_LANE_CLOSE_SINCE_START' },
+    { key: 'ETH:H1:TREND', symbol: 'ETH', tf: 'H1', kind: 'TREND', status: 'READY', direction: 'Up' },
+  ];
+  assert.deepEqual(engineLevels(rows, 'BTC').map(z => z.key), ['old', 'v']);  // sorted by price; kind null = view
+  const trend = engineTrend(rows, 'BTC');
+  assert.deepEqual(trend.map(t => [t.tf, t.status]), [['H1', 'MISSING'], ['H4', 'STALE']]);
+  assert.equal(trend[0].direction, null);
+  assert.deepEqual({ ...trend[1] }, { tf: 'H4', status: 'STALE', reason: 'LANE_CLOSE_OVERDUE', direction: 'Range', health: 'Healthy', maturity: 'Mid', hazard: 'Low',
+    mapBias: 'Up', mapBiasSource: 'D1', flow: 'Range', nearMajor: false, roomUp: 2.4, roomDown: null, at: 10, validUntil: 20 });
+  assert.deepEqual(engineTrend(rows.slice(0, 2), 'BTC'), []);
 });
 
 test('native plans keep prices, net room, lifecycle and pin despite a conflicting desk price', () => {

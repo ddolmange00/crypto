@@ -36,6 +36,7 @@ pub struct RegistrySetup {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
 pub(crate) struct RegistrySetupCapture<'a> {
     declaration: &'a RegistryDeclaration,
     bundles: Vec<(
@@ -45,6 +46,7 @@ pub(crate) struct RegistrySetupCapture<'a> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
 pub(crate) struct RegistrySetupSnapshot {
     declaration: RegistryDeclaration,
     bundles: Vec<(
@@ -56,6 +58,7 @@ pub(crate) struct RegistrySetupSnapshot {
 impl RegistrySetupSnapshot {
     /// Restore through the original frozen-body validator. This never re-reads declarations,
     /// changes membership, selects a newer version, or activates a registry command.
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
     pub(crate) fn restore(self) -> Result<RegistrySetup, RegistryError> {
         if self.declaration.schema != SETUP_SCHEMA
             || self.bundles.len() > self.declaration.limits.max_package_versions
@@ -97,6 +100,7 @@ impl RegistrySetupSnapshot {
 }
 
 impl RegistrySetup {
+    #[cfg_attr(not(feature = "live"), expect(dead_code))] // Used only by the live resident auxiliary seed (live/recorder/resident/aux_seed.rs).
     pub(crate) fn capture(&self) -> RegistrySetupCapture<'_> {
         RegistrySetupCapture {
             declaration: &self.declaration,
