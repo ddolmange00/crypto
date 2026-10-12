@@ -632,6 +632,7 @@ impl crypto_scenario::book::CardPackageSelector for FixturePackages {
         Ok(crypto_scenario::bundle::source::ScenarioLimits {
             min_room_r: crypto_scenario::recipe::decimal::DecimalText { e8: 0 },
             max_ttl_bars: u32::MAX,
+            target: Default::default(),
         })
     }
     fn review(
@@ -658,6 +659,7 @@ impl crypto_scenario::book::CardPackageSelector for FixturePackages {
                 limits: crypto_scenario::bundle::source::ScenarioLimits {
                     min_room_r: crypto_scenario::recipe::decimal::DecimalText { e8: 0 },
                     max_ttl_bars: u32::MAX,
+                    target: Default::default(),
                 },
                 pin: PackagePin {
                     key: crypto_domain::strategy::PackageKey {
