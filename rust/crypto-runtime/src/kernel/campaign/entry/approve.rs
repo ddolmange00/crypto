@@ -154,7 +154,11 @@ impl StepCampaign<'_> {
             };
             if let Some(reason) = reason {
                 self.bump_drop("approval", &reason);
-                self.record_approval_judgment(candidate.card.card_id, Judgment::refused(reason));
+                self.record_leg_judgment(
+                    candidate.ladder,
+                    candidate.card.card_id,
+                    Judgment::refused(reason),
+                );
             } else {
                 eligible.push(candidate);
             }
@@ -193,7 +197,8 @@ impl StepCampaign<'_> {
             match &row.verdict {
                 AllocationVerdict::Denied(reason) => {
                     self.bump_drop("capacity", &format!("ALLOCATION:{reason:?}"));
-                    self.record_approval_judgment(
+                    self.record_leg_judgment(
+                        candidate.ladder,
                         candidate.card.card_id,
                         Judgment::refused(format!("ALLOCATION:{reason:?}")),
                     );
@@ -265,7 +270,9 @@ impl StepCampaign<'_> {
             leg_cost: candidate.claim.expected_fees,
         };
         let reserved = match (candidate.kind, &candidate.pyramid) {
-            (LayerKind::Build(stage), _) => budget.reserve_stage(stage, request, leg),
+            (LayerKind::Build(stage), _) => {
+                budget.reserve_stage_leg(stage, candidate.ladder, request, leg)
+            }
             (LayerKind::Pyramid(_), Some(pyramid)) => budget
                 .reserve_pyramid(
                     request,
@@ -287,7 +294,8 @@ impl StepCampaign<'_> {
             Ok(()) => Ok(Some((budget, reservation_id))),
             Err(error) => {
                 self.bump_drop("capacity", &format!("RESERVE:{error:?}"));
-                self.record_approval_judgment(
+                self.record_leg_judgment(
+                    candidate.ladder,
                     candidate.card.card_id,
                     Judgment::refused(format!("RESERVE:{error:?}")),
                 );
@@ -338,7 +346,8 @@ impl StepCampaign<'_> {
             Err(ApprovalError::Refused(refusals)) => {
                 let names: Vec<String> = refusals.iter().map(|r| format!("{r:?}")).collect();
                 self.bump_drop("approval", &format!("APPROVAL:{}", names.join("+")));
-                self.record_approval_judgment(
+                self.record_leg_judgment(
+                    candidate.ladder,
                     candidate.card.card_id,
                     Judgment::refused(format!("APPROVAL:{}", names.join("+"))),
                 );
@@ -366,12 +375,18 @@ impl StepCampaign<'_> {
         {
             let reason = MarginRefusal::SourceBudget.code();
             self.bump_drop("approval", reason);
-            self.record_approval_judgment(candidate.card.card_id, Judgment::refused(reason));
+            self.record_leg_judgment(
+                candidate.ladder,
+                candidate.card.card_id,
+                Judgment::refused(reason),
+            );
             return Ok(None);
         }
         if let Err(reason) = self.validate_candidate_binding(state, candidate) {
             self.bump_drop("approval", &reason);
-            self.record_input_judgment(candidate.card.card_id, Judgment::refused(reason));
+            if candidate.ladder.index == 0 {
+                self.record_input_judgment(candidate.card.card_id, Judgment::refused(reason));
+            }
             return Ok(None);
         }
         let Some((budget, reservation_id)) = self.reserve_leg(state, candidate)? else {
@@ -381,7 +396,7 @@ impl StepCampaign<'_> {
         else {
             return Ok(None);
         };
-        self.record_approval_judgment(candidate.card.card_id, Judgment::Passed);
+        self.record_leg_judgment(candidate.ladder, candidate.card.card_id, Judgment::Passed);
         let request = &candidate.request;
         let order = OrderIntent::seal(OrderIntentBody {
             recipe: Some(candidate.recipe.clone()),

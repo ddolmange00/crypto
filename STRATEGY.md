@@ -81,11 +81,13 @@
 | **D-50** | **M15 시나리오 TF (정민님 2026-10-12 지시)** | 정민님: "지지 저항 구간 타임프레임별로 산정해서 시나리오 구조 산정하고 진입은 그 안에서 차트 세부 데이터로 전략 발화", "전문 크립토 트레이딩 단타 스윙 다 할 수 있게". 15m을 세 번째 시나리오 TF로 둔다(D-14 개정). 15m 뷰 = TF ≥ 15m 멤버(15m 스윙 피벗 2일 · 1H 7일 · 4H 28일 · D1 180일 · W1 365일 · 직전 기간 레벨 · 1H 창·D1 세션 HVN · naked POC), 15m 카드 = 15m 뷰 앵커, 발화 = 기존 1m/5m/15m 트리거 문법 그대로. **opt-in**: 활성 패키지 바인딩의 `scenario_tfs`에 `M15`가 있을 때만 15m 레인·15m 봉 보관·15m 피벗이 생긴다(실행 레인 = 실행 sTF ∪ 활성 바인딩 sTF). 1H·4H만 쓰는 레지스트리의 실행은 정책 바이트(config hash)·지도·카드가 그대로다. 15m 피벗은 1층에서 1H 이상 피벗과 같은 구역을 이루지 않고(층 분리 — 15m을 켜도 1H·4H 카드의 지도·id·등급 불변) 15m 탐색 범위 + 15m 1봉 뒤 은퇴한다. 15m 분기 사건은 1H·4H 카드의 TF_CONFLICT가 되지 않는다(15m 카드는 1H·4H 사건을 읽는다). 15m 카드의 `A_s`·피로도·churn은 최근 `map.m15.stf_window_days`(4일) 15m 봉. blocking은 D-45 규칙 그대로(TF ≥ max(sTF, D1) 스윙 군집·W1 스윙). R7 상위 TF는 15m 카드 = 1H(D-38 짝). 15m 수치(§12 `map.m15.*`·`card.ttl`·`cost.expected_hold_bars`·`mgmt.horizon_bars` 15m) 전부 `# unverified initial`. 상주(owned) 경로는 15m 레인을 거부한다(15m 스트림·체크포인트 구간 없음) — 재생 측정 전용으로 시작. 15m 레인이 있는 실행에서는 격자 = 15m이고 1H·4H 레인의 분 단위 장전·관리 표시가(`last_px`)도 최신 15m 종가를 읽는다(1H·4H 마감 시각에는 같은 값). 캠페인 중재(같은 level_id 캠페인 1개, 늦은 쪽 증거 흡수 — T72)는 그대로라, 15m 카드가 1H 카드와 같은 부모 멤버에 앵커하면 15m 마감에 먼저 캠페인을 열고 1H 카드가 증거로 흡수될 수 있다 — 15m opt-in 실행의 1H·4H 결과는 1H·4H 전용 실행과 다를 수 있고, A/B는 이 차이를 포함해 읽는다 | §3 OBS-02·OBS-03·OBS-04 상태·§5 N7·N12·§12 |
 | **D-51** | **목표 사다리 · 단기 시나리오 패키지** | 패키지 `[scenario.limits] target`: `NEXT_ZONE` = T1 등급 무관 다음 구간(단타 일부 익절)·T2 다음 blocking(러너), 기본 `NEXT_BLOCKING`(기존). 관리 승격은 다음 blocking 유지. 단기 패키지 SHORT_REJECTION(1H, 등급 무관, 반전 = 단타 기본)·SHORT_ACCEPTANCE(1H, 일봉 추세 방향 돌파·이탈만), 큰 구조 MAJOR_*가 우선(priority 5 > 3). 근거: BTC 1~4h 음의 자기상관·일 단위 추세(De Nicola 2021, Wen 2022, Detzel 2021; `session_20261013_pro_pipeline_v60.md` §5). 정민님 2026-10-12 "큰 구조 사이사이에서도 매매, 단타로 먹고 괜찮으면 장기로 들고 간다" |
 | **D-52** | **시간 손절 없음** | `mgmt.time_horizon` = false(엔진 v60): 첫 체결 뒤 경과 sTF 봉 수만으로는 HOLD_CHECKPOINT를 발동하지 않는다(v59 1H 72·4H 60봉 horizon = arm `time_horizon = true`). 청산은 무효화선·손절·목표·구조 사건(R7·BREAK_VOID·CRITICAL 이벤트)과 비용 한도로만. 정민님 2026-10-13 "시간손절은 빼자" |
+| **D-53** | **계획된 물타기 = SCOUT 사다리** | `card.scout_ladder` = 3다리 30/30/40(엔진 v61 후보; v59·v60 = arm 1다리): SCOUT가 발화하면 다리 1은 지금의 SCOUT 가격(peg cap), 다리 2·3은 앵커 구간 안 무효화 쪽으로 `min(다리1, 구간 끝)`에서 먼 끝(롱 lo · 숏 hi)까지 n등분한 자리에 미리 거는 고정 지정가다(peg 없음, 구간 안·I 앞·E에서 `max(ε, tick)` 밖만, 아니면 그 다리 폐기). 다리마다 별도 CapitalRequest·예약·주문이고 수량 = `floor_step(R0_plan × s_SCOUT × w_i / u(P_i))` — 깊은 다리일수록 E까지 거리가 짧아 수량이 크고 E에서의 손실은 비중만큼으로 같아, 몇 다리가 체결되든 E에서의 총손실 ≤ SCOUT 예산(R0_plan 고정). 미체결 다리 예산은 이월하지 않는다(T83). 남은 다리는 카드 무효·mark E 관통·TRIGGERED(CONFIRMATION이 넘겨받음)·TTL·kill에서 전부 취소, kill은 새 다리만 막고 취소·청산은 막지 않는다. 다리 1이 거래소 최소수량·MIN_NOTIONAL 미달이면 지금의 1다리 SCOUT로 돌아가고, 구간에 깊은 자리가 없으면(다리 1이 이미 먼 끝) 1다리다. AGAINST 카드는 1다리(역추세 반응에 물타지 않는다). CONFIRMATION·CONVICTION·PYRAMID 불변. 구간 밖·무효화선 아래 추가는 금지 유지(N4). `# unverified initial` 30/30/40(실전 관행 1:2:2 계열, stockbot STR-32). 정민님 2026-10-13 "무효화선·손절선 제대로 정하고 분할 진입 제대로, 불타기도 물타기도 정해진 시나리오대로" (`session_20261013_pro_pipeline_v60.md` §7) | §5 N4 · §6 MGMT-03 · §8 RISK-00 1 · §12 `card.scout_ladder` |
 
 ### §0-3. 개정 이력
 
 | 일자 | 절 | 왜 | 근거 | 대안 | 영향 계약 | 검증 | 발효 | 기존 캠페인 |
 |---|---|---|---|---|---|---|---|---|
+| **2026-10-13** | **D-53 계획된 물타기(SCOUT 사다리)** | 정민님 2026-10-13 "무효화선·손절선 제대로 정하고 분할 진입 제대로, 불타기도 물타기도 정해진 시나리오대로" | 위험 구조 명세(`pipeline/results/session_20261013_pro_pipeline_v60.md` §7-2·§7-3) | 물타기 전면 금지 유지(기각: 정민님 지시) · 단일 SCOUT 주문에 평균 단가로 묶기(기각: 다리별 E 거리가 달라 총손실을 고정할 수 없음) · 미체결 다리 예산을 다음 다리로 이월(기각: T83) | N4 · RISK-00 1 단계 배분 · MGMT-03 BUILD · §12 `card.scout_ladder` · 예약 스냅샷 `ladder` 열 | 컴파일·시험 — 미실시(작업 트리만) | engine v61 후보 — 병합·재기동은 정민님 승인 뒤 | 없음(새 genesis) |
 | **2026-10-13** | **D-47 닿은 뷰 기준점 · D-48 TF별 구간 폭 · D-49 분 단위 장전(엔진 v60)** | 정민님 2026-10-12 23시 "진입 한 번도 없는 게 말이 되냐 … 지지저항 구간 타임프레임별로 산정, 진입은 세부 데이터로 발화, 20년차 트레이더 기준 최고 조합으로 구현" | v59 실가동 퍼널 실측·코드 조사(`session_20261013_pro_pipeline_v60.md`) | 정시 대기 유지(기각: 발화 상실) | 카드 생성 시각·기준점·뷰 기하·map.v1 열 | 8월 11일·장기 재생 A/B, 섀도우 | 엔진 v60 배포 | 새 genesis |
 | **2026-10-13** | **D-50 M15 시나리오 TF** | 정민님 2026-10-12 "지지 저항 구간 타임프레임별로 산정해서 시나리오 구조 산정하고 진입은 그 안에서 차트 세부 데이터로 전략 발화", "전문 크립토 트레이딩 단타 스윙 다 할 수 있게" | v60 프로 파이프라인 명세 §1·§2 C 단계(`pipeline/results/session_20261013_pro_pipeline_v60.md`) | 15m 피벗을 1H 이상 구역과 병합(기각: 15m을 켜면 1H·4H 지도·id가 바뀌어 같은 레지스트리 A/B가 깨짐) · 항상 15m 레인(기각: 기존 1H·4H 레지스트리 결과 변경) · 15m 피벗 영구 보관(기각: 15m 카드 외 소비자 없음, 메모리 무한 증가) | OBS-02 15m 행 · OBS-03 피벗 행·15m 카드 행 · OBS-04 상태 · N7 · N12 · §12 `map.lookback`·`map.m15.stf_window_days`·`map.vp_window`·`card.ttl`·`mgmt.horizon_bars`·`cost.expected_hold_bars` | 컴파일·시험·재생 A/B(15m 바인딩 레지스트리 대 1H·4H 레지스트리) — 미실시 | engine v61 후보 — 병합·재기동은 정민님 승인 뒤 | 없음(opt-in) |
 | **2026-10-12** | **D-46 추세 결손 이어 읽기·W1 워밍업·near_major** | 정민님 "승인할게 전부, 제안한 것도 검토해서 타당하면 반영" → crypto-2d 추세 로직 점검 §4 결정 6건 검토 | 레이크 결손 측정·W1 준비 측정(trend_logic_review §1-5·1-6) | HYS_N2·ER 기준 변경(보류: 수익 근거 없음·맞물림), 1H 기울기 창·RANGE 의미(보류: 추가 측정) | STATE-01 ①② · §12 trend 행 | crypto-map trend 시험(결손 1봉 → 방향 유지, 2봉 → UNKNOWN, W1 110주 → 방향) | engine v59(D-45와 같은 버전) | 없음(새 genesis) |
@@ -854,7 +856,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | N1 | 레벨 사이 공중 진입 | 활성 구역이 없으면 카드 0 |
 | N2 | 돌파 봉 종가 추격, 시장가 추격 | 체결은 리테스트 띠의 post-only뿐. RB-C/SX-C 비활성(T33) |
 | N3 | 여지 미달 자리 | 가장 가까운 blocking T1에서 게이트 실패 → 미생성. 먼 레벨로 건너뛰지 않음 |
-| N4 | 물타기, 스윕 극점 너머 추가 | 추가는 사전 등록 build zone 안에서만. mark가 E 관통 → 주문 취소 |
+| N4 | 계획 밖 물타기(구간 밖·무효화선 I 너머·E에서 max(ε, tick) 안쪽 추가, 사전 등록되지 않은 추가), 스윕 극점 너머 추가 | 추가는 사전 등록 구간 안에서만: SCOUT 사다리(D-53 — 발화 때 정해진 다리 수·비중·가격, E에서의 총손실 = SCOUT 예산 고정)와 CONVICTION build zone. mark가 E 관통 → 남은 주문 전부 취소 |
 | N5 | 같은 사건 역전 | 캠페인을 끝낸 LevelEvent로 반대 진입 0. 다음 사건부터 |
 | N6 | 열린 캠페인과 반대 방향 | DENY `OPPOSITE_CAMPAIGN_OPEN` |
 | N7 | sTF 미만 구역을 앵커로 삼기 | 카드 sTF 미만 구역은 그 카드에 트리거 전용 — 1H·4H 카드는 15m/5m/1m, 15m 카드(D-50 opt-in)는 5m/1m(§3 OBS-03) |
@@ -1199,7 +1201,7 @@ T = 현재 관리 목표(T1, 연장 뒤 T_k). 열 머리의 비율은 TACTICAL /
 - "가격이 +0.5R 움직였다"는 새 정보가 아니며(`GPTfeedback/0916goalfeedback.md:136`) 어떤 행동의 근거도 아니다.
 
 ### MGMT-03 · BUILD와 PYRAMID를 분리하고 승자만 확대한다
-**BUILD**는 진입 카드가 미리 정의한 `SCOUT 40% → CONFIRMATION 35% → CONVICTION 25%`를 완성하는 단계 구축이다(§5 E-1). 각 단계는 별도 CapitalRequest이고 실제 지정가로 §9 EXEC-00 게이트를 다시 돌린다. CONVICTION 자격은 `TRIGGERED ∧ sTF 새 HL(k_trail) 확정 > I ∧ 현재가가 사전 등록 build zone 안`이다. 단순 하락·평단 개선·손실 복구는 BUILD 근거가 아니다. 미체결 BUILD 예산은 이월하지 않는다(`R_filled = Σ체결 q_i·u_i ≤ R0_plan`, §8 RISK-00).
+**BUILD**는 진입 카드가 미리 정의한 `SCOUT 40% → CONFIRMATION 35% → CONVICTION 25%`를 완성하는 단계 구축이다(§5 E-1). 각 단계는 별도 CapitalRequest이고 실제 지정가로 §9 EXEC-00 게이트를 다시 돌린다. CONVICTION 자격은 `TRIGGERED ∧ sTF 새 HL(k_trail) 확정 > I ∧ 현재가가 사전 등록 build zone 안`이다. 단순 하락·평단 개선·손실 복구는 BUILD 근거가 아니다. 유일한 계획된 물타기는 SCOUT 사다리(D-53)다: SCOUT 발화 때 구간 안 무효화 쪽에 미리 거는 깊은 지정가 다리로, 체결돼도 다리별 위험은 사전 비중으로 고정이고, 카드 무효·mark E 관통·TRIGGERED·TTL·kill에서 남은 다리를 전부 취소한다(kill은 새 다리만 막는다). 미체결 BUILD 예산은 이월하지 않는다(`R_filled = Σ체결 q_i·u_i ≤ R0_plan`, §8 RISK-00).
 
 **PYRAMID**는 구축이 끝난 뒤 구조가 진행된 승자를 키우는 별도 행동이다. 레벨 사건 두 경로만 쓴다.
 
@@ -1387,7 +1389,7 @@ R_filled  = Σ(체결) q_i · u_i  ≤ R0_plan
 - 수량은 거래소 stepSize로 floor한다. 최소수량·MIN_NOTIONAL(BTC 50·ETH 20 USDT, §21-3) 미달 레그는 폐기한다. 올림·클램프는 없다(T96, RISK-02).
 - 복기 기록은 R_E(u 분모)와 R_I(P와 논지선 I 사이 거리 분모)를 병기한다. SCOUT만 체결된 뒤 손절이면 −R_filled를 기록하고 R0_plan 분모를 병기한다(T102).
 - 갭·급변으로 E 너머에서 체결되면 `PROTECTION_SLIPPAGE_EXCESS`를 기록한다(T46).
-- 단계 배분은 SCOUT 40 / CONFIRMATION 35 / CONVICTION 25(%)다. 가격이 내려갈수록 수량이 늘지 않는다(물타기 금지). SECONDARY 카드는 SCOUT 0이고 미사용 40%는 재배분하지 않는다. 예외는 BTC MAJOR 지지 HELD 때의 알트 반등 SECONDARY 하나다.
+- 단계 배분은 SCOUT 40 / CONFIRMATION 35 / CONVICTION 25(%)다. SCOUT는 구간 안 사전 등록 사다리로 나눠 건다(D-53 `card.scout_ladder` 30/30/40): 다리 i 수량 `q_i = floor_step(R0_plan × s_SCOUT × w_i / u(P_i))`, 다리마다 별도 CapitalRequest. 깊은 다리일수록 E까지 거리가 짧아 수량이 크지만 E에서의 손실은 비중만큼으로 같고 `Σ_i q_i·u_i ≤ R0_plan × s_SCOUT`(총손실 고정). 사다리 밖 물타기 — 구간 밖, 무효화선 I 너머, E에서 max(ε, tick) 안쪽, 사전 등록되지 않은 추가 — 는 금지다(N4). AGAINST 카드는 1다리. SECONDARY 카드는 SCOUT 0이고 미사용 40%는 재배분하지 않는다. 예외는 BTC MAJOR 지지 HELD 때의 알트 반등 SECONDARY 하나다.
 - 각 단계는 별도 CapitalRequest다. 실제 지정가로 여지 게이트를 다시 돌리고, 실패하면 SKIPPED다(가격 조정·재배분 없음).
 - 레버리지는 입력이 아니다(항목 3). `evidence_score`와 확률은 EVID-04 보정 통과 전에는 크기에 쓰지 않는다(I14).
 
@@ -1894,6 +1896,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `card.cost_multiple` | 3 | 배 | 구 PARAM-00 | {2, 3, 4} |
 | `card.ttl` | 1H 24 · 4H 30 · 15m 24(= 6시간, D-50) | sTF봉 | 구 PARAM-00 · 15m은 1H와 같은 봉 수 `# unverified initial` | — |
 | `card.stage_split` | 40 / 35 / 25 | % of R0_plan | 구 PARAM-00(BT01 시드) | 절제 ③ |
+| `card.scout_ladder` | 3다리 30 / 30 / 40 (AGAINST 1다리) — 다리 k 가격 = `min(다리1, 구간 끝) ∓ k·폭/n`(구간 안·I 앞·E ± max(ε, tick) 밖) | % of SCOUT 예산 | D-53 · 실전 관행 1:2:2 계열(stockbot STR-32) `# unverified initial` | 1다리(v60) |
 | `card.build_zone` | 0.5 | ×A_s | ENTRY-11 | {0.5, 0.75, 1.0} |
 | `card.tf_conflict_bars` | 24 | sTF봉 | v3.1 설계(contract안) | — |
 | `exec.peg_cap` | 0.15(그리고 p* 이하) | ×A_s | ENTRY-19 | {0.15, 0.35, 0.5} |

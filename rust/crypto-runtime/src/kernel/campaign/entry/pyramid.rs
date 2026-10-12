@@ -414,6 +414,7 @@ impl StepCampaign<'_> {
                 qty: order.size.qty,
                 u_px: order.size.u_px,
                 stage_budget: order.layer_cap,
+                leg_budget: order.layer_cap,
                 stage_risk: order.size.layer_risk,
                 notional: Money::notional(order.price.post_px, order.size.qty),
                 gate: order.gate,
@@ -433,6 +434,7 @@ impl StepCampaign<'_> {
                 retest_zone: (pending.path == PyramidPath::AcceptRetest)
                     .then_some(pending.flipped_zone),
             }),
+            ladder: crypto_campaign::reservation::LadderSlot::SINGLE,
         }))
     }
 }

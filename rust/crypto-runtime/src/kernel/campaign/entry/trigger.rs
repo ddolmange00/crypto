@@ -1,4 +1,5 @@
 //! Entry: stage selection, trigger qualification and the entry intent (`super` module docs).
+use crypto_campaign::reservation::LadderSlot;
 use crypto_domain::campaign::LayerKind;
 use crypto_domain::ids::CardId;
 use crypto_domain::num::{Px, Ts};
@@ -9,7 +10,9 @@ use crypto_map::atr::compute_wilder_atr;
 use crypto_scenario::book::CardContext as BookCardContext;
 use crypto_scenario::bundle::BundleIr;
 use crypto_scenario::cards::ScenarioPolicy;
-use crypto_scenario::intent::{IntentRequest, OpenStageOrder, StageDecision, build_entry_intent};
+use crypto_scenario::intent::{
+    IntentRequest, OpenStageOrder, StageDecision, build_entry_intent, build_scout_ladder,
+};
 use crypto_scenario::risk_geometry::{
     CostTerms, RoomVerdict, SlipInputs, entry_price_limit, estimate_fund_rate, estimate_slip,
     room_gate,
@@ -336,16 +339,17 @@ impl StepCampaign<'_> {
         )
     }
 
-    /// Qualifies and posts the next stage of one card (module docs); `None` when nothing posts.
+    /// Qualifies and posts the next stage of one card (module docs): its legs (one, or the D-53
+    /// SCOUT ladder, leg 1 first); empty when nothing posts.
     pub(crate) fn evaluate_card_entry(
         &mut self,
         state: &mut DecisionState,
         lane: &SymbolLane<'_>,
         card_id: CardId,
         work: &mut StepWork,
-    ) -> Result<Option<PostedStage>, KernelError> {
+    ) -> Result<Vec<PostedStage>, KernelError> {
         let Some(mut candidate) = self.select_stage(state, lane, card_id)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         if self.is_in_event_window() {
             // D-30: no stage posts inside a macro window; the trigger is not qualified, so it is not
@@ -355,12 +359,12 @@ impl StepCampaign<'_> {
                 card_id,
                 crypto_scenario::bundle::readiness::Judgment::refused("EVENT_WINDOW"),
             );
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let Some((hit, evaluation)) =
             self.evaluate_package_candidates(state, lane, &mut candidate, work)?
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let Some(terms) = self.compute_terms(lane, &candidate.card)? else {
             self.bump_drop("economics", "NO_SLIP");
@@ -368,7 +372,7 @@ impl StepCampaign<'_> {
                 card_id,
                 crypto_scenario::bundle::readiness::Judgment::refused("PACKAGE_INPUTS:NO_SLIP"),
             );
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let posted = self.post_stage(state, lane, candidate, hit.clone(), terms, work)?;
         if state
@@ -388,7 +392,8 @@ impl StepCampaign<'_> {
         Ok(posted)
     }
 
-    /// `build_entry_intent` at the stage's room limit (module docs) and its `TriggerObserved`.
+    /// `build_entry_intent` at the stage's room limit (module docs) and its `TriggerObserved`; a
+    /// posted SCOUT is split into its D-53 ladder legs (`post_scout_ladder`).
     fn post_stage(
         &mut self,
         state: &mut DecisionState,
@@ -397,7 +402,7 @@ impl StepCampaign<'_> {
         hit: TriggerHit,
         terms: CostTerms,
         work: &mut StepWork,
-    ) -> Result<Option<PostedStage>, KernelError> {
+    ) -> Result<Vec<PostedStage>, KernelError> {
         let policies = &self.config.policies;
         let card = &candidate.card;
         let mut thresholds = policies.scenario.gate_thresholds(card.alignment);
@@ -463,13 +468,13 @@ impl StepCampaign<'_> {
                     )),
                 );
                 self.record_trigger(lane, record(format!("INTENT_ERROR:{error}"), None), work)?;
-                return Ok(None);
+                return Ok(Vec::new());
             }
         };
         match decision {
             StageDecision::Post { intent, limit_px } => {
                 self.record_trigger(lane, record("POST".to_string(), Some(limit_px)), work)?;
-                Ok(Some(PostedStage {
+                let leg1 = PostedStage {
                     recipe,
                     intent,
                     stage: candidate.stage,
@@ -477,7 +482,9 @@ impl StepCampaign<'_> {
                     terms,
                     limit_px,
                     geometry: candidate.ctx.geometry,
-                }))
+                    ladder: LadderSlot::SINGLE,
+                };
+                post_scout_ladder(&candidate, leg1)
             }
             StageDecision::Skipped {
                 limit_px, reason, ..
@@ -491,7 +498,7 @@ impl StepCampaign<'_> {
                 );
                 let name = format!("SKIPPED:{reason:?}");
                 self.record_trigger(lane, record(name, Some(limit_px)), work)?;
-                Ok(None)
+                Ok(Vec::new())
             }
             StageDecision::Refused(refusal) => {
                 self.bump_drop("trigger", &format!("STAGE_REFUSED:{refusal:?}"));
@@ -501,7 +508,7 @@ impl StepCampaign<'_> {
                         "STAGE_REFUSED:{refusal:?}"
                     )),
                 );
-                Ok(None)
+                Ok(Vec::new())
             }
         }
     }
@@ -524,4 +531,43 @@ impl StepCampaign<'_> {
             })
             .collect()
     }
+}
+
+/// D-53: a posted SCOUT becomes the card's ladder legs (`build_scout_ladder`; AGAINST cards and
+/// every other stage stay one leg). Leg 1 is the posted intent unchanged; with one leg it keeps
+/// the whole stage budget ([`LadderSlot::SINGLE`]), exactly the pre-D-53 SCOUT.
+fn post_scout_ladder(
+    candidate: &StageCandidate<'_>,
+    leg1: PostedStage,
+) -> Result<Vec<PostedStage>, KernelError> {
+    if leg1.stage != crypto_domain::scenario::EntryStage::Scout {
+        return Ok(vec![leg1]);
+    }
+    let ladder = candidate
+        .scenario_policy
+        .scout_ladder
+        .for_alignment(candidate.card.alignment);
+    let legs = build_scout_ladder(
+        &candidate.ctx,
+        &leg1.intent,
+        leg1.limit_px,
+        candidate.card.emergency_px,
+        &ladder,
+    )
+    .map_err(campaign_error)?;
+    if legs.len() <= 1 {
+        return Ok(vec![leg1]);
+    }
+    Ok(legs
+        .into_iter()
+        .map(|leg| PostedStage {
+            intent: leg.intent,
+            limit_px: leg.limit_px,
+            ladder: LadderSlot {
+                index: leg.index,
+                weight: leg.weight,
+            },
+            ..leg1.clone()
+        })
+        .collect())
 }

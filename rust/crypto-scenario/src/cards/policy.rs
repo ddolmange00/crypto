@@ -122,6 +122,81 @@ pub enum EntryPriceRule {
     TriggerClose,
 }
 
+/// Most SCOUT ladder legs `card.scout_ladder` may declare (D-53: upper · middle · lower part of the
+/// zone).
+pub const MAX_SCOUT_LEGS: usize = 3;
+
+/// `card.scout_ladder` (D-53, 정민님 2026-10-13 "불타기도 물타기도 정해진 시나리오대로"): the SCOUT
+/// stage is posted as `legs` resting limits — leg 1 at the existing SCOUT price, legs 2..n deeper in
+/// the anchor zone toward the invalidation side — and leg `i` owns `weights[i]` of the SCOUT budget,
+/// sized against E on its own, so the loss of every filled leg at E sums to at most the SCOUT
+/// budget (deeper leg = shorter distance to E = larger quantity, same risk). A counter-trend
+/// (AGAINST) card never ladders ([`ScoutLadder::for_alignment`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ScoutLadder {
+    /// Legs in force, `1..=MAX_SCOUT_LEGS`.
+    pub legs: u8,
+    /// Share of the SCOUT budget per leg; `weights[..legs]` are > 0 and sum to 1, the rest are 0.
+    pub weights: [Rate; MAX_SCOUT_LEGS],
+}
+
+impl ScoutLadder {
+    /// One SCOUT order at the SCOUT price — the engine v59/v60 arm (`scout_ladder` = 1).
+    pub const SINGLE: ScoutLadder = ScoutLadder {
+        legs: 1,
+        weights: [hundredths(100), Rate(0), Rate(0)],
+    };
+
+    /// 30 / 30 / 40 `# unverified initial` (실전 관행 1:2:2 계열, stockbot STR-32;
+    /// `session_20261013_pro_pipeline_v60.md` §7-2).
+    pub const INITIAL: ScoutLadder = ScoutLadder {
+        legs: 3,
+        weights: [hundredths(30), hundredths(30), hundredths(40)],
+    };
+
+    /// The shares of the legs in force, leg 1 first.
+    pub fn weights(&self) -> &[Rate] {
+        let legs = usize::from(self.legs).min(MAX_SCOUT_LEGS);
+        &self.weights[..legs]
+    }
+
+    /// AGAINST cards do not average into a counter-trend reaction (정민님 P2 "하락추세 지지 → 바로
+    /// 안 들어가고 지켜보다가"): one leg, today's SCOUT.
+    pub fn for_alignment(&self, alignment: Alignment) -> ScoutLadder {
+        match alignment {
+            Alignment::Against => Self::SINGLE,
+            Alignment::With | Alignment::Neutral => *self,
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::INITIAL
+    }
+
+    /// `1 ≤ legs ≤ MAX_SCOUT_LEGS`, every leg share > 0, unused slots 0, shares sum to 1.
+    pub fn validate(&self) -> Result<(), PolicyError> {
+        let legs = usize::from(self.legs);
+        if !(1..=MAX_SCOUT_LEGS).contains(&legs) {
+            return Err(PolicyError {
+                rule: "scout_ladder legs in [1, 3]",
+            });
+        }
+        let (used, unused) = self.weights.split_at(legs);
+        if !used.iter().all(|w| w.0 > 0) || !unused.iter().all(|w| w.0 == 0) {
+            return Err(PolicyError {
+                rule: "scout_ladder leg shares > 0, unused slots 0",
+            });
+        }
+        let total: i128 = used.iter().map(|w| i128::from(w.0)).sum();
+        if total != i128::from(hundredths(100).0) {
+            return Err(PolicyError {
+                rule: "scout_ladder leg shares sum to 1",
+            });
+        }
+        Ok(())
+    }
+}
+
 /// The book's policy (module doc). `Serialize` = the canonical field map of the replay
 /// `config_hash` (ARCHITECTURE §5-6); `slip` and `fees` are written field by field below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -184,6 +259,11 @@ pub struct ScenarioPolicy {
     /// `card.anchor_rule` touched view (D-47; arm: v59 nearest blocking view).
     #[serde(skip_serializing_if = "AnchorRule::is_default")]
     pub anchor_rule: AnchorRule,
+    /// `card.scout_ladder` 30/30/40 (D-53, engine v61 candidate; arm: v59/v60
+    /// [`ScoutLadder::SINGLE`]). Read by the kernel's SCOUT post (`crate::intent::
+    /// build_scout_ladder`) and its per-leg sizing; left out of the config hash at its default.
+    #[serde(skip_serializing_if = "ScoutLadder::is_default")]
+    pub scout_ladder: ScoutLadder,
 }
 
 /// Default-off ablation switches (② ⑱) are left out of the config hash at their default
@@ -298,6 +378,7 @@ impl ScenarioPolicy {
             range_rejection_rank: Rank::Primary,
             entry_price: EntryPriceRule::ZoneCap,
             anchor_rule: AnchorRule::TouchedView,
+            scout_ladder: ScoutLadder::INITIAL,
         }
     }
 
@@ -381,6 +462,6 @@ impl ScenarioPolicy {
         if counts.contains(&0) || self.funding_interval.0 <= 0 {
             return fail("TTL, hold, conflict window and funding interval are positive");
         }
-        Ok(())
+        self.scout_ladder.validate()
     }
 }
