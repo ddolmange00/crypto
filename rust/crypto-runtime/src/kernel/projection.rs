@@ -217,8 +217,20 @@ impl Kernel<'_> {
             let lanes = lane.lanes();
             for view_lane in &lanes {
                 if let Some(views) = view_lane.views {
-                    for entry in &views.views {
+                    // D-70: overlay views follow the structure views as `OVERLAY_<LINE>` rows
+                    // (the desk draws `VIEW` rows as structure zones).
+                    for entry in views.views.iter().chain(views.overlays.iter()) {
                         let view = &entry.view;
+                        let kind = match entry.line {
+                            Some(line) => format!(
+                                "OVERLAY_{}",
+                                serde_json::to_value(line)
+                                    .map_err(refuse)?
+                                    .as_str()
+                                    .unwrap_or_default()
+                            ),
+                            None => "VIEW".to_string(),
+                        };
                         let phase = view_lane
                             .lsm
                             .read_track(view.view_id)
@@ -229,7 +241,7 @@ impl Kernel<'_> {
                         append(
                             rows,
                             "map",
-                            json!({"key":format!("{symbol}:{:?}:{}",view_lane.stf,serde_json::to_string(&view.view_id).map_err(refuse)?),"symbol":symbol,"tf":format!("{:?}",view_lane.stf),"view_id":serde_json::to_string(&view.view_id).map_err(refuse)?,"phase":phase,"lo_e8":view.lo.0.to_string(),"hi_e8":view.hi.0.to_string(),"source_ref":format!("map:{}",lane.map_revision()),"grade":format!("{:?}",view.grade),"blocking":view.blocking,"relative_position":format!("{:?}",view.relative_position),"kind":"VIEW","top_tf":strength.top_tf.map(|tf|format!("{tf:?}")),"members_mo1":u64::from(strength.mo1),"members_w1":u64::from(strength.w1),"members_d1":u64::from(strength.d1),"members_h4":u64::from(strength.h4),"members_h1":u64::from(strength.h1),"swing_pivots":u64::from(strength.swing_pivots),"period_levels":u64::from(strength.period_levels),"volume_nodes":u64::from(strength.volume_nodes)}),
+                            json!({"key":format!("{symbol}:{:?}:{}",view_lane.stf,serde_json::to_string(&view.view_id).map_err(refuse)?),"symbol":symbol,"tf":format!("{:?}",view_lane.stf),"view_id":serde_json::to_string(&view.view_id).map_err(refuse)?,"phase":phase,"lo_e8":view.lo.0.to_string(),"hi_e8":view.hi.0.to_string(),"source_ref":format!("map:{}",lane.map_revision()),"grade":format!("{:?}",view.grade),"blocking":view.blocking,"relative_position":format!("{:?}",view.relative_position),"kind":kind,"top_tf":strength.top_tf.map(|tf|format!("{tf:?}")),"members_mo1":u64::from(strength.mo1),"members_w1":u64::from(strength.w1),"members_d1":u64::from(strength.d1),"members_h4":u64::from(strength.h4),"members_h1":u64::from(strength.h1),"swing_pivots":u64::from(strength.swing_pivots),"period_levels":u64::from(strength.period_levels),"volume_nodes":u64::from(strength.volume_nodes)}),
                         )?;
                     }
                 }

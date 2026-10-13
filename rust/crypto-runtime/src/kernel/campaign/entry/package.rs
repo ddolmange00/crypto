@@ -367,6 +367,11 @@ impl StepCampaign<'_> {
                 candidate.score_tier = Some(reading.tier);
                 if self.config.policies.entry.score.enabled {
                     candidate.score = Some(reading);
+                    // D-73 · D-74: which playbook and stage passed the gate (bounded: 4 × 3).
+                    self.bump_drop(
+                        "score",
+                        &format!("ENTER:{:?}:{:?}", reading.playbook, candidate.stage),
+                    );
                 }
                 candidate.confirm_only_carry = counter_trend
                     && candidate.stage == crypto_domain::scenario::EntryStage::Confirmation

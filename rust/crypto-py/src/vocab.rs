@@ -227,6 +227,7 @@ pub fn format_member_source(source: MemberSource) -> &'static str {
         MemberSource::VolumeHvn => "VolumeHvn",
         MemberSource::VolumePoc => "VolumePoc",
         MemberSource::NakedPoc => "NakedPoc",
+        MemberSource::IndicatorLine => "IndicatorLine",
     }
 }
 

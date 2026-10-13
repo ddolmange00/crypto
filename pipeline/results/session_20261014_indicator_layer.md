@@ -90,8 +90,33 @@
 
 **rustfmt 주의.** 저장소에 rustfmt 설정이 없고, 기존 파일 일부는 기본 형식이 아니다. 파일 전체에 rustfmt를 돌리면 형식만 바뀐 줄이 생긴다. 이번에 생긴 것(orders.rs, arbitration.rs, tests/score.rs, kernel_fixture)은 되돌렸다. 새 파일만 rustfmt로 정리했다.
 
-## 5. 시험·검증
-(진행 중)
+## 5. 시험·검증 (10-14 슬롯 02:26~04:25, stockbot 6e 배정, -j1·BelowNormal·실행 파일 1개씩)
+- **기준(v61 HEAD 89b3457b + v61 남은 코드 4커밋)**:
+  - 실행 파일 177개(5개 크레이트 77 + crypto-runtime 100)를 모두 돌렸다. DLL 초기화 실패는 0건이다. 10-13 실행에서는 76개가 실행조차 되지 않았다.
+  - 5개 크레이트에서는 `recipe_packages` 6건(워크트리 CRLF로 이미 알려진 실패)만 실패했다.
+  - runtime 실패 52건은 세 가지로 나뉜다.
+    - 환경: 워크트리에 `data/lake`·`.venv-win`이 없어서 생긴다(context_layer·macro_context·replay_determinism·kernel_stage·quarantine·options_cross_venue·control::tests).
+    - 기존 실패 목록(`known_red.txt`)에 있는 것.
+    - M15 직렬화 비교 시험 1건: 시험 자체의 결함(Value 키 정렬)이다. v62 커밋에서 고쳤다.
+- **v62(58c3bcf3)**:
+  - 177개 중 176개를 실행했다. 1개(major_kernel)는 슬롯 마감 04:25에 가드가 멈췄다.
+  - 기준에 없던 새 실패는 2건이다. `i47_identity`의 map 해시 차이는 D-70 `map.overlay` 직렬화로 의도한 변경이고 시험에 기록했다. `major_structure`는 1.0.14 고정을 1.0.15로 바꿨다. 둘 다 고쳤지만 아직 재실행하지 않았다.
+  - `kernel_core5_capital` 2건이 실패에서 통과로 바뀌었다. 267초 걸리는 시험이라 타이밍성으로 본다. 고쳐졌다고 주장하지 않는다.
+- **단위 시험(직접 실행)**:
+  - crypto-map: overlay 5, studies 5, lsm 보조 트랙 1 — 통과.
+  - crypto-scenario: score 18(D-72 2건 포함) — 통과.
+- **check --tests**: domain·map·scenario·campaign·shadow·runtime·surface 통과. crypto-py는 `MemberSource::IndicatorLine` 분기가 빠져 컴파일 오류가 날 상태였고, 고쳤지만 아직 확인하지 않았다.
+- **안전 불변식**: `safety_invariant_check.py`로 변경 파일 전부를 검사했고 통과했다.
+- **아직 안 한 것**(다음 슬롯, `C:/pt/hier_ab/v62_slot2.sh`):
+  1. crypto-py check
+  2. clippy -D warnings
+  3. 목표 시험 재실행
+  4. release `--features live` 빌드
+  5. 11일 기능 확인 재생 3회(full · IND 제외 · IND만)
+  6. 수락 검사 `v62_accept.py`: 보조 카드·IND 캠페인·FIRED donchian/qh_imbalance·D-73 확인 진입 경로·원장 행 3배 상한·퍼널 항등식
+  7. 3.1년 재생
+- **D-73 경로 확인(코드)**: `trigger.rs:191` `find_next_stage`는 카드가 TRIGGERED가 되면 미체결 SCOUT를 은퇴시키고, 캠페인이 없으면 CONFIRMATION을 다음 단계로 고른다. 그래서 SCOUT가 거부돼도 확인 진입은 열린다. 실제로 발생하는지는 재생에서 `score:ENTER:CounterTrend:Confirmation > 0`으로 확인한다.
+- 브랜치 이름은 아직 `v3/v61-pipeline`이지만 내용은 엔진 v62다.
 
 ## 6. 남은 위험
 - VWAP 계열은 크립토 근거가 없다. 그래서 장전 자리로만 쓰고 점수 가중치는 주지 않는다. 판정은 섀도우가 한다.
