@@ -15,17 +15,34 @@ max_request_bytes = 65536
 generation = 0
 
 [[initial.active]]
-key = { id = "MAJOR_REJECTION", version = "1.0.12" }
-content_hash = "3b6224ca2d696578a41cb191480743ecd0f395f8e5067aeffc1aeea5292cc367"
-ir_hash = "111f565ebdb21548c591b16960568356762a09a8d5fd6b6a6930b3a3f8b5324c"
+key = { id = "MAJOR_REJECTION", version = "1.0.14" }
+content_hash = "828b433c1bc08aa4d0e147c24ce0e07ec08c3276653389f3b2acc7263b3572f4"
+ir_hash = "291937543a478ddb602625d827c223f1ef4656d5510fdc74851e82aafb191e7b"
 priority = 5
 symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
 scenario_tfs = ["H1", "H4"]
 
 [[initial.active]]
-key = { id = "MAJOR_ACCEPTANCE", version = "1.0.12" }
-content_hash = "cc7bbdbdbe47424c30f2661c1afb30336d32f0777f117bb96698cbe21eae37bb"
-ir_hash = "f46831167b2ad3f6f4063573c544558782045e6d61bb6be4820f57e5b8ca657b"
+key = { id = "MAJOR_ACCEPTANCE", version = "1.0.14" }
+content_hash = "82ca66f4cedc9639c2f26590f027acd31350f19230332b07071e797313d7ff8b"
+ir_hash = "597f9613a5cde0015a9a803a3b85995c02182ccef58546297bb2e02e1013f173"
 priority = 5
 symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
 scenario_tfs = ["H1", "H4"]
+
+# D-50·D-51 short-term packages (engine v61): 15m and 1H scenarios, priority below MAJOR.
+[[initial.active]]
+key = { id = "SHORT_REJECTION", version = "1.0.1" }
+content_hash = "ab589d45b813aa3935c262213cc985b7f88daa4d2da03f91c29b82b116adfce2"
+ir_hash = "e2ee58a53f565cd2da94f5419c4f37f4b421371f436f18cb0b8136f141b952ed"
+priority = 3
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["M15", "H1"]
+
+[[initial.active]]
+key = { id = "SHORT_ACCEPTANCE", version = "1.0.1" }
+content_hash = "0171edd7f7d7e092c3073e04a34df47738b34c4f9da68d421aa14c25b29a824b"
+ir_hash = "67c11064a613d1829d33759a6c025adf80a45b340894c6057835c5992584061f"
+priority = 3
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["M15", "H1"]
