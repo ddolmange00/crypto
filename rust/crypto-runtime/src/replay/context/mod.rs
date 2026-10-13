@@ -203,6 +203,16 @@ pub struct ContextPolicy {
     /// Minimum baseline samples of a robust z (Arm A `_DIVERGENCE_MIN_SAMPLES` 20,
     /// `binance_rest.py:201`; `BAR_FLOW_MIN_SAMPLES` 20, `indicators.py:731`).
     pub z_min_samples: usize,
+    /// v61 review #9: native OI snapshots kept for the D-65 entry score past the liquidation map's
+    /// processed interval — the 4 h OI change plus its 15 min tolerance (`# unverified initial`,
+    /// `kernel::campaign::entry::external` `change_window` · `oi_tolerance`).
+    pub score_oi_window: Dur,
+    /// v61 review #9: native kline minutes kept for the D-65 kline CVD — the 60 min window ending
+    /// at the last 15m boundary, so at most 75 min back (`# unverified initial`).
+    pub score_minute_window: Dur,
+    /// v61 review #9: rows of that score window per symbol, resource guard (`# unverified
+    /// initial` 512: ~51 OI snapshots at 5 min + 75 minutes, with room).
+    pub score_tail_max_points: usize,
 }
 
 impl ContextPolicy {
@@ -217,6 +227,9 @@ impl ContextPolicy {
         crowd_window: 288,
         flow_bars: 50,
         z_min_samples: 20,
+        score_oi_window: Dur(4 * Dur::HOUR.0 + 15 * Dur::MINUTE.0),
+        score_minute_window: Dur(75 * Dur::MINUTE.0),
+        score_tail_max_points: 512,
     };
 }
 

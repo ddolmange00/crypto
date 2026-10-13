@@ -334,7 +334,8 @@ impl<'a> SymbolLane<'a> {
     }
 
     /// D-65 score readings: the native kline minutes and OI snapshots beside the seed's
-    /// liquidation inputs (bounded to the map's processed interval, `prepare`).
+    /// liquidation inputs — the map's processed interval plus the score windows (v61 review #9,
+    /// `ContextPolicy::score_oi_window` · `score_minute_window`).
     pub fn read_live_liquidation(
         &self,
     ) -> &crate::replay::context::live_liquidation::LiquidationTail {

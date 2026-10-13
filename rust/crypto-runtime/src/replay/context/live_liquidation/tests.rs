@@ -111,3 +111,28 @@ fn native_tail_retains_original_sources_needed_by_last_processed_interval_and_ve
     assert!(owner.validate_retention(Ts(5 * MIN)).is_err());
     Ok(())
 }
+
+/// v61 review #9: an OI snapshot the map's retention drops stays for the D-65 score readers
+/// (4 h 15 min window) without entering the map's inputs, and survives the snapshot.
+#[test]
+fn map_dropped_oi_stays_readable_for_the_score_window() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = LiquidationTail::default()
+        .prepare(&[oi(0, MIN, 1)?], &[], Symbol::BTC, Ts(2 * MIN), Some(Ts(0)))?
+        .ok_or("first")?
+        .prepare(
+            &[oi(10 * MIN, 11 * MIN, 2)?],
+            &[],
+            Symbol::BTC,
+            Ts(12 * MIN),
+            Some(Ts(10 * MIN)),
+        )?
+        .ok_or("advanced")?;
+    assert_eq!(owner.inputs().oi.len(), 1, "the map reads only its interval");
+    let early = owner.read_oi_point(Ts(0), Ts(0), Ts(12 * MIN)).ok_or("score row")?;
+    assert_eq!((early.at, early.admitted_at), (Ts(0), Ts(2 * MIN)));
+    let saved = owner.capture_snapshot(Ts(12 * MIN))?;
+    assert_eq!((saved.rows.len(), saved.score_rows.len()), (1, 1));
+    let cold = LiquidationTail::restore_snapshot_checked(saved, Symbol::BTC, Ts(12 * MIN), limits())?;
+    assert!(cold.read_oi_point(Ts(0), Ts(0), Ts(12 * MIN)).is_some());
+    Ok(())
+}
