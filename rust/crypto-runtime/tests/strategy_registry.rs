@@ -461,14 +461,16 @@ fn declared_priority_and_key_tie_break_are_independent_of_catalog_order() -> Fal
     dependencies.insert(compile_package(include_str!(
         "../../../strategies/packages/A/1.0.0/strategy.toml"
     ))?)?;
+    // The engine-current body (0.52.0, kernel.v61): an older body pinned to another engine is
+    // refused by `bundle.compatibility` (only engine strings differ from 0.39.0).
     let first = compile_bundle(
-        include_str!("../../../strategies/packages/REFERENCE_A/0.39.0/bundle.toml"),
+        include_str!("../../../strategies/packages/REFERENCE_A/0.52.0/bundle.toml"),
         &dependencies,
         &AvailablePrimitives::v3_initial(KERNEL_ENGINE_VERSION),
         &CampaignCommonBounds::INITIAL,
         &ScenarioPolicy::v3_initial(),
     )?;
-    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.39.0/bundle.toml")
+    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.52.0/bundle.toml")
         .replace("id = \"REFERENCE_A\"", "id = \"REFERENCE_SECOND\"");
     let second = compile_bundle(
         &text,
@@ -479,7 +481,14 @@ fn declared_priority_and_key_tie_break_are_independent_of_catalog_order() -> Fal
     )?;
     for (priority, winner) in [(10, "REFERENCE_SECOND"), (5, "REFERENCE_A")] {
         let active = vec![
-            binding("REFERENCE_A")?,
+            ActivePackage {
+                key: first.manifest().key.clone(),
+                content_hash: first.manifest().content_hash,
+                ir_hash: first.manifest().ir_hash,
+                priority: 5,
+                symbols: BTreeSet::from([Symbol::BTC]),
+                scenario_tfs: BTreeSet::from([Tf::H1]),
+            },
             ActivePackage {
                 key: second.manifest().key.clone(),
                 content_hash: second.manifest().content_hash,
