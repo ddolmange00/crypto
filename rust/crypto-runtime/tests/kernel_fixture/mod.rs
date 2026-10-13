@@ -175,6 +175,8 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     policies.entry.score.strength = false;
     // engine v62 (D-70) indicator overlay views off.
     policies.map.overlay = crypto_map::overlay::OverlayPolicy::OFF;
+    // engine v62 (D-73) counter-trend confirm-only off (the score is off too).
+    policies.entry.counter_trend_confirm_only = false;
     policies.scenario.anchor_strength = false;
 }
 

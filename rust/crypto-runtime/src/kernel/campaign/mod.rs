@@ -37,6 +37,10 @@ pub struct StepCampaign<'c> {
     pub(crate) btc_return: Option<crypto_domain::num::Rate>,
     /// D-65 external readings per symbol, resolved once per step (`entry::external`).
     pub(crate) external: BTreeMap<Symbol, crypto_scenario::score::ExternalReadings>,
+    /// D-72 indicator readings per (symbol, card sTF), resolved once per step
+    /// (`entry::indicators`).
+    pub(crate) indicators:
+        BTreeMap<(Symbol, crypto_domain::time::Tf), crypto_scenario::score::IndicatorReadings>,
 }
 
 impl<'c> StepCampaign<'c> {
@@ -55,6 +59,7 @@ impl<'c> StepCampaign<'c> {
             readiness: BTreeMap::new(),
             btc_return: None,
             external: BTreeMap::new(),
+            indicators: BTreeMap::new(),
         }
     }
 

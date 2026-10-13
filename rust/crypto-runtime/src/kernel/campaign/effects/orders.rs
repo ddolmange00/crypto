@@ -1,8 +1,8 @@
 //! ⑩ working stage orders: posting an admitted increase, the per-step tick, the end of an order,
 //! the re-arm acknowledgement (`super` module docs).
 use crypto_campaign::feasibility::{
-    IsolatedPosition, MaintenanceTerms, RepricedLeg, compute_liq_buffer,
-    is_repriced_leg_feasible, resolve_outermost_emergency,
+    IsolatedPosition, MaintenanceTerms, RepricedLeg, compute_liq_buffer, is_repriced_leg_feasible,
+    resolve_outermost_emergency,
 };
 use crypto_campaign::reservation::ReleaseReason;
 use crypto_domain::campaign::LayerKind;
@@ -275,14 +275,16 @@ impl StepCampaign<'_> {
                 let (order, cancel) = match cancel {
                     Some(cause) => (order, Some(cause)),
                     None if killed => (order, None),
-                    None => match self.resize_touch_order(state, lane, &order, quote, venue_tick)? {
-                        Ok(Some(resized)) => {
-                            next = resized.clone();
-                            (resized, None)
+                    None => {
+                        match self.resize_touch_order(state, lane, &order, quote, venue_tick)? {
+                            Ok(Some(resized)) => {
+                                next = resized.clone();
+                                (resized, None)
+                            }
+                            Ok(None) => (order, None),
+                            Err(cause) => (order, Some(cause)),
                         }
-                        Ok(None) => (order, None),
-                        Err(cause) => (order, Some(cause)),
-                    },
+                    }
                 };
                 let tick = LimitTick {
                     now: self.at,

@@ -46,7 +46,7 @@ pub struct EntryPolicy {
     /// `exec.time_box` CONFIRMATION / CONVICTION 1 sTF bar (PARAM-00).
     pub stage_time_box_stf_bars: u32,
     /// `entry.score` (D-54 · D-63): literature-prior entry score, expected-R gate and size tier
-    /// (`crate::score`), `ScorePolicy::V61` tiers ×0.5 · 1 · 2 · 3. `ScorePolicy::OFF` = the v59
+    /// (`crate::score`), `ScorePolicy::V62` (V61 tiers ×0.5 · 1 · 2 · 3 + D-72 indicators). `ScorePolicy::OFF` = the v59
     /// arm (tier Base ×1.0).
     pub score: crate::score::ScorePolicy,
     /// `entry.quiet_idle_evidence` (D-55): refused package rows (readiness refusals, first-stage
@@ -87,6 +87,11 @@ pub struct EntryPolicy {
     /// applies the pinned package's `min_room_r` floor (max with the alignment row), the same
     /// threshold as the intent. `false` = the v59/v60 arm (the alignment row only).
     pub sizing_room_floor: bool,
+    /// `entry.counter_trend_confirm_only` (D-73, engine v62): a card the entry score classifies
+    /// CounterTrend posts no SCOUT before its trigger (`COUNTER_TREND_CONFIRM_ONLY`) and enters
+    /// at CONFIRMATION (HELD · opposite BREAK_FAIL) with the planned SCOUT budget added once
+    /// (`R_filled ≤ R0_plan` unchanged). 정민님 "지켜보다가 확인하고 진입". `false` = the earlier arms.
+    pub counter_trend_confirm_only: bool,
 }
 
 impl EntryPolicy {
@@ -98,7 +103,7 @@ impl EntryPolicy {
             k_trail: 2,
             scout_time_box_5m_bars: 3,
             stage_time_box_stf_bars: 1,
-            score: crate::score::ScorePolicy::V61,
+            score: crate::score::ScorePolicy::V62,
             quiet_idle_evidence: true,
             confirmation_pricing: ConfirmationPricing::Touch,
             scout_budget_carry: true,
@@ -108,6 +113,7 @@ impl EntryPolicy {
             level_ban_cap: 512,
             arbitration_gate: true,
             sizing_room_floor: true,
+            counter_trend_confirm_only: true,
         }
     }
 }

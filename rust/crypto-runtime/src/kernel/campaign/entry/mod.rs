@@ -63,6 +63,7 @@ use crate::kernel::state::TargetPin;
 mod approve;
 pub mod arbitration;
 pub(crate) mod external;
+mod indicators;
 mod package;
 pub mod pyramid;
 pub(crate) mod readiness;
@@ -114,6 +115,8 @@ pub(crate) struct EntryCandidate {
     pub geometry: EpisodeGeom,
     /// `Some` for a PYRAMID layer (`pyramid` module).
     pub pyramid: Option<PyramidReservation>,
+    /// D-73: a counter-trend CONFIRMATION opening its campaign carries the planned SCOUT budget.
+    pub confirm_only_carry: bool,
     /// D-53 SCOUT ladder slot of a BUILD leg ([`LadderSlot::SINGLE`] otherwise).
     pub ladder: LadderSlot,
 }
@@ -132,6 +135,9 @@ pub(crate) struct PostedStage {
     pub ladder: LadderSlot,
     /// D-54 size tier of the qualified stage; scales R0_plan when this stage opens the campaign.
     pub score_tier: crypto_scenario::score::SizeTier,
+    /// D-73: a counter-trend CONFIRMATION whose SCOUT was withheld; opening the campaign, it
+    /// carries the planned SCOUT budget once.
+    pub confirm_only_carry: bool,
 }
 
 /// An approved increase for ⑩.

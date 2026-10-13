@@ -313,10 +313,22 @@ impl StepCampaign<'_> {
         let carry = match state.campaigns.get(&campaign_id_of(posted.card.card_id)) {
             Some(c) => c.budget.stage_carry(posted.stage),
             // v61 review #2: the removed campaign's carry, re-seeded at reservation.
-            None if posted.stage == crypto_domain::scenario::EntryStage::Confirmation => state
-                .pending_carry
-                .get(&posted.card.card_id)
-                .map_or(Money(0), |pending| pending.carry),
+            None if posted.stage == crypto_domain::scenario::EntryStage::Confirmation => {
+                match state.pending_carry.get(&posted.card.card_id) {
+                    Some(pending) => pending.carry,
+                    // D-73: the SCOUT withheld from a counter-trend card joins its CONFIRMATION.
+                    None if posted.confirm_only_carry => r0_plan
+                        .mul_rate(
+                            self.config
+                                .policies
+                                .reservation
+                                .stage_share(crypto_domain::scenario::EntryStage::Scout),
+                            crypto_domain::num::Rounding::Floor,
+                        )
+                        .map_err(campaign_error)?,
+                    None => Money(0),
+                }
+            }
             None => Money(0),
         };
         let (sized, grant, a_s) =
@@ -345,6 +357,7 @@ impl StepCampaign<'_> {
             grant_expiry: self.at.checked_add(interval).map_err(campaign_error)?,
             target,
             geometry: posted.geometry,
+            confirm_only_carry: posted.confirm_only_carry,
             card: posted.card,
             pyramid: None,
             ladder: posted.ladder,

@@ -263,6 +263,10 @@ pub struct EntryPayload {
     pub limit_e8: Option<i64>,
     pub emergency_e8: Option<i64>,
     pub qty_e8: Option<i64>,
+    /// D-74: the stage's entry score (playbook, regime, every feature, tilt, p, expected R, tier);
+    /// absent with the score layer off, so earlier records keep their bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<crypto_scenario::score::ScoreReading>,
 }
 
 /// `CapitalReserved` / `CapitalReleased` (§6-1).

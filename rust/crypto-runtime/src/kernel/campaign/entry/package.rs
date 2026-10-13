@@ -284,6 +284,8 @@ impl StepCampaign<'_> {
                 // D-65: the external readings, resolved PIT once per symbol and step; D-64: the
                 // DVOL 24 h change of the HighVol arm (BTC / ETH).
                 let external = self.read_step_external(lane);
+                // D-72: the indicator readings of the card's sTF, once per (symbol, sTF) and step.
+                let indicators = self.read_step_indicators(lane, card.scenario_tf);
                 let dvol_change_24h = self.read_step_dvol(card.symbol);
                 let trend = current
                     .and_then(|l| l.trend)
@@ -312,6 +314,7 @@ impl StepCampaign<'_> {
                     dvol_change_24h,
                     stf: card.scenario_tf,
                     anchor_strength: card.anchor_strength,
+                    indicators,
                 };
                 let reading = crypto_scenario::score::evaluate_score(
                     &input,
@@ -321,12 +324,29 @@ impl StepCampaign<'_> {
                     // D-65 "which features fired": one funnel count per fired feature and sign
                     // (bounded by the feature set), for every scored stage; D-64 the regime.
                     self.bump_drop("score", &format!("REGIME:{:?}", reading.regime));
-                    for (name, x) in reading.features.read_named() {
+                    let named = reading.features.read_named();
+                    let indicators = reading.features.indicators.read_named();
+                    for (name, x) in named.into_iter().chain(indicators) {
                         if x != 0 {
                             let sign = if x > 0 { '+' } else { '-' };
                             self.bump_drop("score", &format!("FIRED:{name}{sign}"));
                         }
                     }
+                }
+                // D-73: a counter-trend card waits for its confirmation (HELD · opposite
+                // BREAK_FAIL) — no SCOUT before the trigger; its CONFIRMATION carries the SCOUT
+                // budget.
+                let counter_trend = self.config.policies.entry.counter_trend_confirm_only
+                    && self.config.policies.entry.score.enabled
+                    && reading.playbook == crypto_scenario::score::Playbook::CounterTrend;
+                if counter_trend && candidate.stage == crypto_domain::scenario::EntryStage::Scout {
+                    let card_id = card.card_id;
+                    self.bump_drop("trigger", "COUNTER_TREND_CONFIRM_ONLY");
+                    self.record_input_judgment(
+                        card_id,
+                        Judgment::refused("COUNTER_TREND_CONFIRM_ONLY"),
+                    );
+                    return Ok(None);
                 }
                 if !reading.enter {
                     let card_id = card.card_id;
@@ -345,6 +365,15 @@ impl StepCampaign<'_> {
                     return Ok(None);
                 }
                 candidate.score_tier = Some(reading.tier);
+                if self.config.policies.entry.score.enabled {
+                    candidate.score = Some(reading);
+                }
+                candidate.confirm_only_carry = counter_trend
+                    && candidate.stage == crypto_domain::scenario::EntryStage::Confirmation
+                    && candidate
+                        .card
+                        .stages
+                        .contains(&crypto_domain::scenario::EntryStage::Scout);
             }
         }
         Ok(selected)

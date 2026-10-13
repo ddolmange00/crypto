@@ -52,6 +52,12 @@ pub(super) struct StageCandidate<'l> {
     pub(super) scenario_policy: ScenarioPolicy,
     /// D-54 size tier of the qualified stage (`None` until scored; sizing reads it).
     pub(super) score_tier: Option<crypto_scenario::score::SizeTier>,
+    /// D-74 the stage's score reading (`None` until scored or with the score off), recorded on
+    /// its `TriggerObserved`.
+    pub(super) score: Option<crypto_scenario::score::ScoreReading>,
+    /// D-73: the stage is a counter-trend CONFIRMATION whose SCOUT was withheld; the planned SCOUT
+    /// budget joins it when it opens the campaign.
+    pub(super) confirm_only_carry: bool,
 }
 
 /// What a stage decision records in `TriggerObserved`.
@@ -61,6 +67,7 @@ struct TriggerRecord<'r> {
     hit: &'r TriggerHit,
     decision: String,
     limit: Option<Px>,
+    score: Option<crypto_scenario::score::ScoreReading>,
 }
 
 impl StepCampaign<'_> {
@@ -308,6 +315,8 @@ impl StepCampaign<'_> {
                 ctx,
                 scenario_policy: self.config.policies.scenario,
                 score_tier: None,
+                score: None,
+                confirm_only_carry: false,
             })),
             Err(reason) => {
                 self.bump_drop("trigger", reason);
@@ -340,6 +349,7 @@ impl StepCampaign<'_> {
                 limit_e8: record.limit.map(|px| px.0),
                 emergency_e8: Some(record.card.emergency_px.0),
                 qty_e8: None,
+                score: record.score,
             },
         )
     }
@@ -466,6 +476,7 @@ impl StepCampaign<'_> {
             hit: &hit,
             decision,
             limit,
+            score: candidate.score,
         };
         let decision = match build_entry_intent(&request, ledger, gate, &rules) {
             Ok(decision) => decision,
@@ -498,6 +509,7 @@ impl StepCampaign<'_> {
                     score_tier: candidate
                         .score_tier
                         .unwrap_or(crypto_scenario::score::SizeTier::Base),
+                    confirm_only_carry: candidate.confirm_only_carry,
                 };
                 post_scout_ladder(&candidate, leg1)
             }
@@ -536,7 +548,11 @@ impl StepCampaign<'_> {
         state: &DecisionState,
         card: &ScenarioCard,
     ) -> Result<GateThresholds, KernelError> {
-        let mut thresholds = self.config.policies.scenario.gate_thresholds(card.alignment);
+        let mut thresholds = self
+            .config
+            .policies
+            .scenario
+            .gate_thresholds(card.alignment);
         let pin = card
             .pin
             .package

@@ -24,9 +24,14 @@ use crypto_domain::trigger::TriggerEventKind;
 use crate::trigger::TriggerBar;
 
 mod external;
+mod indicators;
 mod regime;
 mod strength;
 pub use external::{ExternalAgePolicy, ExternalReadings, ExternalThresholds};
+pub use indicators::{
+    IndicatorFeatures, IndicatorPlaybookWeights, IndicatorReadings, IndicatorThresholds,
+    IndicatorWeights, read_indicator_features,
+};
 pub use regime::{
     DvolPolicy, PlaybookMultipliers, Regime, RegimeMultipliers, UNIT_MULTIPLIERS,
     compute_scaled_weight, evaluate_regime,
@@ -129,6 +134,22 @@ pub struct ScorePolicy {
     pub strength: bool,
     /// D-66 class boundaries.
     pub strength_rule: StrengthPolicy,
+    /// `entry.score_indicators` (D-72, engine v62, `# unverified initial`): the indicator features
+    /// read their PIT readings ([`IndicatorReadings`]); `false` = the earlier arms (they read 0).
+    /// The three D-72 fields are left out of the policy hash while off, zero and initial, so the
+    /// v59 · v60 · v61 arms keep their bytes.
+    #[serde(skip_serializing_if = "is_off")]
+    pub indicators: bool,
+    /// D-72 weights per playbook.
+    #[serde(skip_serializing_if = "IndicatorPlaybookWeights::is_zero")]
+    pub indicator_weights: IndicatorPlaybookWeights,
+    /// D-72 thresholds.
+    #[serde(skip_serializing_if = "IndicatorThresholds::is_initial")]
+    pub indicator_thresholds: IndicatorThresholds,
+}
+
+fn is_off(on: &bool) -> bool {
+    !*on
 }
 
 const fn hundredths(value: i64) -> Rate {
@@ -232,6 +253,9 @@ impl ScorePolicy {
         dvol: DvolPolicy::INITIAL,
         strength: false,
         strength_rule: StrengthPolicy::INITIAL,
+        indicators: false,
+        indicator_weights: IndicatorPlaybookWeights::ZERO,
+        indicator_thresholds: IndicatorThresholds::INITIAL,
     };
 
     /// D-63 (engine v61, `# unverified initial`): the V60 priors with the tiers low < 0.10R ×0.5 ·
@@ -323,6 +347,15 @@ impl ScorePolicy {
         ..ScorePolicy::V60
     };
 
+    /// Engine v62: V61 plus the D-72 indicator features (weights in
+    /// [`IndicatorPlaybookWeights::V62`]: Breakout `donchian` 12, every playbook `qh_imbalance` 8,
+    /// the recorded features 0).
+    pub const V62: ScorePolicy = ScorePolicy {
+        indicators: true,
+        indicator_weights: IndicatorPlaybookWeights::V62,
+        ..ScorePolicy::V61
+    };
+
     /// The v59 arm: no score layer (every tier reads Base ×1.0).
     pub const OFF: ScorePolicy = ScorePolicy {
         enabled: false,
@@ -395,6 +428,8 @@ pub struct ScoreFeatures {
     pub crowd: i8,
     pub rs: i8,
     pub strength: i8,
+    /// D-72 indicator features (all 0 while `entry.score_indicators` is off).
+    pub indicators: IndicatorFeatures,
 }
 
 /// The score of one qualified entry.
@@ -468,6 +503,7 @@ impl ScoreReading {
             .features
             .read_named()
             .iter()
+            .chain(self.features.indicators.read_named().iter())
             .filter(|(_, x)| *x != 0)
             .map(|(name, x)| format!("{name}{}", if *x > 0 { '+' } else { '-' }))
             .collect();
@@ -514,6 +550,8 @@ pub struct ScoreInput<'a> {
     pub stf: Tf,
     /// D-66 anchor-view facts the card pinned at creation (`None` reads 0).
     pub anchor_strength: Option<AnchorStrength>,
+    /// D-72 indicator readings, PIT-resolved by the caller (`None` fields read 0).
+    pub indicators: IndicatorReadings,
 }
 
 /// Which playbook a card belongs to (§6-3, D-59): SbS · RfU → FailedBreak and RB · SX →
@@ -590,6 +628,10 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
             &policy.strength_rule,
         );
     }
+    if policy.indicators {
+        features.indicators =
+            read_indicator_features(&input.indicators, input.side, &policy.indicator_thresholds);
+    }
     let regime = evaluate_regime(
         features.high_vol > 0,
         input.dvol_change_24h,
@@ -602,7 +644,12 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
     } else {
         &UNIT_MULTIPLIERS
     };
-    let tilt = compute_tilt(policy.read_weights(playbook), multipliers, &features);
+    // D-72: the indicator features add ×1.0 (no regime multiplier).
+    let tilt = compute_tilt(policy.read_weights(playbook), multipliers, &features)
+        + policy
+            .indicator_weights
+            .read(playbook)
+            .compute_tilt(&features.indicators);
     let (p_e8, expected_r_e8) = compute_logistic(input.net_room_r, tilt);
     let tier = policy.read_tier(expected_r_e8);
     ScoreReading {

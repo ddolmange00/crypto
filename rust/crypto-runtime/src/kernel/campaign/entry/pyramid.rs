@@ -428,6 +428,7 @@ impl StepCampaign<'_> {
             grant_expiry: order.expires_at,
             target: c.target,
             geometry: c.geometry,
+            confirm_only_carry: false,
             pyramid: Some(PyramidReservation {
                 facts: order.facts,
                 funding: order.size.funding,

@@ -75,9 +75,7 @@ pub fn evaluate_arbitration_refusals(
                 ArbitrationDecision::Deny(DenyReason::OppositeCampaignOpen) => {
                     "ARBITRATION_OPPOSITE_CAMPAIGN_OPEN"
                 }
-                ArbitrationDecision::Deny(DenyReason::T1ZoneOwned) => {
-                    "ARBITRATION_T1_ZONE_OWNED"
-                }
+                ArbitrationDecision::Deny(DenyReason::T1ZoneOwned) => "ARBITRATION_T1_ZONE_OWNED",
                 ArbitrationDecision::Absorb { .. } => "ARBITRATION_ABSORB",
             };
             Some((verdict.card_id, reason))

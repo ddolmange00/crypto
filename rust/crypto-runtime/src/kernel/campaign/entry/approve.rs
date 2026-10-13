@@ -304,6 +304,26 @@ impl StepCampaign<'_> {
                     budget
                         .seed_confirmation_carry(pending.carry)
                         .map_err(campaign_error)?;
+                } else if candidate.confirm_only_carry
+                    && candidate.kind == LayerKind::Build(EntryStage::Confirmation)
+                    && !state.pending_carry.contains_key(&candidate.card.card_id)
+                {
+                    // D-73: the SCOUT budget withheld from a counter-trend card, once.
+                    let scout = candidate
+                        .r0_plan
+                        .mul_rate(
+                            self.config
+                                .policies
+                                .reservation
+                                .stage_share(EntryStage::Scout),
+                            crypto_domain::num::Rounding::Floor,
+                        )
+                        .map_err(campaign_error)?;
+                    if scout.0 > 0 {
+                        budget
+                            .seed_confirmation_carry(scout)
+                            .map_err(campaign_error)?;
+                    }
                 }
                 budget
             }
