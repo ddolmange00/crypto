@@ -5,7 +5,7 @@ use crypto_domain::num::{Px, Rate, Ts, Vol};
 use crypto_domain::scenario::{CardKind, CardVariant};
 use crypto_domain::symbol::{Side, Symbol, Venue};
 use crypto_domain::time::Tf;
-use crypto_domain::trend::{Alignment, MapBias};
+use crypto_domain::trend::{Alignment, Direction, MapBias};
 use crypto_domain::trigger::TriggerEventKind;
 use crypto_scenario::score::{
     Playbook, ScoreInput, ScorePolicy, SizeTier, classify_playbook, evaluate_score,
@@ -87,6 +87,7 @@ fn input<'a>(m15: &'a [TriggerBar], m5: &'a [TriggerBar], room: f64) -> ScoreInp
         variant: CardVariant::SbR,
         alignment: Some(Alignment::Neutral),
         map_bias: Some(MapBias::Neutral),
+        flow: Some(Direction::Range),
         trigger: TriggerEventKind::Reject,
         zone_lo: px(99.4),
         zone_hi: px(99.9),
@@ -98,33 +99,29 @@ fn input<'a>(m15: &'a [TriggerBar], m5: &'a [TriggerBar], room: f64) -> ScoreInp
     }
 }
 
+/// D-59: FailedBreak and Breakout first; CounterTrend against a directional D1 bias, or with it
+/// while the 4H flow runs the other way; NEUTRAL box and unknown inputs are TrendPullback.
 #[test]
-fn playbooks_follow_card_kind_variant_and_alignment() {
+fn playbooks_follow_card_kind_variant_bias_and_4h_flow() {
     use Playbook::*;
+    let (up, down, neutral) = (Some(MapBias::Up), Some(MapBias::Down), Some(MapBias::Neutral));
+    let classify = classify_playbook;
+    let (sb, sbr) = (CardKind::SB, CardVariant::SbR);
+    assert_eq!(classify(sb, sbr, Side::Long, up, Some(Direction::Up)), TrendPullback);
+    assert_eq!(classify(sb, sbr, Side::Long, up, Some(Direction::Range)), TrendPullback);
+    assert_eq!(classify(sb, sbr, Side::Long, down, Some(Direction::Up)), CounterTrend);
+    assert_eq!(classify(sb, sbr, Side::Long, up, Some(Direction::Down)), CounterTrend);
     assert_eq!(
-        classify_playbook(CardKind::SB, CardVariant::SbR, Some(Alignment::With)),
-        TrendPullback
+        classify(CardKind::RF, CardVariant::RfR, Side::Short, down, Some(Direction::Up)),
+        CounterTrend,
+        "D1 down, 4H bounce: the short waits for confirmation"
     );
-    assert_eq!(
-        classify_playbook(CardKind::SB, CardVariant::SbR, Some(Alignment::Against)),
-        CounterTrend
-    );
-    assert_eq!(
-        classify_playbook(CardKind::SB, CardVariant::SbS, Some(Alignment::With)),
-        FailedBreak
-    );
-    assert_eq!(
-        classify_playbook(CardKind::RF, CardVariant::RfU, None),
-        FailedBreak
-    );
-    assert_eq!(
-        classify_playbook(CardKind::SX, CardVariant::SxA, Some(Alignment::Against)),
-        Breakout
-    );
-    assert_eq!(
-        classify_playbook(CardKind::RB, CardVariant::RbR, None),
-        Breakout
-    );
+    assert_eq!(classify(sb, sbr, Side::Long, neutral, Some(Direction::Down)), TrendPullback);
+    assert_eq!(classify(sb, sbr, Side::Long, None, None), TrendPullback);
+    assert_eq!(classify(sb, CardVariant::SbS, Side::Long, down, None), FailedBreak);
+    assert_eq!(classify(CardKind::RF, CardVariant::RfU, Side::Short, up, None), FailedBreak);
+    assert_eq!(classify(CardKind::SX, CardVariant::SxA, Side::Short, up, None), Breakout);
+    assert_eq!(classify(CardKind::RB, CardVariant::RbR, Side::Long, down, None), Breakout);
 }
 
 /// With every feature neutral, p = 1/(1 + R_T1) and the expected R is 0: allowed at the low tier.

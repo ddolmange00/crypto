@@ -17,7 +17,7 @@ use serde::Serialize;
 use crypto_domain::num::{Px, Rate, Ts};
 use crypto_domain::scenario::{CardKind, CardVariant};
 use crypto_domain::symbol::{Side, Symbol};
-use crypto_domain::trend::{Alignment, MapBias};
+use crypto_domain::trend::{Alignment, Direction, MapBias};
 use crypto_domain::trigger::TriggerEventKind;
 
 use crate::trigger::TriggerBar;
@@ -31,7 +31,8 @@ const HOUR_US: i64 = 3_600_000_000;
 pub enum Playbook {
     /// P1: rejection at a level with the higher-TF trend (or neutral).
     TrendPullback,
-    /// P2: rejection against the higher-TF trend.
+    /// P2: rejection against the higher-TF trend, or with it while the 4H flow runs the other way
+    /// (D-59).
     CounterTrend,
     /// P4: a broken level reclaimed (SB-S · RF-U).
     FailedBreak,
@@ -215,9 +216,12 @@ pub struct ScoreInput<'a> {
     pub side: Side,
     pub kind: CardKind,
     pub variant: CardVariant,
+    /// Recorded only; the playbook reads `map_bias` and `flow` (D-59).
     pub alignment: Option<Alignment>,
     /// D1-led `map_bias` of the card's lane (W1 fallback, STATE-03).
     pub map_bias: Option<MapBias>,
+    /// 4H `flow` of the card's lane (STATE-03, D-59).
+    pub flow: Option<Direction>,
     pub trigger: TriggerEventKind,
     /// The anchor zone.
     pub zone_lo: Px,
@@ -233,23 +237,43 @@ pub struct ScoreInput<'a> {
     pub episode_start: Ts,
 }
 
-/// Which playbook a card belongs to (§6-3).
+/// Which playbook a card belongs to (§6-3, D-59): SbS · RfU → FailedBreak and RB · SX →
+/// Breakout first; then CounterTrend when the card's side differs from a directional `map_bias`,
+/// or matches it while the 4H `flow` runs Up/Down the other way; everything else (NEUTRAL box
+/// included, unknown bias or flow) is TrendPullback.
 pub fn classify_playbook(
     kind: CardKind,
     variant: CardVariant,
-    alignment: Option<Alignment>,
+    side: Side,
+    map_bias: Option<MapBias>,
+    flow: Option<Direction>,
 ) -> Playbook {
+    let card = match side {
+        Side::Long => MapBias::Up,
+        Side::Short => MapBias::Down,
+    };
+    let flow_against = matches!(
+        (side, flow),
+        (Side::Long, Some(Direction::Down)) | (Side::Short, Some(Direction::Up))
+    );
+    let against_bias = map_bias.is_some_and(|bias| bias != MapBias::Neutral && bias != card);
     match (kind, variant) {
         (_, CardVariant::SbS | CardVariant::RfU) => Playbook::FailedBreak,
         (CardKind::RB | CardKind::SX, _) => Playbook::Breakout,
-        _ if alignment == Some(Alignment::Against) => Playbook::CounterTrend,
+        _ if against_bias || (map_bias == Some(card) && flow_against) => Playbook::CounterTrend,
         _ => Playbook::TrendPullback,
     }
 }
 
 /// Feature readings and the expected R of one qualified entry.
 pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreReading {
-    let playbook = classify_playbook(input.kind, input.variant, input.alignment);
+    let playbook = classify_playbook(
+        input.kind,
+        input.variant,
+        input.side,
+        input.map_bias,
+        input.flow,
+    );
     let features = ScoreFeatures {
         trend: read_trend(input.side, input.map_bias),
         overextended: read_overextended(input, policy),

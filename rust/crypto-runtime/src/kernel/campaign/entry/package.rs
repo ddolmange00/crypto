@@ -260,15 +260,25 @@ impl StepCampaign<'_> {
         // expected R is below the gate is refused here, before approval and sizing.
         if let Some((hit, _)) = &selected {
             let card = &candidate.card;
-            let zone = current
-                .and_then(|l| l.views)
-                .and_then(|v| v.read_view(card.view_id))
-                .map(|view| (view.view.lo, view.view.hi));
-            if let Some((zone_lo, zone_hi)) = zone {
-                let map_bias = current
+            // D-60 ① (⚠-2): the zone is the card's own pinned geometry — TOUCH-frozen, else the
+            // anchor zone at creation — never a re-lookup in the current views; an unusable zone
+            // refuses the stage instead of skipping the gate.
+            let (zone_lo, zone_hi) = card
+                .pinned_geometry
+                .map_or((card.anchor_zone.lo, card.anchor_zone.hi), |geometry| {
+                    (geometry.lo, geometry.hi)
+                });
+            if self.config.policies.entry.score.enabled && zone_lo >= zone_hi {
+                self.bump_drop("trigger", "SCORE_ZONE_MISSING");
+                self.record_input_judgment(card.card_id, Judgment::refused("SCORE_ZONE_MISSING"));
+                return Ok(None);
+            }
+            {
+                let trend = current
                     .and_then(|l| l.trend)
-                    .and_then(|observed| observed.value)
-                    .map(|trend| trend.map_bias);
+                    .and_then(|observed| observed.value);
+                let map_bias = trend.map(|trend| trend.map_bias);
+                let flow = trend.map(|trend| trend.flow);
                 let six_days = Ts(self.at.0 - 6 * 86_400_000_000);
                 let input = crypto_scenario::score::ScoreInput {
                     at: self.at,
@@ -278,6 +288,7 @@ impl StepCampaign<'_> {
                     variant: card.variant,
                     alignment: facts.alignment.map(|observed| observed.value),
                     map_bias,
+                    flow,
                     trigger: hit.event.event,
                     zone_lo,
                     zone_hi,

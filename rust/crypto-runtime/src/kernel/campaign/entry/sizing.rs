@@ -148,6 +148,7 @@ impl StepCampaign<'_> {
     /// `evaluate_feasibility`: the sized leg and its margin claim, or a drop.
     fn size_and_check(
         &mut self,
+        state: &DecisionState,
         lane: &SymbolLane<'_>,
         posted: &PostedStage,
         request: &CapitalRequest,
@@ -167,7 +168,9 @@ impl StepCampaign<'_> {
         else {
             return Ok(Err(LegDrop::Recorded));
         };
-        let thresholds = policies.scenario.gate_thresholds(card.alignment);
+        // D-60 ② (⚠-5): the same thresholds as the intent — the package `min_room_r` floor applied
+        // with max to the alignment row (`compute_stage_thresholds`).
+        let thresholds = self.compute_stage_thresholds(state, card)?;
         let input = StageSizingInput {
             carry,
             ..StageSizingInput::from_request(
@@ -300,7 +303,7 @@ impl StepCampaign<'_> {
             .get(&campaign_id_of(posted.card.card_id))
             .map_or(Money(0), |c| c.budget.stage_carry(posted.stage));
         let (sized, grant, a_s) =
-            match self.size_and_check(lane, &posted, &request, (r0_plan, carry))? {
+            match self.size_and_check(state, lane, &posted, &request, (r0_plan, carry))? {
                 Ok(sized) => sized,
                 Err(drop) => return Ok(Err(drop)),
             };
