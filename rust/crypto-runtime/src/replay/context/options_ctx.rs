@@ -9,9 +9,10 @@
 //! - `gamma_<currency>.v1.json` (`crypto_etl options gamma`): one forward-only, append-only GEX snapshot per
 //!   fetch → the card evidence `OPTIONS_GAMMA` while that snapshot is the newest one at/before the step.
 //!
-//! **Load checks**: the file exists and parses with the expected schema; DVOL rows ascend by `at_us` (`available_at
-//! == at_us`: the venue publishes DVOL candles with no separate publish lag modelled this slice, `# unverified
-//! initial`); GEX rows ascend by `snapshot_at_us` per currency (`available_at == snapshot_at_us`, the fetch
+//! **Load checks**: the file exists and parses with the expected schema; DVOL rows ascend by `at_us`. A DVOL row is
+//! a 1h candle stamped at its open, so it is available at its close (`available_at = at_us + 1 h`, v61 review #9b:
+//! stamping it at the open read the candle's close up to an hour early — an S0 lookahead even for record-only
+//! `VOL_REGIME`); GEX rows ascend by `snapshot_at_us` per currency (`available_at == snapshot_at_us`, the fetch
 //! instant). A missing file is empty (MISSING), not a refusal — module doc "BTC/ETH only".
 use std::path::Path;
 
@@ -28,6 +29,10 @@ use super::ContextSwitches;
 use crate::replay::ReplayError;
 
 pub const OPTIONS_DIR: &str = "options";
+
+/// Deribit DVOL candle length (resolution 3600 s, `crypto_etl options dvol`): a row stamped at its open is
+/// available at `at_us + DVOL_BAR_US` (v61 review #9b).
+pub const DVOL_BAR_US: i64 = 3_600_000_000;
 pub const DVOL_SCHEMA: &str = "crypto.v3.options_dvol.v1";
 pub const GAMMA_SCHEMA: &str = "crypto.v3.options_gamma.v1";
 /// Tag of the digest of the options rows a run reads (fingerprint).
@@ -207,12 +212,18 @@ fn load_dvol(
         .rows
         .into_iter()
         .filter(|row| row.at_us <= window_end)
-        .map(|row| DvolObservation {
-            at: Ts(row.at_us),
-            close_e8: row.close_e8,
-            available_at: Ts(row.at_us),
+        .map(|row| {
+            let closed = row
+                .at_us
+                .checked_add(DVOL_BAR_US)
+                .ok_or_else(|| refuse(format!("{currency} dvol row time overflows")))?;
+            Ok(DvolObservation {
+                at: Ts(row.at_us),
+                close_e8: row.close_e8,
+                available_at: Ts(closed),
+            })
         })
-        .collect();
+        .collect::<Result<_, ReplayError>>()?;
     validate_dvol_series(&rows)
         .map_err(|index| refuse(format!("{currency} dvol breaks order at row {index}")))?;
     Ok(rows)
@@ -430,6 +441,21 @@ mod tests {
         let identity_short = ctx.identity();
         let ctx_full = OptionsContext::load(dir.path(), ContextSwitches::V3_INITIAL, 10_000)?;
         assert_ne!(identity_short.artifact, ctx_full.identity().artifact);
+        Ok(())
+    }
+
+    /// v61 review #9b: a DVOL candle stamped at its open is available only at its close.
+    #[test]
+    fn a_dvol_candle_is_available_at_its_close() -> TestResult {
+        let dir = TempDir::new()?;
+        write(
+            dir.path(),
+            "options/dvol_btc.v1.json",
+            &dvol_body("BTC", &[(100, 40 * 100_000_000)]),
+        )?;
+        let ctx = OptionsContext::load(dir.path(), ContextSwitches::V3_INITIAL, 1_000)?;
+        let row = ctx.read_dvol_series(Symbol::BTC)[0];
+        assert_eq!((row.at, row.available_at), (Ts(100), Ts(100 + DVOL_BAR_US)));
         Ok(())
     }
 

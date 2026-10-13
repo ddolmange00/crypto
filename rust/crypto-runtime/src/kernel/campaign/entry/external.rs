@@ -23,15 +23,16 @@
 //!
 //! **Live tails** (measured from the owners' retention, 2026-10-13): funding / positioning /
 //! aggTrades tails keep the 2-day warm-up, enough for every window here; the native liquidation
-//! tail keeps only the map's last interval (≈ 7 min behind its cursor), so in a resident running
-//! longer than the seed the OI reading is `None` and CVD falls back to aggTrades.
+//! tail keeps the map's last interval (≈ 7 min behind its cursor) for the map and, since v61
+//! review #9a, OI snapshots for 4 h 15 min and kline minutes for 75 min beside it for these
+//! readers (`ContextPolicy::score_oi_window` · `score_minute_window`).
 //!
 //! **DVOL** (D-64 HighVol arm, BTC / ETH): the run's options artifact rows
-//! (`OptionsContext::read_dvol_series`). Its loader stamps `available_at = at_us`; the Deribit
-//! DVOL candle (resolution 3600 s) is stamped at its open, so a row is read here only once its
-//! bar has closed (`at_us + DvolPolicy::bar ≤ decision`) and `available_at ≤ decision` — the
-//! stricter of the two. The artifact is loaded once per run, so a resident older than
-//! `DvolPolicy::max_age` reads `None` (realized volatility alone decides HighVol).
+//! (`OptionsContext::read_dvol_series`). The Deribit DVOL candle (resolution 3600 s) is stamped at
+//! its open and its loader stamps `available_at` at its close (v61 review #9b); a row is read here
+//! only once its bar has closed (`at_us + DvolPolicy::bar ≤ decision`) and `available_at ≤
+//! decision`. The artifact is loaded once per run (no live refresh path exists), so a resident
+//! older than `DvolPolicy::max_age` reads `None` (realized volatility alone decides HighVol).
 use std::collections::BTreeMap;
 
 use crypto_domain::num::{Dur, Rate, Ts};
