@@ -13,20 +13,9 @@ pub(crate) struct ReadinessRecord {
     card_id: CardId,
     package: Option<Box<crypto_domain::strategy_activation::PackagePin>>,
     pub(super) readiness: PackageReadiness,
-    /// Written even when the inputs judgment is idle (scenario-TF close, or the v59 arm).
+    /// Written even when refused (scenario-TF close, or the v59 arm).
     #[serde(skip)]
     heartbeat: bool,
-}
-
-/// D-55: a trigger-input refusal that only says "nothing happened this minute".
-pub(crate) fn is_idle_refusal(reason: &str) -> bool {
-    let reason = reason
-        .strip_prefix("PACKAGE_TRIGGER_INPUTS:")
-        .unwrap_or(reason);
-    matches!(
-        reason,
-        "NO_GEOMETRY" | "NOT_QUALIFIED:NotTriggered" | "NOT_QUALIFIED:NoQualifyingEvent"
-    )
 }
 
 impl StepCampaign<'_> {
@@ -68,7 +57,7 @@ impl StepCampaign<'_> {
         reason
     }
 
-    /// D-55: idle package rows of `card` are written at this step (v59 arm: every step).
+    /// D-55: refused package rows of `card` are written at this step (v59 arm: every step).
     pub(crate) fn is_evidence_heartbeat(&self, card: &ScenarioCard) -> bool {
         !self.config.policies.entry.quiet_idle_evidence
             || card
@@ -128,8 +117,8 @@ impl StepCampaign<'_> {
 
     pub(crate) fn flush_readiness(&mut self, work: &mut StepWork) -> Result<(), KernelError> {
         for (_, record) in std::mem::take(&mut self.readiness) {
-            let idle = record.readiness.inputs.reason().is_some_and(is_idle_refusal);
-            if idle && !record.heartbeat {
+            // D-55: a refused readiness is only a "not this minute" note between closes.
+            if record.readiness.refusal().is_some() && !record.heartbeat {
                 continue;
             }
             work.push(K::PackageEvaluated, self.at, &record)?;

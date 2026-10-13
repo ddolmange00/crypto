@@ -36,11 +36,10 @@ pub struct EntryPolicy {
     /// `entry.score` (D-54): literature-prior entry score, expected-R gate and size tier
     /// (`crate::score`). `ScorePolicy::OFF` = the v59 arm.
     pub score: crate::score::ScorePolicy,
-    /// `entry.quiet_idle_evidence` (D-55): a card's per-minute "nothing happened" package rows
-    /// (trigger inputs refused as NO_GEOMETRY · NOT_QUALIFIED:NotTriggered · NoQualifyingEvent)
-    /// are written only at the card's scenario-TF close. D-49 minute arming multiplied the active
-    /// cards; an 11-day replay wrote 785k PackageEvaluated, ~90% of them these idle rows
-    /// (≈2.1 KB each, ≈150 MB/day ledger). `false` = the v59 arm (every step).
+    /// `entry.quiet_idle_evidence` (D-55): refused package rows (readiness refusals, first-stage
+    /// candidate rejections) are written only at the card's scenario-TF close; between closes a
+    /// refusal only says "not this minute". D-49 minute arming took an 11-day replay to 785k
+    /// PackageEvaluated rows (≈2.1 KB each, ≈150 MB/day ledger). `false` = the v59 arm.
     pub quiet_idle_evidence: bool,
 }
 

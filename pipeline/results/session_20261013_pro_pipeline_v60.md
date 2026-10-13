@@ -213,3 +213,5 @@ v60 전체를 축별로 나눴다(종료 66개, 실현 $):
 - `tests/kernel_fixture/mod.rs`
 
 시험: package_binding 44/44 통과(D-55 이전 빌드). D-55 이후 재빌드·재생·시험은 다음 슬롯에서 한다.
+
+**D-55 1차 측정(릴리스 1165c2e3).** 거래는 r5와 같았다(카드 1,108 · 캠페인 69 · −$199.38). PackageEvaluated는 785,109 → 180,987행이 됐다. readiness 89,591, candidate_rejection 48,947, review 20,634, entry 10,781, decision 10,284가 남았다. 하루 약 35MB면 원장 1GB 경보까지 약 한 달이다. 그래서 봉 사이에서는 거부 행 전부를 빼도록 넓혔다(2차, 다음 빌드 슬롯에서 측정). package_binding 44/44 통과(1165c2e3).
