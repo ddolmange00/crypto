@@ -23,6 +23,7 @@ pub(super) fn bounds(
         s.funding_releases.len(),
         s.level_bans.len(),
         s.pending_carry.len(),
+        s.arbitration_refused.len(),
     ]
     .into_iter()
     .try_fold(0usize, |n, k| n.checked_add(k));
@@ -42,7 +43,8 @@ pub(super) fn bounds(
             && s.opposite_holds.windows(2).all(|w| w[0] < w[1])
             && s.pending_carry.iter().all(|(_, p)| {
                 p.carry.0 > 0 && p.r0_plan.0 > 0 && p.carry <= p.r0_plan && p.recorded_at <= at
-            }),
+            })
+            && s.arbitration_refused.iter().all(|(_, since)| *since <= at),
         "decision owner allocation/order bounds",
     )?;
     require(

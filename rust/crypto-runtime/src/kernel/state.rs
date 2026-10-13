@@ -289,6 +289,9 @@ pub struct DecisionState {
     /// v61 review #2: D-57 ① carries of campaigns removed before any fill, per card, until the
     /// card's CONFIRMATION opens the campaign again or the card leaves the book.
     pub pending_carry: BTreeMap<CardId, PendingCarry>,
+    /// v61 review #7b: the minute each open card's current D-61 arbitration refusal began (the
+    /// funnel counts a refusal once per episode).
+    pub arbitration_refused: BTreeMap<CardId, Ts>,
     /// D-58 ② broken-level bans (`super::level_ban`; empty while `entry.broken_level_ban` is off).
     pub level_bans: super::level_ban::LevelBanBook,
     pub(crate) funding_releases:
@@ -323,6 +326,7 @@ impl DecisionState {
             protection_takeovers: BTreeMap::new(),
             opposite_holds: BTreeSet::new(),
             pending_carry: BTreeMap::new(),
+            arbitration_refused: BTreeMap::new(),
             level_bans: super::level_ban::LevelBanBook::default(),
             funding_releases: BTreeMap::new(),
             last_decision_at: None,
@@ -492,6 +496,7 @@ impl DecisionState {
             protection_takeovers: self.protection_takeovers.clone(),
             opposite_holds: self.opposite_holds.clone(),
             pending_carry: self.pending_carry.clone(),
+            arbitration_refused: self.arbitration_refused.clone(),
             level_bans: self.level_bans.capture_snapshot(),
             funding_releases_digest: (!self.funding_releases.is_empty())
                 .then(|| debug_digest(&self.funding_releases)),
@@ -586,6 +591,9 @@ pub struct DecisionSummary {
     /// v61 review #2 pending carries; absent while empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pending_carry: BTreeMap<CardId, PendingCarry>,
+    /// v61 review #7b refusal episodes; absent while empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub arbitration_refused: BTreeMap<CardId, Ts>,
     /// D-58 ② bans in key order; absent while empty (the v59/v60 arm writes none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level_bans: Vec<(super::level_ban::LevelBanKey, super::level_ban::LevelBan)>,

@@ -163,6 +163,14 @@ impl<'c> StepCampaign<'c> {
         let mut candidates = Vec::new();
         // D-61: the current campaign views the entry arbitration reads (`entry::arbitration`).
         let campaign_views = state.build_campaign_views();
+        // v61 review #7b: a refusal episode lives only while its card is open in a book.
+        let open_cards: BTreeSet<crypto_domain::ids::CardId> = lanes
+            .iter()
+            .flat_map(|lane| lane.book().read_open_card_ids())
+            .collect();
+        state
+            .arbitration_refused
+            .retain(|card_id, _| open_cards.contains(card_id));
         // v61 review #2: a pending carry lives only while its card is open in a book.
         state.pending_carry.retain(|card_id, _| {
             lanes.iter().any(|lane| {
@@ -198,14 +206,27 @@ impl<'c> StepCampaign<'c> {
             };
             for card_id in lane.book().read_open_card_ids() {
                 if let Some(reason) = arbitration.get(&card_id) {
-                    // D-61: DENY / ABSORB — no increase stage of this card in this step.
-                    self.bump_drop("trigger", reason);
-                    self.record_input_judgment(
-                        card_id,
-                        crypto_scenario::bundle::readiness::Judgment::refused(*reason),
-                    );
+                    // D-61: DENY / ABSORB — no increase stage of this card in this step. The
+                    // card's package record carries the verdict (v61 review #7b); the funnel
+                    // counts it once, at the minute the refusal starts.
+                    if let Some(book) = lane
+                        .book()
+                        .read_card(card_id)
+                        .map_err(|e| KernelError::Campaign(e.to_string()))?
+                        && self.assess_card_readiness(state, book.card).is_none()
+                    {
+                        self.record_input_judgment(
+                            card_id,
+                            crypto_scenario::bundle::readiness::Judgment::refused(*reason),
+                        );
+                    }
+                    if !state.arbitration_refused.contains_key(&card_id) {
+                        state.arbitration_refused.insert(card_id, self.at);
+                        self.bump_drop("trigger", reason);
+                    }
                     continue;
                 }
+                state.arbitration_refused.remove(&card_id);
                 if let Some(blocks) = blocked_cards.get(&card_id) {
                     if let Some(book) = lane
                         .book()

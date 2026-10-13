@@ -118,12 +118,15 @@ impl StepCampaign<'_> {
             capital_refusal = capital_refusal.or(commitment::refusal(campaign));
         }
         let mut eligible = Vec::new();
-        // D-58 ①: the first NEW campaign of this step per (symbol, side), card-id order.
+        // D-58 ①: the first NEW campaign of this step per (symbol, side) that `allocate` admits
+        // (v61 review #7c: a candidate losing allocation does not block another).
         let mut claimed: BTreeMap<(Symbol, Side), CampaignId> = BTreeMap::new();
         for candidate in candidates {
             let reason = if let Some(refusal) = capital_refusal {
                 Some(refusal.code().to_owned())
-            } else if let Some(reason) = self.assess_new_campaign(state, &candidate, &claimed) {
+            } else if let Some(reason) =
+                self.assess_new_campaign(state, &candidate, &BTreeMap::new())
+            {
                 Some(reason.to_owned())
             } else if let Err(reason) = self.validate_exchange_candidate(&candidate) {
                 Some(reason)
@@ -165,11 +168,6 @@ impl StepCampaign<'_> {
                     Judgment::refused(reason),
                 );
             } else {
-                if !state.campaigns.contains_key(&candidate.request.campaign_id) {
-                    claimed
-                        .entry((candidate.card.symbol, candidate.card.side))
-                        .or_insert(candidate.request.campaign_id);
-                }
                 eligible.push(candidate);
             }
         }
@@ -214,7 +212,19 @@ impl StepCampaign<'_> {
                     );
                 }
                 AllocationVerdict::Admitted => {
+                    if let Some(reason) = self.assess_new_campaign(state, candidate, &claimed) {
+                        self.bump_drop("approval", reason);
+                        self.record_leg_judgment(
+                            candidate.ladder,
+                            candidate.card.card_id,
+                            Judgment::refused(reason),
+                        );
+                        continue;
+                    }
                     if let Some(entry) = self.reserve_and_approve(state, candidate, work)? {
+                        claimed
+                            .entry((candidate.card.symbol, candidate.card.side))
+                            .or_insert(candidate.request.campaign_id);
                         approved.push(entry);
                     }
                 }

@@ -245,6 +245,11 @@ impl WorkingOrder {
         })
     }
 
+    /// Kill epoch of the approval the order was admitted under.
+    pub fn kill_epoch(&self) -> u64 {
+        self.kill_epoch
+    }
+
     pub fn intent(&self) -> &OrderIntent {
         &self.intent
     }

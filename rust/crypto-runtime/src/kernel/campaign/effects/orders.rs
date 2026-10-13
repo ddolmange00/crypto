@@ -261,14 +261,20 @@ impl StepCampaign<'_> {
                 let quote = lane
                     .and_then(|lane| lane.read_market(self.at).book)
                     .map_or(QuoteBasis::LastTrade(last), QuoteBasis::Book);
+                // v61 review #7a: under a kill (latched or a new epoch) the shadow tick cancels the
+                // order; no re-gate and no resize certificate is written first.
+                let killed = order.order.kill_epoch() != authority.kill_epoch
+                    || !authority.mode.allows_new_risk();
                 let cancel = match cancel {
                     Some(cause) => Some(cause),
+                    None if killed => None,
                     None => self.assess_touch_regate(state, lane, &order, quote, venue_tick),
                 };
                 // D-57 ② (lead decision 2026-10-13): risk fixed at E — the re-pegged touch order
                 // is resized before it rests at the new price.
                 let (order, cancel) = match cancel {
                     Some(cause) => (order, Some(cause)),
+                    None if killed => (order, None),
                     None => match self.resize_touch_order(state, lane, &order, quote, venue_tick)? {
                         Ok(Some(resized)) => {
                             next = resized.clone();

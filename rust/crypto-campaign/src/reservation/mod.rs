@@ -524,6 +524,10 @@ impl CampaignBudget {
                 .ok_or(NumError::OutOfRange { target: "carry" })?
                 .div_euclid(i128::from(target.0)),
         );
+        if share.0 <= 0 {
+            // v61 review #7d: nothing to carry (a 0 carry is not a valid snapshot entry).
+            return Ok(());
+        }
         let carried = self
             .stage_carry(EntryStage::Confirmation)
             .checked_add(share)?;

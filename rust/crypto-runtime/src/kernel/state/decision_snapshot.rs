@@ -79,6 +79,9 @@ pub struct DecisionStateSnapshot {
     /// v61 review #2 pending carries per card; absent while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_carry: Vec<(CardId, super::PendingCarry)>,
+    /// v61 review #7b refusal episodes per card; absent while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arbitration_refused: Vec<(CardId, Ts)>,
     /// D-58 ② broken-level bans; absent while empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level_bans: Vec<(
@@ -194,6 +197,11 @@ impl DecisionState {
                 .pending_carry
                 .iter()
                 .map(|(card, pending)| (*card, *pending))
+                .collect(),
+            arbitration_refused: self
+                .arbitration_refused
+                .iter()
+                .map(|(card, since)| (*card, *since))
                 .collect(),
         })
     }
@@ -312,6 +320,7 @@ impl DecisionState {
             protection_takeovers: ordered_map(s.protection_takeovers)?,
             opposite_holds: s.opposite_holds.into_iter().collect(),
             pending_carry: ordered_map(s.pending_carry)?,
+            arbitration_refused: ordered_map(s.arbitration_refused)?,
             level_bans: crate::kernel::level_ban::LevelBanBook::restore_snapshot_checked(
                 s.level_bans,
                 usize::try_from(config.policies.entry.level_ban_cap).unwrap_or(usize::MAX),
