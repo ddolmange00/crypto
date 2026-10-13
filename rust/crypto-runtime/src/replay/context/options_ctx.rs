@@ -323,6 +323,15 @@ impl OptionsContext {
         evaluate_vol_regime(series, at, &VolRegimePolicy::INITIAL)
     }
 
+    /// D-64 score regime (`kernel::campaign::entry::external::compute_dvol_change`): the loaded DVOL rows of
+    /// `symbol`, ascending; empty with the switch off or for a symbol other than BTC/ETH. The caller applies PIT.
+    pub fn read_dvol_series(&self, symbol: Symbol) -> &[DvolObservation] {
+        match self.currency(symbol) {
+            Some(loaded) => loaded.dvol.as_slice(),
+            None => &[],
+        }
+    }
+
     /// The newest GEX snapshot `symbol` reads at/before `at` (module doc, forward-only); `None` = off, not
     /// BTC/ETH, or no snapshot collected yet.
     pub fn read_gamma(&self, symbol: Symbol, at: Ts) -> Option<GammaSnapshot> {

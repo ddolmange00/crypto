@@ -274,8 +274,10 @@ impl StepCampaign<'_> {
                 return Ok(None);
             }
             {
-                // D-65: the external readings, resolved PIT once per symbol and step.
+                // D-65: the external readings, resolved PIT once per symbol and step; D-64: the
+                // DVOL 24 h change of the HighVol arm (BTC / ETH).
                 let external = self.read_step_external(lane);
+                let dvol_change_24h = self.read_step_dvol(card.symbol);
                 let trend = current
                     .and_then(|l| l.trend)
                     .and_then(|observed| observed.value);
@@ -300,6 +302,7 @@ impl StepCampaign<'_> {
                     m5: inputs.feed.m5.bars,
                     episode_start: candidate.ctx.episode_start,
                     external,
+                    dvol_change_24h,
                 };
                 let reading = crypto_scenario::score::evaluate_score(
                     &input,
@@ -307,7 +310,8 @@ impl StepCampaign<'_> {
                 );
                 if self.config.policies.entry.score.enabled {
                     // D-65 "which features fired": one funnel count per fired feature and sign
-                    // (bounded by the feature set), for every scored stage.
+                    // (bounded by the feature set), for every scored stage; D-64 the regime.
+                    self.bump_drop("score", &format!("REGIME:{:?}", reading.regime));
                     for (name, x) in reading.features.read_named() {
                         if x != 0 {
                             let sign = if x > 0 { '+' } else { '-' };
@@ -321,8 +325,9 @@ impl StepCampaign<'_> {
                     self.record_input_judgment(
                         card_id,
                         Judgment::refused(format!(
-                            "SCORE_EXPECTED_R_BELOW:{:?}:p_e8={}:er_e8={}:f={}",
+                            "SCORE_EXPECTED_R_BELOW:{:?}:{:?}:p_e8={}:er_e8={}:f={}",
                             reading.playbook,
+                            reading.regime,
                             reading.p_e8,
                             reading.expected_r_e8,
                             reading.build_feature_note()

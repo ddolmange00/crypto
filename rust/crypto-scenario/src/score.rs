@@ -23,7 +23,12 @@ use crypto_domain::trigger::TriggerEventKind;
 use crate::trigger::TriggerBar;
 
 mod external;
+mod regime;
 pub use external::{ExternalAgePolicy, ExternalReadings, ExternalThresholds};
+pub use regime::{
+    DvolPolicy, PlaybookMultipliers, Regime, RegimeMultipliers, UNIT_MULTIPLIERS,
+    compute_scaled_weight, evaluate_regime,
+};
 
 const DAY_US: i64 = 86_400_000_000;
 const HOUR_US: i64 = 3_600_000_000;
@@ -106,6 +111,14 @@ pub struct ScorePolicy {
     pub external_thresholds: ExternalThresholds,
     /// D-65 windows and per-source staleness the caller resolves the readings with.
     pub external_age: ExternalAgePolicy,
+    /// `entry.score_regime` (D-64, `# unverified initial`): the playbook weights are scaled by
+    /// the regime's multipliers before the tilt sum; `false` = the v59/v60 arm (every multiplier
+    /// ×1.0; the regime is still read and recorded).
+    pub regime: bool,
+    /// D-64 multipliers per regime and playbook, hundredths.
+    pub regime_multipliers: RegimeMultipliers,
+    /// D-64 DVOL arm of HighVol (BTC / ETH) and the windows the caller resolves it with.
+    pub dvol: DvolPolicy,
 }
 
 const fn hundredths(value: i64) -> Rate {
@@ -200,6 +213,9 @@ impl ScorePolicy {
         external: false,
         external_thresholds: ExternalThresholds::INITIAL,
         external_age: ExternalAgePolicy::INITIAL,
+        regime: false,
+        regime_multipliers: RegimeMultipliers::INITIAL,
+        dvol: DvolPolicy::INITIAL,
     };
 
     /// D-63 (engine v61, `# unverified initial`): the V60 priors with the tiers low < 0.10R ×0.5 ·
@@ -210,6 +226,8 @@ impl ScorePolicy {
     /// Breakout) oi 15/15/10/30 · funding 10/20/15/0 · cvd 15/20/20/30 · crowd 10/20/15/0 · rs
     /// 15/0/10/10 (`# unverified initial`; zeroed per playbook when the shadow sign is reversed
     /// after 50 fills, §7-1). The V60 priors are written out unchanged.
+    ///
+    /// D-64: the regime multipliers on ([`RegimeMultipliers::INITIAL`]).
     pub const V61: ScorePolicy = ScorePolicy {
         high_mult: hundredths(200),
         top_mult: hundredths(300),
@@ -278,6 +296,7 @@ impl ScorePolicy {
             rs: 10,
         },
         external: true,
+        regime: true,
         ..ScorePolicy::V60
     };
 
@@ -358,6 +377,8 @@ pub struct ScoreFeatures {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ScoreReading {
     pub playbook: Playbook,
+    /// D-64 regime of the decision (recorded under every arm).
+    pub regime: Regime,
     pub features: ScoreFeatures,
     /// Sum of weight × feature, hundredths of a log-odds unit.
     pub tilt: i32,
@@ -367,6 +388,28 @@ pub struct ScoreReading {
     pub expected_r_e8: i64,
     pub enter: bool,
     pub tier: SizeTier,
+}
+
+impl PlaybookWeights {
+    /// Every weight in [`ScoreFeatures::read_named`] order (the tilt sum pairs them by index).
+    pub fn read_values(&self) -> [i32; 14] {
+        [
+            self.trend,
+            self.overextended,
+            self.support_long,
+            self.round_number,
+            self.sweep,
+            self.rvol,
+            self.choch,
+            self.high_vol,
+            self.session,
+            self.oi,
+            self.funding,
+            self.cvd,
+            self.crowd,
+            self.rs,
+        ]
+    }
 }
 
 impl ScoreFeatures {
@@ -438,6 +481,9 @@ pub struct ScoreInput<'a> {
     pub episode_start: Ts,
     /// D-65 external readings, PIT-resolved by the caller (`None` fields read 0).
     pub external: ExternalReadings,
+    /// D-64 DVOL 24 h change (BTC / ETH), PIT-resolved by the caller with [`DvolPolicy`];
+    /// `None` = another symbol, stale or missing.
+    pub dvol_change_24h: Option<Rate>,
 }
 
 /// Which playbook a card belongs to (§6-3, D-59): SbS · RfU → FailedBreak and RB · SX →
@@ -506,7 +552,19 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
             &policy.external_thresholds,
         );
     }
-    let tilt = compute_tilt(policy.read_weights(playbook), &features);
+    let regime = evaluate_regime(
+        features.high_vol > 0,
+        input.dvol_change_24h,
+        input.map_bias,
+        input.flow,
+        &policy.dvol,
+    );
+    let multipliers = if policy.regime {
+        policy.regime_multipliers.read(regime, playbook)
+    } else {
+        &UNIT_MULTIPLIERS
+    };
+    let tilt = compute_tilt(policy.read_weights(playbook), multipliers, &features);
     let room = (input.net_room_r.0 as f64 / 1e8).max(0.0);
     let base = 1.0 / (1.0 + room);
     let logit = (base / (1.0 - base)).ln() + f64::from(tilt) / 100.0;
@@ -516,6 +574,7 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
     let tier = policy.read_tier(expected_r_e8);
     ScoreReading {
         playbook,
+        regime,
         features,
         tilt,
         p_e8: (p * 1e8).round() as i64,
@@ -525,27 +584,17 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
     }
 }
 
-/// Σ weight × feature (hundredths of a log-odds unit).
-fn compute_tilt(w: &PlaybookWeights, f: &ScoreFeatures) -> i32 {
-    [
-        (w.trend, f.trend),
-        (w.overextended, f.overextended),
-        (w.support_long, f.support_long),
-        (w.round_number, f.round_number),
-        (w.sweep, f.sweep),
-        (w.rvol, f.rvol),
-        (w.choch, f.choch),
-        (w.high_vol, f.high_vol),
-        (w.session, f.session),
-        (w.oi, f.oi),
-        (w.funding, f.funding),
-        (w.cvd, f.cvd),
-        (w.crowd, f.crowd),
-        (w.rs, f.rs),
-    ]
-    .iter()
-    .map(|(weight, x)| weight * i32::from(*x))
-    .sum::<i32>()
+/// Σ (weight × regime multiplier, rounded to a hundredth by [`compute_scaled_weight`]) × feature
+/// (hundredths of a log-odds unit; integer only).
+fn compute_tilt(w: &PlaybookWeights, m: &PlaybookWeights, f: &ScoreFeatures) -> i32 {
+    w.read_values()
+        .iter()
+        .zip(m.read_values())
+        .zip(f.read_named())
+        .map(|((weight, multiplier), (_, x))| {
+            compute_scaled_weight(*weight, multiplier) * i32::from(x)
+        })
+        .sum::<i32>()
 }
 
 fn read_trend(side: Side, bias: Option<MapBias>) -> i8 {

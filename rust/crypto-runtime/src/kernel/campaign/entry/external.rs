@@ -25,6 +25,13 @@
 //! aggTrades tails keep the 2-day warm-up, enough for every window here; the native liquidation
 //! tail keeps only the map's last interval (≈ 7 min behind its cursor), so in a resident running
 //! longer than the seed the OI reading is `None` and CVD falls back to aggTrades.
+//!
+//! **DVOL** (D-64 HighVol arm, BTC / ETH): the run's options artifact rows
+//! (`OptionsContext::read_dvol_series`). Its loader stamps `available_at = at_us`; the Deribit
+//! DVOL candle (resolution 3600 s) is stamped at its open, so a row is read here only once its
+//! bar has closed (`at_us + DvolPolicy::bar ≤ decision`) and `available_at ≤ decision` — the
+//! stricter of the two. The artifact is loaded once per run, so a resident older than
+//! `DvolPolicy::max_age` reads `None` (realized volatility alone decides HighVol).
 use std::collections::BTreeMap;
 
 use crypto_domain::num::{Dur, Rate, Ts};
@@ -32,7 +39,8 @@ use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
 use crypto_map::liquidation::{LiqMinute, LiqOiPoint};
 use crypto_scenario::micro::TapeMinute;
-use crypto_scenario::score::{ExternalAgePolicy, ExternalReadings};
+use crypto_scenario::options_ctx::DvolObservation;
+use crypto_scenario::score::{DvolPolicy, ExternalAgePolicy, ExternalReadings};
 use crypto_scenario::trigger::TriggerBar;
 
 use crate::kernel::campaign::StepCampaign;
@@ -215,6 +223,34 @@ fn compute_trade_cvd(
     i64::try_from(ratio).ok().map(Rate)
 }
 
+/// D-64 DVOL 24 h change at `at` (module docs "DVOL"): the newest closed, available bar whose
+/// close is at most `max_age` old, against the newest closed bar stamped at or before its own
+/// stamp − `window` and within one `bar` of that target. Binary search on the ascending rows;
+/// the scans are bounded by `max_age` and one bar.
+pub(crate) fn compute_dvol_change(
+    series: &[DvolObservation],
+    at: Ts,
+    policy: &DvolPolicy,
+) -> Option<Rate> {
+    let is_readable = |row: &DvolObservation| {
+        row.available_at <= at && row.at.0.saturating_add(policy.bar.0) <= at.0
+    };
+    let closed = series.partition_point(|row| row.at.0.saturating_add(policy.bar.0) <= at.0);
+    let now = series[..closed]
+        .iter()
+        .rev()
+        .take_while(|row| at.0 - (row.at.0 + policy.bar.0) <= policy.max_age.0)
+        .find(|row| is_readable(*row))?;
+    let target = now.at.0.checked_sub(policy.window.0)?;
+    let end = series.partition_point(|row| row.at.0 <= target);
+    let then = series[..end]
+        .iter()
+        .rev()
+        .take_while(|row| target - row.at.0 <= policy.bar.0)
+        .find(|row| is_readable(*row))?;
+    compute_change(i128::from(now.close_e8), i128::from(then.close_e8))
+}
+
 /// [`ExternalReadings`] of `lane` at `at` (module docs); `btc_return` = BTC's close change over
 /// `rs_window` at `at` (`None` without a BTC lane or bars).
 pub(crate) fn read_external_readings(
@@ -274,6 +310,17 @@ impl StepCampaign<'_> {
             age.rs_window,
             age.price_tolerance,
         )
+    }
+
+    /// D-64: the DVOL 24 h change of `symbol` at this step (`None` with the regime off, for a
+    /// symbol other than BTC / ETH, or stale).
+    pub(super) fn read_step_dvol(&self, symbol: Symbol) -> Option<Rate> {
+        let policy = &self.config.policies.entry.score;
+        if !policy.enabled || !policy.regime {
+            return None;
+        }
+        let series = self.config.options_ctx.read_dvol_series(symbol);
+        compute_dvol_change(series, self.at, &policy.dvol)
     }
 
     /// The step's [`ExternalReadings`] of `lane`, resolved once per symbol and step; all `None`

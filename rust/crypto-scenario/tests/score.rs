@@ -8,8 +8,8 @@ use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Direction, MapBias};
 use crypto_domain::trigger::TriggerEventKind;
 use crypto_scenario::score::{
-    ExternalReadings, Playbook, ScoreFeatures, ScoreInput, ScorePolicy, SizeTier,
-    classify_playbook, evaluate_score,
+    DvolPolicy, ExternalReadings, Playbook, Regime, ScoreFeatures, ScoreInput, ScorePolicy,
+    SizeTier, classify_playbook, compute_scaled_weight, evaluate_regime, evaluate_score,
 };
 use crypto_scenario::trigger::TriggerBar;
 
@@ -98,6 +98,7 @@ fn input<'a>(m15: &'a [TriggerBar], m5: &'a [TriggerBar], room: f64) -> ScoreInp
         m5,
         episode_start: Ts(T0),
         external: ExternalReadings::default(),
+        dvol_change_24h: None,
     }
 }
 
@@ -436,7 +437,10 @@ fn d65_external_features_tilt_v61_only() -> TestResult {
         rs_24h: pct(4.0),
     };
     let v60 = evaluate_score(&setup, &ScorePolicy::V60);
-    let v61 = evaluate_score(&setup, &ScorePolicy::V61);
+    // The D-64 multipliers off, so the delta is the external weights alone.
+    let mut flat = ScorePolicy::V61;
+    flat.regime = false;
+    let v61 = evaluate_score(&setup, &flat);
     let external = |f: ScoreFeatures| (f.oi, f.funding, f.cvd, f.crowd, f.rs);
     assert_eq!(external(v60.features), (0, 0, 0, 0, 0), "V60 keeps them off");
     assert_eq!(external(v61.features), (1, 1, 1, 1, 1));
@@ -445,4 +449,107 @@ fn d65_external_features_tilt_v61_only() -> TestResult {
     assert_eq!(external(off.features), (0, 0, 0, 0, 0));
     assert!(v61.build_feature_note().contains("oi+,funding+,cvd+,crowd+,rs+"));
     Ok(())
+}
+
+/// Six days of flat 15m bars whose last day has twice the range (realized-volatility ratio 2.0).
+fn high_vol_m15() -> Result<Vec<TriggerBar>, Box<dyn std::error::Error>> {
+    let mut m15 = flat_m15(6, 100, 100.0)?;
+    let n = m15.len();
+    for b in m15[n - 96..].iter_mut() {
+        *b = bar(Tf::M15, b.bar.open_time.0, 100.0, 101.0, 99.0, 100.0, 100)?;
+    }
+    Ok(m15)
+}
+
+/// D-64 order HighVol → Trend → Range: a high-volatility day with a trend bias is HighVol; the
+/// DVOL arm needs +10 %; Trend needs the D1 bias and the 4H flow in the same direction.
+#[test]
+fn d64_regime_decision_order() -> TestResult {
+    let dvol = DvolPolicy::INITIAL;
+    let (up, down) = (Some(MapBias::Up), Some(MapBias::Down));
+    let (flow_up, flow_down) = (Some(Direction::Up), Some(Direction::Down));
+    assert_eq!(evaluate_regime(true, None, up, flow_up, &dvol), Regime::HighVol);
+    assert_eq!(
+        evaluate_regime(false, Some(Rate(10_000_000)), down, flow_down, &dvol),
+        Regime::HighVol,
+        "DVOL +10 % (edge)"
+    );
+    assert_eq!(
+        evaluate_regime(false, Some(Rate(9_999_999)), down, flow_down, &dvol),
+        Regime::Trend
+    );
+    assert_eq!(evaluate_regime(false, None, up, flow_up, &dvol), Regime::Trend);
+    assert_eq!(evaluate_regime(false, None, up, flow_down, &dvol), Regime::Range);
+    assert_eq!(
+        evaluate_regime(false, None, Some(MapBias::Neutral), flow_up, &dvol),
+        Regime::Range
+    );
+    assert_eq!(evaluate_regime(false, None, None, None, &dvol), Regime::Range);
+    // Through the score: the high-volatility day with an Up bias and Up flow reads HighVol.
+    let m15 = high_vol_m15()?;
+    let mut setup = input(&m15, &[], 1.5);
+    setup.map_bias = up;
+    setup.flow = flow_up;
+    let reading = evaluate_score(&setup, &ScorePolicy::V61);
+    assert_eq!(reading.features.high_vol, 1, "{reading:?}");
+    assert_eq!(reading.regime, Regime::HighVol);
+    Ok(())
+}
+
+/// One feature per regime, V61 with and without the multipliers: Trend trend 20 → 30, Range
+/// sweep 20 → 25, HighVol round 10 → 5 (TrendPullback long).
+#[test]
+fn d64_multipliers_scale_one_feature_per_regime() -> TestResult {
+    let mut flat = ScorePolicy::V61;
+    flat.regime = false;
+    let delta = |setup: &ScoreInput<'_>, regime: Regime| -> i32 {
+        let on = evaluate_score(setup, &ScorePolicy::V61);
+        let off = evaluate_score(setup, &flat);
+        assert_eq!(on.regime, regime, "{on:?}");
+        assert_eq!(off.regime, regime, "the regime is recorded with the multipliers off");
+        assert_eq!(on.features, off.features);
+        on.tilt - off.tilt
+    };
+    let m15 = flat_m15(6, 100, 100.0)?;
+    // Trend: trend +1 (weight 20 × 1.5).
+    let mut trend = input(&m15, &[], 1.5);
+    trend.symbol = Symbol::ETH;
+    trend.map_bias = Some(MapBias::Up);
+    trend.flow = Some(Direction::Up);
+    assert_eq!(delta(&trend, Regime::Trend), 10);
+    // Range: sweep +1 (weight 20 × 1.25), nothing else fires.
+    let mut range = input(&m15, &[], 1.5);
+    range.symbol = Symbol::ETH;
+    range.trigger = TriggerEventKind::SweepReclaim;
+    assert_eq!(delta(&range, Regime::Range), 5);
+    // HighVol: round number +1 (weight 10 × 0.5); the high_vol feature itself is ×1.0.
+    let hv = high_vol_m15()?;
+    let mut high = input(&hv, &[], 1.5);
+    high.symbol = Symbol::SOL; // 100 is a SOL round number
+    high.zone_hi = px(100.2);
+    assert_eq!(delta(&high, Regime::HighVol), -5);
+    Ok(())
+}
+
+/// Weight × multiplier rounds to an integer hundredth half away from zero, integer math only.
+#[test]
+fn d64_scaled_weights_round_half_away_from_zero() {
+    for (weight, multiplier, expected) in [
+        (15, 75, 11),
+        (10, 125, 13),
+        (30, 125, 38),
+        (20, 150, 30),
+        (-10, 125, -13),
+        (-20, 50, -10),
+        (-20, 150, -30),
+        (0, 125, 0),
+        (40, 100, 40),
+        (-10, 100, -10),
+    ] {
+        assert_eq!(
+            compute_scaled_weight(weight, multiplier),
+            expected,
+            "{weight} × {multiplier}"
+        );
+    }
 }

@@ -252,3 +252,40 @@ fn cvd_ignores_minutes_not_yet_admitted() -> TestResult {
     );
     Ok(())
 }
+
+fn dvol_rows(hours: impl Iterator<Item = i64>) -> Vec<crypto_scenario::options_ctx::DvolObservation> {
+    hours
+        .map(|k| crypto_scenario::options_ctx::DvolObservation {
+            at: Ts(T0 + k * HOUR),
+            close_e8: if k == 24 { 56 * 100_000_000 } else { 50 * 100_000_000 },
+            available_at: Ts(T0 + k * HOUR),
+        })
+        .collect()
+}
+
+#[test]
+fn dvol_change_reads_closed_bars_only_and_none_when_stale() {
+    let policy = crypto_scenario::score::DvolPolicy::INITIAL;
+    let series = dvol_rows(-5..=24);
+    // Bar 24 (DVOL 56) closes at T0 + 25 h: +12 % against bar 0 (50).
+    assert_eq!(
+        compute_dvol_change(&series, Ts(T0 + 25 * HOUR), &policy),
+        Some(Rate(12_000_000))
+    );
+    // One µs earlier bar 24 is stamped (`available_at` = its open) but not closed: bar 23 vs
+    // bar −1, unchanged.
+    assert_eq!(
+        compute_dvol_change(&series, Ts(T0 + 25 * HOUR - 1), &policy),
+        Some(Rate(0))
+    );
+    // The newest close more than 6 h old: stale.
+    let stale = Ts(T0 + 25 * HOUR + 6 * HOUR + 1);
+    assert_eq!(compute_dvol_change(&series, stale, &policy), None);
+    // No reference bar within one bar of the 24 h target.
+    let gapped = dvol_rows((-5..=-2).chain(1..=24));
+    assert_eq!(
+        compute_dvol_change(&gapped, Ts(T0 + 25 * HOUR), &policy),
+        None
+    );
+    assert_eq!(compute_dvol_change(&[], Ts(T0), &policy), None);
+}
