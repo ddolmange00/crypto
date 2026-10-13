@@ -310,7 +310,8 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 | `A_trig` | 15m 확정봉의 Wilder ATR14 | 14봉 | 신규 |
 | ε | max(tick, `lsm.eps_k` · A_s). 구역 폭 불확실성 항은 넣지 않는다(폭에 이미 포함) | 0.25 | v3.1 §B-1 |
 | ε_trig | max(tick, `trig.eps_k` · A_trig) | 0.25 | 신규 |
-| w_m | 멤버 밴드 폭 `map.member_w` · A_s | 0.5 | 구 k_zone |
+| w_m | 멤버 밴드 폭 `map.member_w` · min(ATR_멤버TF, `map.tf_band_cap` · A_s)(D-48 `TfCapped`). v59 arm `SharedStf` = `map.member_w` · A_s | 0.5 · `tf_band_cap` 1.0 | 구 k_zone · D-48 |
+| W_max | 뷰 폭 상한 `map.max_view_width` · A_s(D-48) | 1.0 | D-48 |
 | link | 단일 연결 간격 `map.link` · A_s | 0.5 | v3.1 §B-1 |
 | core_cap | 코어(앵커 가격 범위) 상한 `map.core_cap` · A_s | 1.0 | v3.1 §B-1 |
 | min_w | 뷰 최소 폭 `map.min_width` · A_s | 0.25 | 조각 방지(§I-1a 실측) |
@@ -331,21 +332,26 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 2 피로도: TF = s인 MINOR 스윙 멤버만, τ(형성 뒤 s 종가가 멤버 밴드를 한쪽에서 반대쪽으로 넘은 횟수) > τ_max(map.fatigue_tau_max = 3)이면 제외
    TF > s 멤버와 기간 레벨은 제외하지 않는다(T78: 4H PH 78,314.9 유형 유지)
 3 단일 연결: 앵커 오름차순, 인접 간격 ≤ link 이면 같은 사슬
-4 코어 상한: 사슬 (max p − min p) > core_cap 이면 최대 내부 간격에서 재귀 분할(동률 = 낮은 가격 쪽)
-5 밴드 = 멤버 밴드 합집합. 극점형 안쪽 배치: HIGH [p − w_m, p] · LOW [p, p + w_m] · CENTER [p − w_m/2, p + w_m/2]
+4 코어 상한: 사슬 (max p − min p) > core_cap 이면 최대 내부 간격에서 재귀 분할(동률 = 낮은 가격 쪽).
+   D-48: 멤버 밴드 외곽 폭 > W_max 인 사슬 조각도 같은 규칙으로 분할한다(멤버 1개 조각은 밴드가 이미 상한 안)
+5 밴드 = 멤버 밴드 합집합. 극점형 안쪽 배치: HIGH [p − w_m, p] · LOW [p, p + w_m] · CENTER [p − w_m/2, p + w_m/2].
+   D-48: w_m은 멤버 자기 TF의 ATR로 잰다(위 척도 w_m, 바닥 min_w · 상한 W_max)
 6 겹침: 인접 밴드가 겹치면 약한 쪽(강도 사전식: 최고 멤버 TF, 멤버 수, 최신 형성)의 가장자리를 강한 쪽 가장자리까지 자른다.
-   앵커가 잘린 영역에 든 멤버는 그 가격을 포함하는 구역으로 재배정한다. 남은 폭 < min_w 이면 강한 쪽에 흡수한다(강한 쪽은 흡수한 앵커 가격까지만 확장)
+   앵커가 잘린 영역에 든 멤버는 그 가격을 포함하는 구역으로 재배정한다. 남은 폭 < min_w 이면 강한 쪽에 흡수한다(강한 쪽은 흡수한 앵커 가격까지만 확장).
+   D-48: 흡수 뒤 폭이 W_max를 넘으면 흡수하지 않는다. 다른 쪽 이웃도 넘으면 그 조각의 멤버는 `ViewWidthCap`으로 제외하고 어느 뷰도 넓히지 않는다
 7 신원: 뷰 id = (부모 level_id, sub_index). 부모 = 뷰 앵커 멤버(최고 TF, 가장 오래된 형성)가 속한 1층 LevelZone.
    sub_index = 앵커 멤버의 불변 키 digest(앵커 멤버가 같으면 마감이 바뀌어도 같은 id = LSM 상태 키, 2026-09-26)
    grade = max(자기 멤버 판정, 부모 판정). 부모 판정은 그 카드 탐색 범위(map.lookback) 안의 부모 멤버와
    그 카드 4H 멤버 자신의 반응으로만 잰다 — 탐색 범위 밖 옛 멤버가 등급을 전파하지 않는다(2026-09-26, FX-0918-A 4H 고점 2곳)
    blocking = 자기 멤버만으로 판정한다(D-45 스윙 군집, blocking 판정표). v58 arm(`map.blocking_rule = TfFloor`)은 max(자기, 부모)
-결과 폭: min_w ~ 2.0·A_s(코어 1.0 + 양쪽 안쪽 패드) + 6단계 흡수분(흡수 1회당 < min_w: 조각은 강한 쪽에 붙어 있고 폭 < min_w이며 강한 쪽은 흡수한 앵커까지만 확장). 흡수는 양쪽에서, 확장 뒤 같은 쪽에서 다시 일어날 수 있어 상수 상한은 없다. 구성상 상한 = 2.0·A_s + k·min_w(k = 그 뷰의 흡수 횟수 ≤ 멤버 수 − 1, 조각마다 멤버 ≥ 1)(2026-09-26 개정: 양쪽·반복 흡수 누락 정정, 실측 BTC 1H 2024-09-21 05:00 양쪽 1회씩 828.4 = 2.32·A_s · 2024-10-15 16:00 같은 쪽 2회)
+결과 폭(D-48 기본 `TfCapped`): min_w ≤ 폭 ≤ W_max(1.0·A_s). 흡수 여유 항이 없다.
+결과 폭(v59 arm `SharedStf`): min_w ~ 2.0·A_s(코어 1.0 + 양쪽 안쪽 패드) + 6단계 흡수분(흡수 1회당 < min_w: 조각은 강한 쪽에 붙어 있고 폭 < min_w이며 강한 쪽은 흡수한 앵커까지만 확장). 흡수는 양쪽에서, 확장 뒤 같은 쪽에서 다시 일어날 수 있어 상수 상한은 없다. 구성상 상한 = 2.0·A_s + k·min_w(k = 그 뷰의 흡수 횟수 ≤ 멤버 수 − 1, 조각마다 멤버 ≥ 1)(2026-09-26 개정: 양쪽·반복 흡수 누락 정정, 실측 BTC 1H 2024-09-21 05:00 양쪽 1회씩 828.4 = 2.32·A_s · 2024-10-15 16:00 같은 쪽 2회)
 ```
 
 - 뷰는 IDLE·APPROACHING 동안 sTF 마감마다 다시 계산한다. TOUCH 순간 `{lo, hi, mid, ε, A_s}`를 에피소드에 동결하고 checkpoint에 저장한다(불변식 I3, T62).
 - D1·W1 구역도 1H 카드에서는 폭·ε·비상선 E를 1H 척도로 잰다(D-29 sTF 투영). 상위 TF의 의미는 등급·blocking·강도로만 전달한다. LSM 상태는 원래 sTF별로만 존재하므로 돌파 의미는 바뀌지 않는다. 대안(지도 원폭 + ε 불확실성 항)은 절제 ⑯이다.
-- 불변: 뷰 사이 겹침 0 · min_w ≤ 폭 ≤ 2·A_s + k·min_w(k = 흡수 횟수 ≤ 멤버 수 − 1) · 멤버 `available_at ≤ T` · 피로도 필터는 TF = sTF MINOR만 제거. 소유 = `crypto-map::{producers, views, blocking}`(PLAN I23).
+- 지도 강도 열(최고 TF·TF별 멤버 수·스윙·기간·매물대)은 표시 사실이며 게이트가 아니다(D-48). 점수 특성 strength(D-66)의 입력으로만 읽힌다.
+- 불변: 뷰 사이 겹침 0 · min_w ≤ 폭 ≤ W_max = 1.0·A_s(D-48. v59 arm `SharedStf`는 2·A_s + k·min_w, k = 흡수 횟수 ≤ 멤버 수 − 1) · 멤버 `available_at ≤ T` · 피로도 필터는 TF = sTF MINOR만 제거. 소유 = `crypto-map::{producers, views, blocking}`(PLAN I23).
 
 **blocking 판정표**:
 
@@ -355,7 +361,7 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 | D1 스윙 피벗 1개뿐인 뷰 | 아니오(D-45) | 지도에 남음. v58(D-43)은 예 |
 | D1 이상 기간 레벨(PDH/PDL/PWH/PWL/PMH/PML·주/월 마감) | 아니오(D-45) | 참조선·LSM·트리거 구조. v58은 예 |
 | VP HVN | 아니오(D-45) | 지도에 남음. v58은 TF ≥ max(sTF, D1)일 때 예 |
-| sTF·4H 스윙·HVN(D1 미만) | 아니오(D-43) | 지도에 남아 LSM·관리·트리거 구조에 쓰임. 앵커·T1·T2 불가 |
+| sTF·4H 스윙·HVN(D1 미만) | 아니오(D-43) | 지도에 남아 LSM·관리·트리거 구조에 쓰임. T1·T2 불가. 카드 기준점은 될 수 있다(닿은 뷰, D-47) |
 | `map.blocking_rule = TfFloor`(v58 arm) | — | D-43 표 그대로: 스윙·HVN TF ≥ max(sTF, D1)·기간 레벨 D1 이상·부모 절 포함 |
 | VP LVN · 라운드 · 근거리 다중 터치 · sTF 미만 구역 | 아니오 | 라운드는 강도 보정만 |
 | naked POC | 아니오 | TACTICAL·목표 후보 |
@@ -368,14 +374,16 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 **등급과 합류**:
 
 - `grade = MAJOR` ⇔ (구성원에 TF ≥ D1 기간 레벨·피벗 포함) ∨ (4H 구성원 ≥ 2 ∧ 반응 ≥ 1·ATR_4H) ∨ 부모 LevelZone이 MAJOR(`map.major_rule`). 나머지는 MINOR. 반응은 PIT revision 값만 쓴다.
-- 합류는 폭이 아니라 등급·강도·`confluence_families`(스윙·VP·기간·POC 계열 수, 같은 원자료는 1로 센다)로만 반영한다. 합류는 `evidence_score`에만 들어가고, EVID-04 통과 전까지 크기·확률에 쓰지 않는다(불변식 I14).
+- 합류는 폭이 아니라 등급·강도·`confluence_families`(스윙·VP·기간·POC 계열 수, 같은 원자료는 1로 센다)로만 반영한다. 합류는 `evidence_score`에만 들어가고, EVID-04 통과 전까지 크기·확률에 쓰지 않는다(불변식 I14). 예외는 문헌 사전값 진입 점수의 크기 등급 하나다(D-63, §5 「진입 점수 층」).
 
 **역할**: 카드 종류는 APPROACH 시점의 접근 방향 `a`(= `relative_position`)로 정한다. `a = ABOVE`면 SB/SX 짝, `a = BELOW`면 RB/RF 짝이다. `structural_role`(SUPPORT/RESISTANCE)은 `ACCEPT → ROLE_FLIP`에서만 바뀌는 이력 속성이며 카드 종류·T1·blocking 판정에 쓰지 않는다. `role_history`에는 ROLE_FLIP 뒤에만 전환(뚫린 저항 → 지지)을 기록하고, 전환된 구역의 첫 리테스트는 새 에피소드다(T34, §5 SB-F·RF-F). ARCHITECTURE의 역할 문장도 이 규칙 하나로 맞춘다.
 
 **활성 레벨·T1·T2와 여지 게이트**:
 
 ```
-active_below / active_above = 현재가 아래/위 가장 가까운 앵커 적격 blocking 뷰 (sTF별 ≤ 2 → 심볼·sTF당 카드 ≤ 4)
+앵커   = 레벨 사건(LevelApproach·Touch)이 닿은 그 뷰 (D-47 `card.anchor_rule` TouchedView, sTF별 ≤ 2 → 심볼·sTF당 카드 ≤ 4)
+         blocking 여부는 앵커 자격에 쓰지 않는다. blocking은 T1·T2·room에만 쓴다
+         v59 arm `NearestBlocking`(N1) = 현재가 아래/위 가장 가까운 앵커 적격 blocking 뷰
 T1      = 앵커 너머 진입 방향으로 가장 가까운 blocking 뷰 (거부형은 접근 기원 극점 밴드도 후보, 둘 중 가까운 것)
 T1_near = T1의 근접 경계(롱 T1.lo, 숏 T1.hi) — target 기준
 T2      = T1 다음 blocking. 없으면 BLUE_SKY: 가상 목표 = 앵커 far 경계 ± 직전 sTF 확정 레그 높이
@@ -516,7 +524,7 @@ IDLE·APPROACHING ─L03 GAP_THROUGH─▶ BROKEN_PROV · ─L18 구역 소멸�
 
 워터마크 W1(경보)·W2(비체결 사건 슬라이스·trace 상세 중지)·W5(ENOSPC → ballast 해제)는 매매 판단에 영향이 없으며 정본은 ARCHITECTURE §3(부록 S-05)이다. 임계 GB 값은 `# unverified initial`.
 
-**완료 시험:** 지도가 소유 TF 마감·레벨 사건 외에는 바뀌지 않음(T38), 우측 확인 전 피벗 미공개(T02), 반응·등급 미래 창 소급 불가(T49), 뷰 겹침 0·폭 min_w~2·A_s·에피소드 동결 기하 승계(T62), 피로도 필터가 sTF 같은 TF MINOR만 제거(T78), 가장 가까운 blocking이 T1이고 여지 미달이면 미생성·건너뛰기 0(T63·T77), 접근 기원 극점은 거부형에만(T64·T65), 진입 띠와 T1 사이 새 blocking → REVISED/REPLAN(T66), LSM 21행 전이(T50~T58·T61·T107·T108), GAP_THROUGH·GAPPED 처리(T94·T95), 뚫린 저항의 역할 전환이 ROLE_FLIP 뒤에만·이력 보존(T34), 같은 구역의 1H/4H 상태 독립, 순번 갭에서 호가 특징 READY 아님(T03), MO1/W1 결손 심볼의 지도 등급 강등(T41), 1m 결손 SCOUT 5m 강등·BOOK 결손 경계 고정가·두 경우 CONVICTION 정상 평가(T42·T136), mark 4원천 결손 중 관통의 소급 체결(T129), 고정 N 단축 0.
+**완료 시험:** 지도가 소유 TF 마감·레벨 사건 외에는 바뀌지 않음(T38), 우측 확인 전 피벗 미공개(T02), 반응·등급 미래 창 소급 불가(T49), 뷰 겹침 0·폭 min_w~W_max(1.0·A_s, D-48)·초과 흡수 조각 `ViewWidthCap` 제외·에피소드 동결 기하 승계(T62), 피로도 필터가 sTF 같은 TF MINOR만 제거(T78), 가장 가까운 blocking이 T1이고 여지 미달이면 미생성·건너뛰기 0(T63·T77), 접근 기원 극점은 거부형에만(T64·T65), 진입 띠와 T1 사이 새 blocking → REVISED/REPLAN(T66), LSM 21행 전이(T50~T58·T61·T107·T108), GAP_THROUGH·GAPPED 처리(T94·T95), 뚫린 저항의 역할 전환이 ROLE_FLIP 뒤에만·이력 보존(T34), 같은 구역의 1H/4H 상태 독립, 순번 갭에서 호가 특징 READY 아님(T03), MO1/W1 결손 심볼의 지도 등급 강등(T41), 1m 결손 SCOUT 5m 강등·BOOK 결손 경계 고정가·두 경우 CONVICTION 정상 평가(T42·T136), mark 4원천 결손 중 관통의 소급 체결(T129), 고정 N 단축 0.
 
 ---
 
@@ -549,7 +557,7 @@ IDLE·APPROACHING ─L03 GAP_THROUGH─▶ BROKEN_PROV · ─L18 구역 소멸�
 전이 히스테리시스: 진입·이탈 임계를 분리하고 지속 시간 또는 확인 사건 수를 명시한다. 정책에 없는 상태 조합은 `UNKNOWN_UNSUPPORTED`로 보내 증가만 차단한다(§6 MGMT-01 R10).
 
 ### STATE-03 · 경쟁 가설을 동시에 유지 — 짝 카드와 주/부
-v2의 `지속 / 균형 회귀 / 반전 / 미상` 경쟁 가설은 v3에서 **레벨마다 결과 짝 카드 2장**으로 구체화된다(D-15). 짝은 접근 방향 `a`로 정한다: `a = ABOVE` → SB(REJECTION·LONG) ↔ SX(ACCEPTANCE·SHORT), `a = BELOW` → RF(REJECTION·SHORT) ↔ RB(ACCEPTANCE·LONG). 분기는 REJECTION / ACCEPTANCE 2값이다. 활성 레벨은 sTF별 위·아래 최대 2개이므로 심볼·sTF당 카드는 최대 4장이다. 확률을 매기지 않고 **주(PRIMARY)/부(SECONDARY)** rank만 준다.
+v2의 `지속 / 균형 회귀 / 반전 / 미상` 경쟁 가설은 v3에서 **레벨마다 결과 짝 카드 2장**으로 구체화된다(D-15). 짝은 접근 방향 `a`로 정한다: `a = ABOVE` → SB(REJECTION·LONG) ↔ SX(ACCEPTANCE·SHORT), `a = BELOW` → RF(REJECTION·SHORT) ↔ RB(ACCEPTANCE·LONG). 분기는 REJECTION / ACCEPTANCE 2값이다. 활성 레벨은 sTF별 위·아래 최대 2개이므로 심볼·sTF당 카드는 최대 4장이다. 짝 카드 사이에는 확률을 매기지 않고 **주(PRIMARY)/부(SECONDARY)** rank만 준다. 단계마다 계산하는 진입 점수의 p(T1 먼저)(D-54)는 문헌 사전값이며, 짝 중 어느 쪽이 발화할지 정하지 않고 EVID-04 보정 확률도 아니다(§5 「진입 점수 층」).
 
 **지도 편향과 출처**: `map_bias` = D1 방향. D1 ∈ {RANGE, UNKNOWN, TRANSITION}이면 W1을 보고, W1도 해당하면 NEUTRAL이다. `map_bias_source` ∈ {D1, W1, RANGE, TRANSITION}이고, D1·W1 중 하나라도 TRANSITION이면 TRANSITION이다.
 
@@ -575,6 +583,10 @@ v2의 `지속 / 균형 회귀 / 반전 / 미상` 경쟁 가설은 v3에서 **레
 - `NEUTRAL` ⇔ `map_bias` = NEUTRAL ∨ `flow`가 카드 반대 방향.
 - `AGAINST` ⇔ 카드 방향 ≠ `map_bias` ≠ NEUTRAL.
 - 순서는 AGAINST < NEUTRAL < WITH다.
+
+정렬은 진입 문이 아니라 room·크기·러너 다이얼이다(D-43). 예외는 패키지 하나다: SHORT_ACCEPTANCE의 `eligible_when alignment = WITH`는 D-43의 패키지 예외다. 단기 돌파 추격은 추세 방향일 때만 엣지가 있다(D-68 ②).
+
+진입 점수의 플레이북 분류는 정렬과 따로 4H 흐름을 읽는다. 카드 방향 = map_bias여도 H4 flow가 반대 방향(Up/Down)이면 CounterTrend 가중치를 쓴다(D-59, §5 「진입 점수 층」). 정렬 태그와 그 배수는 바뀌지 않는다.
 
 상위 하락이 모든 롱을 차단하지 않는다. 그러나 롱이 가능한 이유는 '많이 떨어져서'가 아니라 지지 구역의 HELD가 성립했기 때문이다. 역추세라는 라벨만으로 수량을 따로 고정하지 않고 아래 정렬 표 하나로만 조정한다.
 
@@ -621,7 +633,7 @@ v2의 `지속 / 균형 회귀 / 반전 / 미상` 경쟁 가설은 v3에서 **레
 
 > 정본 = 시나리오 엔진 v3.1 §A(시나리오 체계)·§D(카드 수명·충돌)·§E(진입 결정)와 부록 S-02·S-13·S-14·S-16·S-17. 원문은 `docs/research/2026-09-23-scenario-first-v3/`에 보존한다. 롱 기준으로 쓰고 숏은 미러다.
 > 이 절의 수치는 모두 `# unverified initial`이다. 키·초기값·후보 격자의 정본은 §12 PARAM-00이며, 후보 격자는 R07-a 사전 등록 38설정 목록(S-17) 안에서만 쓴다.
-> 기호: A_s = 카드 sTF(시나리오 TF, 1H|4H) 확정봉 ATR(Wilder 14). A_pin = 첫 체결 에피소드에 핀으로 고정한 A_s. [lo, hi] = sTF 뷰로 투영한 구역, mid = (lo + hi)/2. ε = max(tick, 0.25·A_s). a = APPROACH 시점의 접근 방향. 레벨 상태기계(LSM) 21행 L01~L21 = §3 OBS-05.
+> 기호: A_s = 카드 sTF(시나리오 TF, 1H|4H, 패키지 opt-in 15m — D-50) 확정봉 ATR(Wilder 14). A_pin = 첫 체결 에피소드에 핀으로 고정한 A_s. [lo, hi] = sTF 뷰로 투영한 구역, mid = (lo + hi)/2. ε = max(tick, 0.25·A_s). a = APPROACH 시점의 접근 방향. 레벨 상태기계(LSM) 21행 L01~L21 = §3 OBS-05.
 
 ### SC-CORE · 카드 공통 계약
 
@@ -634,7 +646,7 @@ v2의 `지속 / 균형 회귀 / 반전 / 미상` 경쟁 가설은 v3에서 **레
 | 분기 | 2값: REJECTION(HELD ∨ 반대 돌파의 BREAK_FAIL) / ACCEPTANCE(ACCEPT) |
 | 짝 | a=ABOVE: SB(REJECTION·LONG) ↔ SX(ACCEPTANCE·SHORT). a=BELOW: RF(REJECTION·SHORT) ↔ RB(ACCEPTANCE·LONG)(D-15) |
 | 논지 | 캠페인의 논지 사망 ⇔ 첫 체결 에피소드의 **핀 기하**에서 짝 카드의 발화 사건이 확정됨. 반대편 CLOSE_BREAK 1봉은 RISK 상태다(증가 주문 취소, 신규 0, 보호 불변)(D-23) |
-| 계좌 | 섀도우 one-way. 심볼당 열린 캠페인은 한 방향이다(D-27) |
+| 계좌 | 섀도우 one-way. 심볼당 열린 캠페인은 한 방향이다(D-27). 같은 방향도 살아 있는 캠페인은 1개다(D-58 ①) |
 
 #### 하위 변형(진입 경로)과 레시피 대응
 | 카드 | 변형 | 레벨 경로 | SCOUT 자격 | CONFIRMATION 자격 | 레시피 | 허용 조건 |
@@ -655,8 +667,8 @@ PB01 PULLBACK_RESUME은 진입 카드가 아니다. CONVICTION(새 HL)과 §6 MG
 #### 생성 조건 (전부 충족)
 | # | 조건 | 실패 시 |
 |---|---|---|
-| ① | 활성 레벨: LEVEL_APPROACH(또는 L02 TOUCH 소급) ∧ 현재가 아래/위 가장 가까운 앵커 적격 blocking 뷰(sTF별 ≤ 2 → 심볼당 카드 ≤ 4) | 카드 0(N1) |
-| ② | T1 산출: T1 = 앵커 너머 진입 방향으로 가장 가까운 blocking 뷰. 거부형은 접근 기원 극점 밴드도 후보이며 둘 중 가까운 것을 쓴다. T1_near = 근접 경계(롱 T1.lo, 숏 T1.hi). T2 = T1 다음 blocking. 없으면 BLUE_SKY(가상 목표 = 앵커 먼 경계 ± 직전 sTF 확정 레그 높이) | — |
+| ① | 활성 레벨: LEVEL_APPROACH(또는 L02 TOUCH 소급)가 닿은 뷰가 카드 기준점이다(D-47 TouchedView, sTF별 ≤ 2 → 심볼당 카드 ≤ 4). blocking 여부는 기준점 자격에 쓰지 않는다. v59 arm `NearestBlocking` = 현재가 아래/위 가장 가까운 앵커 적격 blocking 뷰 | 카드 0(N1) |
+| ② | T1 산출: T1 = 앵커 너머 진입 방향으로 가장 가까운 blocking 뷰. 거부형은 접근 기원 극점 밴드도 후보이며 둘 중 가까운 것을 쓴다. T1_near = 근접 경계(롱 T1.lo, 숏 T1.hi). T2 = T1 다음 blocking. 없으면 BLUE_SKY(가상 목표 = 앵커 먼 경계 ± 직전 sTF 확정 레그 높이). 패키지 `[scenario.limits] target = NEXT_ZONE`(D-51, 단기 패키지)이면 T1 = 등급 무관 다음 구간(단타 일부 익절)·T2 = 다음 blocking(러너). 기본 = `NEXT_BLOCKING`(위 규칙). 관리 승격은 다음 blocking 유지 | — |
 | ③ | 여지 게이트 통과(아래 「여지 게이트」). 기준가 = 첫 계획 단계의 허용 최악가 | 미생성. `ROOM_FAIL`·`COST_FAIL` 퍼널 기록(why-not) |
 | ④ | 논지선 I·비상선 E 산출 가능 ∧ \|entry − E\| > \|entry − I\| + tick | `INCOMPLETE_PROFILE` 미생성(N11) |
 | ⑤ | 필수 능력 READY(D1·4H·1H·15m·5m). 결손별 규칙은 아래 「창·결손에서의 진입」 | 신규 0 |
@@ -669,13 +681,16 @@ PB01 PULLBACK_RESUME은 진입 카드가 아니다. CONVICTION(새 HL)과 §6 MG
 - 인접(간격 0) 뷰가 T1이면 target ≤ 0이라 미생성이다. 적층 지도 안쪽에서는 거래하지 않는다(설계 의도). 밀도 측정은 「주력 범위」의 D-32 게이트가 맡는다.
 - REVISED/REPLAN: 진입 띠와 T1 사이에 새 blocking 뷰가 확정되면, 카드는 `REVISED(T1 := 새 뷰)` 후 미체결 단계의 여지를 다시 검사하고(실패 → 그 단계 SKIPPED), 열린 캠페인은 `REPLAN`으로 관리 카드를 새 T1로 옮기며 보호선은 그대로 둔다(T66).
 - `진입가 × 배수` 목표는 금지한다.
+- **분 단위 장전(D-49).** 레인이 마감하지 않은 분에도 LevelApproach·Touch가 있으면 그 분에 카드를 만든다. 맥락(뷰·추세·origin·leg)은 직전 마감 PIT 값이다. 마감 레인과 한 책 단계로 병합한다(같은 결정 시각 2회 단계 금지). 늦은 봉이 있는 분은 장전하지 않는다(소급 진입 0, T93). 가격이 a 반대편으로 넘어간 접촉은 마감까지 기다린다(오측 카드 방지).
+- 카드는 D-58 ①(같은 심볼·방향 캠페인 1개)·D-61(중재 판정)로 증가 단계가 막혀도 계속 만든다(데스크 표시, 전환 대비). 막는 곳은 진입 승인이다(아래 「심볼 안 충돌 해소」).
 
 #### 카드 필드
-`card_id · revision · symbol · scenario_tf(4H|1H) · level_id#sub · episode_id · approach_side(ABOVE|BELOW) · structural_role(이력 속성) · side · hypothesized_branch(REJECTION|ACCEPTANCE) · kind(SC-SB|SC-SX|SC-RB|SC-RF) · variant(SB-R|SB-S|SB-F|SX-A|SX-C|RB-R|RB-C|RF-R|RF-U|RF-F) · alignment(WITH|NEUTRAL|AGAINST) · map_bias_source(D1|W1|RANGE|TRANSITION) · rank(PRIMARY|SECONDARY) · approach_character(ORDERLY|PANIC|—) · evidence_score · calibrated_probability(optional, EVID-04 통과 전 null) · anchor_zone[lo,hi](sTF 뷰) · pinned_geometry · entry_stages[SCOUT|CONFIRMATION|CONVICTION] · invalidation{thesis_I, emergency_E} · targets[T1, T1_near, T2|BLUE_SKY] · net_room_r · allowed_recipes[] · supporting_evidence[] · conflicting_evidence[] · tags[] · ttl · created_at · revised_at`
+`card_id · revision · symbol · scenario_tf(4H|1H|15m opt-in, D-50) · level_id#sub · episode_id · approach_side(ABOVE|BELOW) · structural_role(이력 속성) · side · hypothesized_branch(REJECTION|ACCEPTANCE) · kind(SC-SB|SC-SX|SC-RB|SC-RF) · variant(SB-R|SB-S|SB-F|SX-A|SX-C|RB-R|RB-C|RF-R|RF-U|RF-F) · alignment(WITH|NEUTRAL|AGAINST) · map_bias_source(D1|W1|RANGE|TRANSITION) · rank(PRIMARY|SECONDARY) · approach_character(ORDERLY|PANIC|—) · evidence_score · calibrated_probability(optional, EVID-04 통과 전 null) · anchor_zone[lo,hi](sTF 뷰) · pinned_geometry · anchor_strength(D-66, optional) · entry_stages[SCOUT|CONFIRMATION|CONVICTION] · invalidation{thesis_I, emergency_E} · targets[T1, T1_near, T2|BLUE_SKY] · net_room_r · allowed_recipes[] · supporting_evidence[] · conflicting_evidence[] · tags[] · ttl · created_at · revised_at`
 
 - `hypothesized_branch`는 카드가 시험하는 미래 분기이지 사후 결과값이 아니다. 실제 결과는 LevelEvent·종결 outcome으로 따로 기장한다.
 - `approach_character`는 TOUCH 직전 1m 15봉으로 산출하고 R05 전까지 기록만 한다. SCOUT를 막지 않는다.
-- `evidence_score`는 EVID-04 통과 전 크기에 쓰지 않는다(I14).
+- `evidence_score`는 EVID-04 통과 전 크기에 쓰지 않는다(I14). 문헌 사전값 진입 점수의 크기 등급은 예외로 크기에 쓴다(D-63, 아래 「진입 점수 층」).
+- `anchor_strength`(D-66): 카드 생성 때 앵커 뷰의 강도 사실(최고 멤버 TF·멤버 수·스윙 멤버 수)을 핀한다. 표시와 점수 특성 strength에만 쓰고 게이트로 쓰지 않는다.
 - 관리 카드는 첫 단계 체결 때 만들고 캠페인이 소유한다. 모든 OPEN 캠페인은 관리 카드를 가진다(I10).
 - 태그: `TF_CONFLICT`(최근 24 sTF봉 안에 다른 sTF에서 반대 분기가 TRIGGERED → rank := SECONDARY) · `EVENT_WINDOW`(예정 거시 발표 창, D-30) · `GAPPED`·`LATE`(결손·지연 봉) · `ROLE_UNCERTAIN`(L21).
 
@@ -689,7 +704,7 @@ PB01 PULLBACK_RESUME은 진입 카드가 아니다. CONVICTION(새 HL)과 §6 MG
 | — | 생성 조건 ①~⑧ 충족 | CREATED→ARMED | 짝 2장. 창 안이면 주문만 보류 |
 | — | 게이트 실패 | 미생성 | `ROOM_FAIL`·`COST_FAIL` 퍼널 기록 |
 | ARMED | 뷰 기하 변경(APPROACHING 중) | REVISED | 게이트 재실행. 실패하면 INVALIDATED(ROOM) |
-| ARMED | 거부형: HELD ∨ 반대 BREAK_FAIL / 돌파형: ACCEPT | TRIGGERED | **미체결 SCOUT 취소**, CONFIRMATION 게시. 짝은 감시자로 남는다(T30·T68) |
+| ARMED | 거부형: HELD ∨ 반대 BREAK_FAIL / 돌파형: ACCEPT | TRIGGERED | **미체결 SCOUT 취소**, CONFIRMATION 게시. 취소된 SCOUT 미체결 예산은 같은 캠페인의 CONFIRMATION 예산에 한 번 더한다(D-57 ①). 짝은 감시자로 남는다(T30·T68) |
 | ARMED | 짝이 먼저 TRIGGERED ∧ 자기 체결 0 | INVALIDATED(PAIR) | 미체결 취소 |
 | ARMED·TRIGGERED | 첫 단계 체결 | 캠페인 OPEN | **관리 카드 생성**. I·E·기하 핀 |
 | ARMED(체결 0) | TTL(1H 24 · 4H 30 sTF봉) | EXPIRED | — |
@@ -715,14 +730,17 @@ PB01 PULLBACK_RESUME은 진입 카드가 아니다. CONVICTION(새 HL)과 §6 MG
 | 상황 | 규칙 |
 |---|---|
 | 계좌 모드 | one-way(net) 고정(D-27) |
-| 열린 캠페인 + 반대 방향 카드 TRIGGERED | DENY `OPPOSITE_CAMPAIGN_OPEN`(카드는 기록만, T70) |
+| 열린 캠페인 + 반대 방향 카드 TRIGGERED | DENY `OPPOSITE_CAMPAIGN_OPEN`(카드는 기록만, T70). 중재 판정이 진입 승인을 막는다(D-61) |
 | 캠페인을 끝낸 LevelEvent로 반대 진입 | 금지. 다음 사건(새 에피소드의 RETEST_REJECT 등)부터(T52) |
-| 열린 캠페인의 T1 구역에 진입 카드 | 억제(그 구역은 관리 카드가 소유). PYRAMID ①과 진입 RB가 겹치면 PYRAMID만(T71) |
-| 같은 level_id·같은 방향, 다른 sTF | 캠페인 1개. 기존 캠페인 우선, 같은 봉에서 동시면 4H. 늦은 카드는 `HTF_CONFIRMS/LTF_CONFIRMS` 증거로 흡수(R 추가 0, T72) |
+| 열린 캠페인의 T1 구역에 진입 카드 | 억제(그 구역은 관리 카드가 소유). 중재 판정 DENY `T1_ZONE_OWNED`(D-61). PYRAMID ①과 진입 RB가 겹치면 PYRAMID만(T71) |
+| 같은 level_id·같은 방향, 다른 sTF | 캠페인 1개. 기존 캠페인 우선, 같은 봉에서 동시면 4H. 늦은 카드는 `HTF_CONFIRMS/LTF_CONFIRMS` 증거로 흡수(R 추가 0, T72). 중재 판정 ABSORB 카드는 증가 단계를 승인받지 못한다(D-61) |
 | 같은 level_id, ROLE_FLIP 뒤 같은 방향 거부형(SB-F/RF-F) | 돌파형 캠페인이 열려 있으면 억제. 사건은 그 캠페인의 증거로 기록(R 0) |
-| 다른 level_id·같은 방향 | 허용. 캠페인·레이어 원장 분리. 합산 비상선 손실 Σq·\|avg − E_rt\|(R 단위)를 표시만 한다(D-8 측정만) |
+| 같은 (symbol, side)에 살아 있는 캠페인(Closed·Invalidated 아님) | 새 캠페인의 증가 단계 승인 0: `SYMBOL_SIDE_OPEN`(D-58 ①). 다른 level_id여도 같다. 추가는 그 캠페인의 단계·사다리·PYRAMID로만 한다. 카드는 계속 만든다(데스크 표시, 전환 대비). 옛 규칙 "다른 level_id·같은 방향 = 허용, 합산 비상선 손실 표시만"은 D-58로 대체됐다 |
+| 금지 집합의 (symbol, 부모 level_id, side) | 증가 단계 승인 0: `LEVEL_BANNED`(D-58 ②, 아래 「재진입과 TTL」) |
 | 위·아래 레벨 동시 ARMED(4장) | 먼저 첫 체결된 방향이 심볼을 점유. 반대는 DENY |
 | 중복 키 | (symbol, level_id, side, branch). sTF에 걸쳐 적용 |
+
+- **중재 판정 소비(D-61).** `crypto-scenario::arbitrate`의 `ArbitrationVerdict`(이 표의 충돌 해소)를 진입 승인에 연결한다. DENY(`OPPOSITE_CAMPAIGN_OPEN` · `T1_ZONE_OWNED`)·ABSORB 카드는 그 단계에서 증가 단계를 승인받지 못하고, 사유 `ARBITRATION_<KIND>`를 퍼널에 남긴다. 표의 명세는 그대로이고 구현 연결만 결정한 것이다. v59·v60 arm은 판정 개수만 센다.
 
 #### 5심볼 동시 신호 배분
 - 결정적 키 `admission_key = (rank 주>부, alignment WITH>NEUTRAL>AGAINST, net_room_r 내림차순, sTF 4H>1H, symbol BTC·ETH·SOL·XRP·BNB, card_id)`. 키 산출은 `crypto-scenario::arbitrate`(순수 함수)가 한다.
@@ -732,9 +750,14 @@ PB01 PULLBACK_RESUME은 진입 카드가 아니다. CONVICTION(새 HL)과 §6 MG
 #### 재진입과 TTL
 | 직전 종결 | 같은 level·같은 방향 | 반대 방향 |
 |---|---|---|
-| HARD_INVALIDATION·EMERGENCY | 같은 에피소드 금지, 새 에피소드의 새 카드만 | 같은 사건 금지, 다음 사건부터 |
-| 익절·구조선·HOLD_CHECKPOINT·SCOUT_UNCONFIRMED | 새 TOUCH 에피소드면 허용 | 허용(새 사건) |
-| 쿨다운 | 없음(새 확정봉 = 새 사건) | 없음 |
+| 손실(실현 < 0) ∧ 사유 EMERGENCY·THESIS·STRUCTURE_STOP·SCOUT_UNCONFIRMED | **깨진 레벨 금지**(D-58 ②): (symbol, 부모 level_id, side)를 금지 집합에 넣는다. 해제 전까지 `LEVEL_BANNED` | 같은 사건 금지, 다음 사건부터 |
+| 실현 ≥ 0인 HARD_INVALIDATION·EMERGENCY | 같은 에피소드 금지, 새 에피소드의 새 카드만 | 같은 사건 금지, 다음 사건부터 |
+| 익절·TRAIL_STOP·HOLD_CHECKPOINT(손익 무관) · 실현 ≥ 0인 구조선·SCOUT_UNCONFIRMED | 새 TOUCH 에피소드면 허용 | 허용(새 사건) |
+| 쿨다운 | 시간 쿨다운은 없다. 깨진 레벨 금지(D-58 ②)가 옛 "쿨다운 없음"을 대체한다 | 없음 |
+
+- **금지 해제(D-58 ②)**: (가) 같은 level_id에 원래 접근면 a의 반대면에서 LevelApproach/Touch가 생김(극성 전환 재확인) ∨ (나) 레벨 만료. 금지 집합은 `DecisionState`에 두고 체크포인트에 포함한다(v61 새 genesis, 이전 스냅샷과 호환하지 않음). 근거: 깨진 지지가 저항이 되는 극성 전환(Osler 2000).
+- TRAIL_STOP(D-62)은 D-58 ② 사유 목록에 없으므로 실현 손익과 무관하게 금지 집합에 넣지 않는다.
+- 같은 (symbol, side)의 살아 있는 캠페인이 있으면 새 캠페인은 `SYMBOL_SIDE_OPEN`이다(D-58 ①, 위 「심볼 안 충돌 해소」).
 
 - TTL = 1H 카드 24봉, 4H 카드 30봉. sTF 봉 마감 시각으로 센다(결손 봉 포함). 만료는 대기 카드의 소멸이지 보유 캠페인의 청산이 아니다(체결 있음·미TRIGGERED 예외는 위 수명표).
 - 만료 뒤에도 레벨이 APPROACHING/TESTING이면 새 TOUCH에서 새 card_id를 만든다(consume_key = touch_id, T60).
@@ -746,16 +769,91 @@ PB01 PULLBACK_RESUME은 진입 카드가 아니다. CONVICTION(새 HL)과 §6 MG
 | SCOUT 40%(PRIMARY만) | SB | TESTING ∧ (5m R(bar) ∨ 1m SWEEP_RECLAIM: 1m low < lo 뒤 1m 5봉 안에 종가 > lo). SB-S는 BROKEN_PROV 중 5m 종가 > lo | `min(best_bid, hi + 0.15·A_s, p*)` 페그 | 트리거 5m 3봉 | sTF RISK · 짝 TRIGGERED · TTL · 창 · kill · mark가 E 관통 |
 | SCOUT | RB | sTF ∈ {TESTING, BROKEN_PROV↑} ∧ 15m 종가 ≥ hi + ε_trig ∧ departure_ok | `min(best_bid, hi + 0.15·A_s, p*)`(리테스트 띠) | TRIGGERED·BREAK_FAIL·TTL까지 | 15m 종가 ≤ mid · sTF BREAK_FAIL/HELD · 창 · kill |
 | SCOUT | RF / SX | RF: 5m REJECT 미러 ∨ 1m SWEEP_RETURN(1m high > hi 뒤 5봉 안에 종가 < hi). RF-U는 BROKEN_PROV 중 5m 종가 < hi. SX: RB 미러 | `max(best_ask, lo − 0.15·A_s, p*_short)` | 같음 | 미러 |
-| CONFIRMATION 35% | SB·RF | TRIGGERED(HELD ∨ 반대 BREAK_FAIL) | SCOUT와 같은 페그 | 1 sTF봉 | 위 + 단계 여지 재검사 실패 |
-| CONFIRMATION | RB·SX | TRIGGERED(ACCEPT) | `min(best_bid, hi + 0.15·A_s, p*)`(뒤집힌 구역 띠) | 1 sTF봉 | 같음 |
-| CONVICTION 25% | 전부 | TRIGGERED ∧ **sTF 새 HL(k_trail = 2) 확정 > I** ∧ 현재가가 사전 등록 build zone [hi, hi + 0.5·A_s] 안 | `min(best_bid, build_zone_hi, p*)` | 1 sTF봉 | 위 + RISK |
+| CONFIRMATION 35% (+ SCOUT 이월분, D-57 ①) | SB·RF | TRIGGERED(HELD ∨ 반대 BREAK_FAIL) | **터치 가격**(D-57 ②): 게시 시점 최우선 호가(롱 best_bid · 숏 best_ask) post-only, BOOK이 없으면 직전 1m 종가. 매분 재페그 | 1 sTF봉 | 위 + 단계 여지 재검사 실패 |
+| CONFIRMATION | RB·SX | TRIGGERED(ACCEPT) | 터치 가격(D-57 ②, 위와 같음) | 1 sTF봉 | 같음 |
+| CONVICTION 25% | 전부 | TRIGGERED ∧ **sTF 새 HL(k_trail = 2) 확정 > I** ∧ 현재가가 사전 등록 build zone [hi, hi + 0.5·A_s] 안 | 터치 가격(D-57 ②, 위와 같음) | 1 sTF봉 | 위 + RISK |
 
 - ε_trig = 0.25·ATR_15m. departure_ok = 돌파 뒤 확정 1m 봉 3개가 연속으로 리테스트 띠 위에 완전히 있음(1m 결손이면 5m 1개, 태그).
-- 단계 비율 40/35/25는 계획 1R(R0_plan)의 위험 배분이다(D-18). 각 단계는 별도 `CapitalRequest`이며 **실제 지정가로 여지 게이트를 다시 돌린다.** 실패하면 그 단계는 SKIPPED다(가격 조정·재배분 없음, T67).
+- 단계 비율 40/35/25는 계획 1R(R0_plan)의 위험 배분이다(D-18). 각 단계는 별도 `CapitalRequest`이며 **실제 지정가로 여지 게이트를 다시 돌린다.** 문턱은 정렬 문턱과 패키지 `min_room_r` 바닥 중 큰 값이다(intent와 같은 문턱, D-60 ②). 실패하면 그 단계는 SKIPPED다(가격 조정·재배분 없음, T67).
+- **CONFIRMATION·CONVICTION 터치 가격(D-57 ②③, `entry.confirmation_pricing` = Touch).** 진입 띠의 페그 상한(`exec.peg_cap`)과 build zone 상한을 쓰지 않고, 확인 사건 이후의 되돌림을 기다리지 않는다. 시간 상자(1 sTF봉) 동안 매분 다시 페그한다. 재페그 가격마다 ① 여지 게이트를 패키지 바닥까지 포함해 다시 검사하고(실패 → SKIPPED) ② 수량을 다시 계산해 E에서의 위험이 승인 위험 이하로 남게 하며 ③ 청산 실행 가능성을 다시 검사한다. 부분 체결이 나면 재페그를 멈춘다. v59·v60 arm(`Zone`)은 옛 경계 상한 `min(best_bid, hi + 0.15·A_s, p*)`·`min(best_bid, build_zone_hi, p*)`이다. `# unverified initial`(D-57)
+- **SCOUT 예산 이월(D-57 ①, `entry.scout_budget_carry`).** TRIGGERED 때 취소되는 SCOUT 미체결 다리의 예산(`R0_plan × s_SCOUT × 미체결 비중`)은 같은 캠페인의 CONFIRMATION 예산에 한 번 더한다. 이월은 다음 단계 1회뿐이고 `R_filled ≤ R0_plan`은 그대로다(T83 개정). `# unverified initial`
 - SECONDARY 카드는 SCOUT를 뺀다. 미사용 40%는 재배분하지 않는다. 예외는 하나다: 같은 sTF에서 BTC가 MAJOR 지지 HELD를 확정하면 rank SECONDARY인 알트 SB 카드에 SCOUT를 허용한다(PIT: BTC LevelEvent.available_at ≤ 알트 decision_at, T69).
 - T33 금지 범위 = 시장가 추격·돌파 봉 종가 추격. 리테스트 띠의 passive 지정가는 sTF TESTING·BROKEN_PROV 중에도 허용한다.
 - RB/SX SCOUT는 "15m CLOSE_BREAK + departure_ok 뒤 띠에 resting"이다. "15m RETEST_HOLD 확인 뒤 게시"안은 절제 ⑩의 한 변형으로 비교한다.
+- SCOUT는 사전 등록 사다리로 나눠 건다(D-53 `card.scout_ladder` 30/30/40, AGAINST 1다리). 수량·취소 규칙은 §8 RISK-00 1이 정본이다.
 - 단계 체결마다 보호 의무가 생기고 합산 위험을 재승인한다(§8 RISK-00).
+
+#### 진입 점수 층 (D-54 · D-59 · D-60 ① · D-63~D-66)
+자격을 얻은 단계마다 점수를 매긴다. 점수는 단계를 거부하거나 캠페인 크기 등급을 정한다. 가중치는 문헌·전문가 사전값이고 백테스트로 튜닝하지 않는다. 수정은 섀도우 표본으로만 한다(D-54). `entry.score` 기본 = V61, v59 arm = `ScorePolicy::OFF`(점수 없음, 등급 중 ×1.0).
+
+```
+플레이북   = classify_playbook(카드 종류·변형, 방향, map_bias, H4 flow)        (D-59, 아래 표)
+특성 x_k   ∈ {−1, 0, +1}. PIT. 미확인·결손 = 0
+기울기     = Σ_k  w_k[플레이북] × m_k[국면, 플레이북] × x_k                   (w = ×0.01 로그오즈, D-65 · m = 국면 배수, D-64)
+p(T1 먼저) = logistic( logit(1 / (1 + R_T1)) + 기울기 )                     모든 특성 중립 → p = 1/(1 + R_T1)(무작위 보행 기준)
+기대R      = p · R_T1 − (1 − p)                                              중립이면 0
+기대R < 0  → 단계 거부 `SCORE_EXPECTED_R_BELOW`
+R_T1       = T1까지의 보상(R_E 단위, 단계의 net_room_r)
+```
+
+- **구간 기하(D-60 ①).** 점수가 읽는 구간 lo·hi는 카드의 고정 앵커 기하다(TOUCH 동결 기하, 없으면 카드 생성 때의 앵커 lo·hi). 현재 뷰에서 다시 찾지 않는다. 기하가 없으면 `SCORE_ZONE_MISSING`으로 거부한다. 게이트를 건너뛰는 경로는 없다.
+- **특성(D-54 기본 9개).** 일봉 추세 · 4h 과열 · 롱 at 지지 · 라운드넘버 · 스윕 되찾기 · RVOL · 5m CHoCH · 고변동 · 개장 시간대. 가중치 출처는 `session_20261013_pro_pipeline_v60.md` §8이다.
+
+**플레이북 분류(D-59, first-match)**
+
+| 순서 | 조건 | 플레이북 |
+|---|---|---|
+| 1 | 변형 SB-S · RF-U | FailedBreak |
+| 2 | 카드 RB · SX | Breakout |
+| 3 | 카드 방향 ≠ map_bias ≠ NEUTRAL ∨ (카드 방향 = map_bias ∧ H4 flow가 반대 방향 Up/Down) | CounterTrend |
+| 4 | 그 외(박스 NEUTRAL 포함) | TrendPullback |
+
+CounterTrend 가중치는 CHoCH 0.40·스윕 0.30이라 확인 사건을 요구하는 효과가 있다(D-59). 정민님 2026-10-13 "하락추세인데 지지선 닿았다 → 바로 진입이 아니라 조금 지켜보다가 롱 진입"을 옮긴 것이다.
+
+**국면(D-64, 판정 순서 HighVol → Trend → Range)** `# unverified initial` 배수
+
+| 국면 | 판정 | 국면 배수(배수가 없는 특성 = 1.0) |
+|---|---|---|
+| HighVol | 실현 변동성 6일 비 ≥ 1.5(기존 `high_vol`) ∨ DVOL 24h 변화 ≥ +10%(BTC·ETH, 최신 행 6h 이내) | Breakout의 rvol·oi·cvd ×1.25 · CounterTrend의 choch ×1.25 · round ×0.5 |
+| Trend | D1 map_bias Up/Down ∧ H4 flow 같은 방향 | trend ×1.5 · overextended ×0.5 · crowd ×0.5 |
+| Range | 그 외 | trend ×0.5 · overextended ×1.5 · round ×1.5 · sweep ×1.25 · Breakout의 rvol·oi ×0.75 |
+
+**외부 데이터 특성(D-65, 5개)** 모두 −1/0/+1, PIT, 결손 = 0. `# unverified initial` 문턱·가중치
+
+| 특성 | 규칙 | 가중치 TP/CT/FB/BO(×0.01 로그오즈) |
+|---|---|---|
+| oi | 4h OI 변화율 × 4h 가격 변화. 진입 방향으로 움직이며 ΔOI ≥ +2% → Breakout·TrendPullback +1, ΔOI ≤ −2% → −1. 진입 반대로 움직이며 ΔOI ≤ −2%(소진) → CounterTrend·FailedBreak +1, ΔOI ≥ +2% → −1 | 15/15/10/30 |
+| funding | 최근 정산 펀딩 \|f\| ≥ 0.0005(RF4 문턱). 군중이 진입 반대편(롱 진입·f < 0, 숏 진입·f > 0)이면 +1, 같은 편이면 −1 | 10/20/15/0 |
+| cvd | 직전 15m 4봉 kline (2·taker_buy − vol)/vol. 롱 ≥ +0.10 → +1, ≤ −0.10 → −1. 숏은 부호 반대 | 15/20/20/30 |
+| crowd | 전체 계정 L/S ≥ 2.0 → 숏 +1·롱 −1, ≤ 0.7 → 롱 +1·숏 −1 | 10/20/15/0 |
+| rs(알트만) | 24h 수익률 − BTC 24h 수익률 ≥ +2% → 롱 +1·숏 −1, ≤ −2% → 숏 +1·롱 −1 | 15/0/10/10 |
+
+- 원천: 재생 = 레이크 `funding_1m`·`positioning_1m`·`open_interest_hist_1m`·`bars_1m`(taker_buy). 라이브 = 기존 펀딩·포지셔닝·OI hist 폴러와 klines. 거시는 이벤트 창(D-30), 뉴스는 알림(D-41)으로 남는다. 호가 OFI는 v62 발화 확인 특성으로 미룬다.
+- 섀도우 50건/플레이북 뒤 부호가 반대면 그 가중치를 0으로 둔다(`session_20261013_pro_pipeline_v60.md` §7-1 절차).
+
+**구간 강도 특성(D-66)** strength. 게이트가 아니다(D-48 표시 원칙).
+
+| 강도 | 판정(카드 핀 `anchor_strength`) | 거부형(TP·CT·FB) | Breakout |
+|---|---|---|---|
+| 강 | 최고 TF ≥ D1 ∨ 스윙 멤버 ≥ 3 | +1 | −1(강을 뚫음) |
+| 약 | 최고 TF ≤ sTF ∧ 멤버 ≤ 1 | −1 | +1(약을 뚫음) |
+| 중 | 그 외 | 0 | 0 |
+
+가중치 10/10/10/15(TP/CT/FB/BO). 레벨 단독 정지력이 무작위였으므로(D-45) 작게 시작하고 섀도우로 판정한다.
+
+**크기 등급(D-63)** `# unverified initial`
+
+| 등급 | 기대R | R0_plan 배수 `m_score` |
+|---|---|---|
+| 하 | < 0.10R | ×0.5 |
+| 중 | 그 외 | ×1.0 |
+| 상 | ≥ 0.30R | ×2.0 |
+| 최상 | ≥ 0.60R | ×3.0 |
+
+- 배수는 캠페인 개시 단계에서 한 번 R0_plan에 곱한다(§8 RISK-00 1). `risk.r_fraction` 1%이므로 거래당 위험은 0.5~3%다. `risk.max_leverage` 10과 L* 규칙은 그대로다.
+- D-54의 3등급(상 ×1.5)은 v60 값이고 D-63이 대체한다.
+- 등급별 섀도우 체결이 50건 이상 쌓이면 등급별 실현 R로 배수를 검증한다(`session_20261013_pro_pipeline_v60.md` §7-1 절차).
+- 이 점수는 문헌 사전값이다. `evidence_score`·EVID-04 보정 확률과 다른 층이며, I14는 이 등급만 예외로 개정됐다(D-63).
 
 #### 논지선 I와 비상선 E
 ```
@@ -774,15 +872,17 @@ mark가 E를 관통하면 미체결 주문 취소. 첫 체결 시 E 동결, 이�
 u(P)     = |P − E| + slip + f_m·P + f_t·E                   // 진입 maker, 비상 청산 taker
 slip     = max(spread_p95, 0.5·ATR_1m);  1m 결손: 0.2·ATR_5m
 R0_plan  = r_fraction(1%) × Equity_snapshot(첫 CapitalRequest) × m_align{WITH 1.0, NEUTRAL 0.7, AGAINST 0.5} × m_rank{PRIMARY 1.0, SECONDARY 0.7}
+           × m_score{하 0.5, 중 1.0, 상 2.0, 최상 3.0}           // D-63, 캠페인 개시 단계에서 한 번
            // 캠페인 내내 불변. 곱 하한·클램프 없음
 q_stage  = floor_step( R0_plan × s_stage / u(P_stage) ),   s = 0.40 / 0.35 / 0.25
-R_filled = Σ_체결 q_i · u_i  ≤ R0_plan                       // PYRAMID 한도의 기준. 미체결 BUILD 예산 이월 금지
+R_filled = Σ_체결 q_i · u_i  ≤ R0_plan                       // PYRAMID 한도의 기준. 미체결 BUILD 예산 이월 금지.
+           // 예외 하나: TRIGGERED 때 취소된 SCOUT 미체결 예산 → 같은 캠페인 CONFIRMATION에 1회(D-57 ①)
 최소수량·MIN_NOTIONAL(BTC 50·ETH 20 USDT, §21-3) 미달 → 그 레그 폐기(올려 맞추지 않음, T96)
 복기 기록: R_E(u 분모)와 R_I(|P − I| 분모) 둘 다
 ```
 - **1R 보장**: 모든 체결분이 E에서 taker로 청산돼도 손실 = Σ q_i·u_i ≤ R0_plan이다. 분모가 E 기준이므로 2봉 사망 규칙(D-23)의 손실도 계획 1R 안에 묶인다. PYRAMID 뒤에도 캠페인 합산 비상선 손실 ≤ R0_plan이다(§6 MGMT-03, I7).
 - 1R 초과는 갭·급변으로 E 너머에서 체결된 경우뿐이며 `PROTECTION_SLIPPAGE_EXCESS`로 기록한다(T46).
-- 크기 배수는 m_align·m_rank 둘뿐이다. 이벤트 창 크기 배수는 없다(창 안 위험 증가 자체가 0, D-30).
+- 크기 배수는 m_align·m_rank·m_score 셋이다(m_score = 진입 점수 등급, D-63). 이벤트 창 크기 배수는 없다(창 안 위험 증가 자체가 0, D-30).
 - SCOUT만 체결된 뒤 손절이면 −R_filled로 기록하고 R0_plan 분모를 병기한다(T102). `R0_plan = 1R × m`, `R_filled = Σq(|P − E| + slip + 수수료) ≤ R0_plan`(T36).
 - Equity_snapshot 정의·레버리지는 아래 「청산 실행 가능성」 표를 따른다.
 
@@ -821,8 +921,8 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 #### 지정가 정책과 체결 모형
 | 항목 | 규칙 |
 |---|---|
-| 게시 | post-only. 시간 상자 안에서 최우선 호가에 페그로 재호가하되 상한은 min(cap, p*). cap = 경계 + 0.15·A_s(`exec.peg_cap`). post-only 거절이면 다음 틱에 재페그 |
-| TRIGGERED | 미체결 SCOUT 취소 → CONFIRMATION만 게시(같은 가격에 75% 적층 방지, T68) |
+| 게시 | post-only. SCOUT는 시간 상자 안에서 최우선 호가에 페그로 재호가하되 상한은 min(cap, p*). cap = 경계 + 0.15·A_s(`exec.peg_cap`). CONFIRMATION·CONVICTION은 터치 가격에 매분 재페그하고 `exec.peg_cap`을 쓰지 않는다(D-57 ②, 위 단계표). post-only 거절이면 다음 틱에 재페그 |
+| TRIGGERED | 미체결 SCOUT 취소 → CONFIRMATION만 게시(같은 가격에 75% 적층 방지, T68). 취소된 SCOUT 미체결 예산은 CONFIRMATION에 1회 이월(D-57 ①) |
 | 스윕 심화 | 위 「논지선 I와 비상선 E」의 cancel/replace |
 | 체결 3-arm | TOB(가격 도달) · trade-through(가격을 관통해야 체결, **보수 arm**) · 큐 모형(aggTrades READY 구간만) |
 | taker 진입 | 기본 0(D-31). EXEC-02 maker 체결확률이 "측정됨"인 셀의 실험 arm에서만 후보 |
@@ -869,7 +969,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 #### 하지 않는 매매 (명시적 비대상)
 | # | 하지 않는 것 | 기계 규칙 |
 |---|---|---|
-| N1 | 레벨 사이 공중 진입 | 활성 구역이 없으면 카드 0 |
+| N1 | 레벨 사이 공중 진입 | 레벨 사건이 닿은 뷰가 없으면 카드 0(D-47) |
 | N2 | 돌파 봉 종가 추격, 시장가 추격 | 체결은 리테스트 띠의 post-only뿐. RB-C/SX-C 비활성(T33) |
 | N3 | 여지 미달 자리 | 가장 가까운 blocking T1에서 게이트 실패 → 미생성. 먼 레벨로 건너뛰지 않음 |
 | N4 | 계획 밖 물타기(구간 밖·무효화선 I 너머·E에서 max(ε, tick) 안쪽 추가, 사전 등록되지 않은 추가), 스윕 극점 너머 추가 | 추가는 사전 등록 구간 안에서만: SCOUT 사다리(D-53 — 발화 때 정해진 다리 수·비중·가격, E에서의 총손실 = SCOUT 예산 고정)와 CONVICTION build zone. mark가 E 관통 → 남은 주문 전부 취소 |
@@ -883,6 +983,8 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | N12 | 스캘핑, 헤지 | D-3, LAB-R01/R08(D-27). 구역 시나리오 없는 1m/5m 순수 스캘핑을 뜻한다 — 15m 구역 시나리오 카드(D-50)는 대상 아님 |
 | N13 | SECONDARY 카드 SCOUT | 스테이지 스킵(재배분 0). 예외는 BTC MAJOR 지지 HELD 알트 SB뿐 |
 | N14 | 최소수량 미달을 올려 맞추기 | 레그 폐기(RISK-02) |
+| N15 | 같은 심볼·방향의 두 번째 캠페인 | `SYMBOL_SIDE_OPEN`(D-58 ①). 추가는 열린 캠페인의 단계·사다리·PYRAMID로만 |
+| N16 | 손실로 깨진 레벨에 같은 방향 재진입 | `LEVEL_BANNED`(D-58 ②). 반대면 재접근 또는 레벨 만료로만 해제 |
 
 ### SC-SB · 지지 반등 LONG (거부형)
 | 항목 | 규칙 |
@@ -893,10 +995,10 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | 뒷받침 상황(레시피) | SB-R: PB04(레인지 하단)·S·L1·Turtle Soup · SB-S: PB03(Spring) · CONVICTION·PYRAMID ②: PB01 |
 | 보조 증거 | 호가 흡수·재적재, CVD/OFI 반전, 테이커 매수 우위, 펀딩 음수 극단·군중 숏 쏠림(RF3·RF4·RF6 = 증거 제공자), OI 감소 후 안정(롱 청산 소진) |
 | SCOUT 40%(PRIMARY) | SB-R: TESTING ∧ (5m R(bar) ∨ 1m SWEEP_RECLAIM) · SB-S: BROKEN_PROV 중 5m 종가 > lo → `min(best_bid, hi + 0.15·A_s, p*)` 페그, 시간 상자 5m 3봉 |
-| CONFIRMATION 35% | TRIGGERED(HELD ∨ BREAK_FAIL) → SCOUT와 같은 페그, 1 sTF봉 |
-| CONVICTION 25% | sTF 새 HL(k_trail) 확정 > I ∧ 현재가 ∈ [hi, hi + 0.5·A_s] → `min(best_bid, build_zone_hi, p*)`, 1 sTF봉 |
+| CONFIRMATION 35% | TRIGGERED(HELD ∨ BREAK_FAIL) → 터치 가격 best_bid 매분 재페그(D-57 ②), 1 sTF봉 |
+| CONVICTION 25% | sTF 새 HL(k_trail) 확정 > I ∧ 현재가 ∈ [hi, hi + 0.5·A_s] → 터치 가격 best_bid 매분 재페그(D-57 ②), 1 sTF봉 |
 | 무효화(논지 사망 = SX 발화) | 하향 ACCEPT_against: BEYOND 종가 #1(RISK) + #2(사이 DEAD·FAR_HALF 종가는 계수 동결, 3봉까지) ∨ RETEST_REJECT. RISK 뒤 종가 ≥ mid면 RISK 해제(T50) |
-| 논지선·비상선 | I = lo − ε · E = min(I, sweep_low_since_TOUCH) − max(0.5·A_pin, tick) |
+| 논지선·비상선 | I = lo − ε · E = min(I, sweep_low_since_TOUCH) − max(0.1·A_pin, tick)(D-44) |
 | 목표 | T1 = 앵커 위 가장 가까운 blocking 뷰의 근접 경계(T1.lo). 접근 기원 극점 밴드가 더 가까우면 그것(T64). T2 = 그다음 blocking |
 | 정렬별 | WITH: TACTICAL 40 / 러너 60, 크기 ×1.0, PYRAMID 적격(§6 MGMT-03) · NEUTRAL: 60 / 40, ×0.7, PYRAMID는 PROMOTE 뒤에만 · AGAINST(지도 하락 중 반등): T1 전량 resting, 러너 0, ×0.5, PROMOTE 불가, PYRAMID 0 |
 | 금지 | 한 틱 터치만으로 진입, 구역 아래 "더 싼 지지" 추가, 스윕 극점 너머 추가(N4), 하락했다는 이유의 구축, 같은 사건 역전(N5) |
@@ -910,10 +1012,10 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | 뒷받침 상황 | PB02 미러(CLOSE_BREAK → ACCEPT → 아래에서 RETEST_REJECT) · PB05(방어 HL 붕괴 → 반대 수용 → 리테스트: A6·C1 넥라인·C2 플래그 이탈) |
 | 보조 증거 | 테이커 매도 우위, OI 증가 ∧ 가격 하락(신규 숏 유입), 롱 강제청산 프린트, 리테스트에서 흡수 부재 |
 | SCOUT 40%(PRIMARY) | sTF ∈ {TESTING, BROKEN_PROV↓} ∧ 15m 종가 ≤ lo − ε_trig ∧ departure_ok(미러) → 리테스트 띠 `max(best_ask, lo − 0.15·A_s, p*_short)` resting, TRIGGERED·BREAK_FAIL·TTL까지. 취소: 15m 종가 ≥ mid · sTF BREAK_FAIL/HELD · 창 · kill |
-| CONFIRMATION 35% | TRIGGERED(ACCEPT) → 뒤집힌 저항 띠 `max(best_ask, lo − 0.15·A_s, p*_short)`, 1 sTF봉 |
-| CONVICTION 25% | sTF 새 LH(k_trail) 확정 < I ∧ 현재가 ∈ [lo − 0.5·A_s, lo] → `max(best_ask, build_zone_lo, p*_short)`, 1 sTF봉 |
+| CONFIRMATION 35% | TRIGGERED(ACCEPT) → 터치 가격 best_ask 매분 재페그(D-57 ②), 1 sTF봉 |
+| CONVICTION 25% | sTF 새 LH(k_trail) 확정 < I ∧ 현재가 ∈ [lo − 0.5·A_s, lo] → 터치 가격 best_ask 매분 재페그(D-57 ②), 1 sTF봉 |
 | 무효화(논지 사망 = SB 발화) | ACCEPT 전: HELD ∨ BREAK_FAIL(종가 ≥ mid). ACCEPT 후: 뒤집힌 저항의 상향 ACCEPT_against 2봉 ∨ RETEST_HOLD |
-| 논지선·비상선 | I = hi + ε(가장 먼 사망선) · E = max(I, sweep_high_since_TOUCH) + max(0.5·A_pin, tick) |
+| 논지선·비상선 | I = hi + ε(가장 먼 사망선) · E = max(I, sweep_high_since_TOUCH) + max(0.1·A_pin, tick)(D-44) |
 | 목표 | T1 = 앵커 아래 가장 가까운 blocking 뷰의 근접 경계(T1.hi). T2 = 그다음. 없으면 BLUE_SKY(측정 이동) |
 | 정렬별 | WITH(지도 하락): TACTICAL 40 / 러너 60, ×1.0 · NEUTRAL: 60 / 40, ×0.7 · AGAINST(지도 상승 중 이탈): T1 전량 resting, 러너 0, ×0.5, PROMOTE 불가 |
 | 금지 | 이탈 봉 종가·시장가 추격(T33), 구역 재진입 뒤 버티기, 이탈했다는 이유의 추가 |
@@ -927,10 +1029,10 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | 뒷받침 상황 | PB02 수축 후 돌파·수용·리테스트(B·BM2 스퀴즈 = 증거·C2) · Break & Protect(돌파 후 호가 재적재) · PB05 미러(하락 방어 LH 붕괴 → 상승 전환 정착) |
 | 보조 증거 | 돌파 봉 거래량·테이커 매수, OI 증가 ∧ 가격 상승(신규 롱), 숏 청산 프린트, 리테스트 흡수 |
 | SCOUT 40%(PRIMARY) | sTF ∈ {TESTING, BROKEN_PROV↑} ∧ 15m 종가 ≥ hi + ε_trig ∧ departure_ok → 리테스트 띠 `min(best_bid, hi + 0.15·A_s, p*)` resting, TRIGGERED·BREAK_FAIL·TTL까지. 취소: 15m 종가 ≤ mid · sTF BREAK_FAIL/HELD · 창 · kill |
-| CONFIRMATION 35% | TRIGGERED(ACCEPT) → 뒤집힌 지지 띠 `min(best_bid, hi + 0.15·A_s, p*)`, 1 sTF봉 |
-| CONVICTION 25% | sTF 새 HL(k_trail) 확정 > I ∧ 현재가 ∈ [hi, hi + 0.5·A_s] → `min(best_bid, build_zone_hi, p*)`, 1 sTF봉 |
+| CONFIRMATION 35% | TRIGGERED(ACCEPT) → 터치 가격 best_bid 매분 재페그(D-57 ②), 1 sTF봉 |
+| CONVICTION 25% | sTF 새 HL(k_trail) 확정 > I ∧ 현재가 ∈ [hi, hi + 0.5·A_s] → 터치 가격 best_bid 매분 재페그(D-57 ②), 1 sTF봉 |
 | 무효화(논지 사망 = RF 발화) | ACCEPT 전: sTF HELD ∨ BREAK_FAIL(종가 ≤ mid). ACCEPT 후: 뒤집힌 지지의 하향 ACCEPT_against 2봉 ∨ RETEST_REJECT. TESTING 중 체결된 SCOUT도 sTF HELD면 EXIT(T108) |
-| 논지선·비상선 | I = lo − ε(가장 먼 사망선, ACCEPT 뒤 기준) · E = min(I, sweep_low_since_TOUCH) − max(0.5·A_pin, tick) |
+| 논지선·비상선 | I = lo − ε(가장 먼 사망선, ACCEPT 뒤 기준) · E = min(I, sweep_low_since_TOUCH) − max(0.1·A_pin, tick)(D-44) |
 | 목표 | T1 = 앵커 위 가장 가까운 blocking 뷰의 근접 경계(T1.lo). 없으면 BLUE_SKY(가상 목표 = 앵커 먼 경계 + 직전 sTF 확정 레그 높이) + 러너 k_trail 트레일 |
 | 정렬별 | WITH: TACTICAL 40 / 러너 60, ×1.0, PYRAMID ①② 적격 · NEUTRAL: 60 / 40, ×0.7, PYRAMID는 PROMOTE 뒤에만 · AGAINST(지도 하락 중 돌파): T1 전량 resting, 러너 0, ×0.5, PROMOTE 불가 |
 | 금지 | 돌파 봉 종가·시장가 추격(T33), EXHAUSTED 상태 PYRAMID(§6 MGMT-03 적격 ¬EXHAUSTED), 열린 캠페인 T1 구역의 진입 RB(PYRAMID ①만, T71), 깊은 반대 방향 구축 |
@@ -944,10 +1046,10 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | 뒷받침 상황 | RF-R: S 숏·PB04(레인지 상단)·REJECT 캔들 · RF-U: PB03 미러(Upthrust·위꼬리 스윕 후 복귀) · CONVICTION·PYRAMID ②: PB01 미러 |
 | 보조 증거 | 펀딩 양수 극단·군중 롱 쏠림(RF3·RF4·RF6), OI 급증 뒤 가격 정체, 상단 흡수, 테이커 매수 소진 |
 | SCOUT 40%(PRIMARY) | RF-R: TESTING ∧ (5m REJECT 미러 ∨ 1m SWEEP_RETURN: 1m high > hi 뒤 1m 5봉 안에 종가 < hi) · RF-U: BROKEN_PROV 중 5m 종가 < hi → `max(best_ask, lo − 0.15·A_s, p*_short)` 페그, 시간 상자 5m 3봉 |
-| CONFIRMATION 35% | TRIGGERED(HELD ∨ BREAK_FAIL) → SCOUT와 같은 페그, 1 sTF봉 |
-| CONVICTION 25% | sTF 새 LH(k_trail) 확정 < I ∧ 현재가 ∈ [lo − 0.5·A_s, lo] → `max(best_ask, build_zone_lo, p*_short)`, 1 sTF봉 |
+| CONFIRMATION 35% | TRIGGERED(HELD ∨ BREAK_FAIL) → 터치 가격 best_ask 매분 재페그(D-57 ②), 1 sTF봉 |
+| CONVICTION 25% | sTF 새 LH(k_trail) 확정 < I ∧ 현재가 ∈ [lo − 0.5·A_s, lo] → 터치 가격 best_ask 매분 재페그(D-57 ②), 1 sTF봉 |
 | 무효화(논지 사망 = RB 발화) | 상향 ACCEPT_against 2봉 ∨ RETEST_HOLD. 1봉 BEYOND = RISK, 다음 종가 ≤ mid면 RISK 해제 |
-| 논지선·비상선 | I = hi + ε · E = max(I, sweep_high_since_TOUCH) + max(0.5·A_pin, tick) |
+| 논지선·비상선 | I = hi + ε · E = max(I, sweep_high_since_TOUCH) + max(0.1·A_pin, tick)(D-44) |
 | 목표 | T1 = 앵커 아래 가장 가까운 blocking 뷰의 근접 경계(T1.hi). 접근 기원 극점 밴드가 더 가까우면 그것. T2 = 그다음 |
 | 정렬별 | WITH(지도 하락): TACTICAL 40 / 러너 60, ×1.0 · NEUTRAL: 60 / 40, ×0.7 · AGAINST(지도 상승 중 거부): T1 전량 resting, 러너 0, ×0.5, PROMOTE 불가 |
 | 추세 끝물 | UP ∧ HEALTHY ∧ (EXHAUSTED ∨ LATE ∧ near_major)이면 RF = 주, SB·RB = 부(§4 STATE-03 rank 4행). 끝물 롱 차단은 rank와 여지 게이트가 맡는다 |
@@ -1062,7 +1164,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 
 **대응 카드:** SC-SB(SB-S 스프링: BROKEN_PROV(하향) → BREAK_FAIL · SB-R의 1m SWEEP_RECLAIM SCOUT) · SC-RF(RF-U 업스러스트 · RF-R의 1m SWEEP_RETURN SCOUT). 하락 추세 중 로컬 반등 롱은 AGAINST SC-SB로 검토한다(T1 전량 resting, 러너 0, 크기 ×0.5, PROMOTE 불가).
 
-**사건 순서:** 사전 경계 → 침투(SWEEP) → 되찾기(5m 종가 > lo = SCOUT 자격) → sTF BREAK_FAIL(종가 ≥ mid) = TRIGGERED → 후속 구조 확인(새 HL = CONVICTION). 극점 너머를 '더 싼 지지'로 추가해 원 논지를 유지시키지 않는다(N4). 스윕 극점은 비상선에 들어간다: E = min(I, sweep_low_since_TOUCH) − max(0.5·A_pin, tick).
+**사건 순서:** 사전 경계 → 침투(SWEEP) → 되찾기(5m 종가 > lo = SCOUT 자격) → sTF BREAK_FAIL(종가 ≥ mid) = TRIGGERED → 후속 구조 확인(새 HL = CONVICTION). 극점 너머를 '더 싼 지지'로 추가해 원 논지를 유지시키지 않는다(N4). 스윕 극점은 비상선에 들어간다: E = min(I, sweep_low_since_TOUCH) − max(0.1·A_pin, tick)(D-44).
 
 **진입:** SCOUT = 1m SWEEP_RECLAIM ∨ 5m 되찾기, CONFIRMATION = TRIGGERED(HELD ∨ BREAK_FAIL), CONVICTION = 새 HL > I. 게시 뒤 체결 전 스윕이 깊어지면 cancel/replace로 E·q를 재산출하고 게이트를 다시 돌린다(T97). mark가 E를 관통하면 미체결 주문을 취소한다.
 
@@ -1103,7 +1205,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 **검증:** 약화/로컬 회복/전환 정착이 서로 다른 카드를 만들며 동일 표본을 세 번 독립 기회로 세지 않는지.
 
 #### 주력 범위
-주력 = **카드 4종 × 시나리오 TF 2(1H·4H) × 심볼 5**. 레시피 패밀리 PB01~PB05는 카드에 꽂히는 부품이며 카드 없이 발화하지 않는다.
+주력 = **카드 4종 × 시나리오 TF 2(1H·4H) × 심볼 5**. 15m은 세 번째 시나리오 TF이며 활성 패키지 바인딩의 `scenario_tfs`에 `M15`가 있을 때만 열린다(D-50 opt-in). 단기 패키지 SHORT_REJECTION·SHORT_ACCEPTANCE(D-51)는 큰 구조 MAJOR_* 패키지보다 우선순위가 낮다(priority 5 > 3). 레시피 패밀리 PB01~PB05는 카드에 꽂히는 부품이며 카드 없이 발화하지 않는다.
 
 | 항목 | 내용 |
 |---|---|
@@ -1112,6 +1214,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | FX-0918-A 결과 | 1H 후보 카드 7건 모두 여지 미달(net_room_r −0.13~0.56), 캠페인 0건. 봇의 08:07 77,793.68 진입은 카드가 없어 차단된다. 4H 뷰도 75,975~81,500에 구역 7개가 쌓여 0건이다. 여지를 결정하는 것은 문턱이 아니라 구역 폭과 E 버퍼다 |
 | fixture 규칙 | 09-18 fixture를 통과시키려고 파라미터를 바꾸지 않는다(SAF-14). 파라미터 변경은 RESEARCH 창 사건 표본 ≥ 20건(사전 등록)에서 같은 방향 개선이 있을 때만 |
 | 지도 밀도 게이트(D-32) | 진행률 30% 체크포인트에서 카드 생성률을 실측한다. 사전 등록 하한 `density.min_cards` = 심볼당 월 1장(1H+4H) `# unverified initial`. 미달이면 밀도 파라미터 조정을 대표님 결정으로 올린다. 자동 조정은 금지한다 |
+| 진입 빈도 목표(D-67) | D-32 하한을 기대 빈도로 바꾼다: 5심볼 합산 하루 15~30 진입. 게이트가 아니라 감시 지표다. 섀도우 일일 보고에서 하루 진입이 15건 미만이면 단계별 원인(카드 0·여지·점수·one-way·D-58 금지)을 의무 보고한다. 근거 = §1 목표 산술(일 10% = 1% 위험에서 하루 10R) |
 | 연구군 | 펀딩·옵션·급변 이벤트 전용 알파는 자료 계약을 갖춘 뒤 연구군(R06)으로 진행한다 |
 | 카드 추가 | 새 카드 종류는 '빈 시장상황을 모두 채우기 위해' 추가하지 않는다 |
 
@@ -1153,7 +1256,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 |---|---|---|---|
 | R0 | 원장·재고 불일치, 정합 대기 | RECONCILE: 증가 0, 보호 유지, reduce-only 허용 | `ACCOUNTING` |
 | R1 | KILL_FLATTEN 래치 | 전 미체결 취소 → reduce-only EXIT | `KILL_FLATTEN` |
-| R2 | E_rt 관통(보호 판정기, MGMT-05) | stop 체결 기장 | `EMERGENCY` |
+| R2 | E_rt 관통(보호 판정기, MGMT-05) | stop 체결 기장 | S_close가 평균 진입가보다 이익 쪽이면 `TRAIL_STOP`, 아니면 `EMERGENCY`(D-62 ①) |
 | R3 | 청산 버퍼 위반 | REDUCE → feasible까지, 불가하면 EXIT | `MARGIN` |
 | R4 | 보호 PENDING/DEGRADED | < 5분: 재무장, 증가 0 · ≥ 5분: reduce-only EXIT(MGMT-00 EMERGENCY_FAIL) | `PROTECTION_DEBT` / `EMERGENCY` |
 | R5 | §5 D-2 짝 발화(ACCEPT_against: BEYOND 종가 #1 + #2, 동결 규칙 ∨ RETEST_REJECT) | 증가 취소 → EXIT | `THESIS` |
@@ -1217,7 +1320,7 @@ T = 현재 관리 목표(T1, 연장 뒤 T_k). 열 머리의 비율은 TACTICAL /
 - "가격이 +0.5R 움직였다"는 새 정보가 아니며(`GPTfeedback/0916goalfeedback.md:136`) 어떤 행동의 근거도 아니다.
 
 ### MGMT-03 · BUILD와 PYRAMID를 분리하고 승자만 확대한다
-**BUILD**는 진입 카드가 미리 정의한 `SCOUT 40% → CONFIRMATION 35% → CONVICTION 25%`를 완성하는 단계 구축이다(§5 E-1). 각 단계는 별도 CapitalRequest이고 실제 지정가로 §9 EXEC-00 게이트를 다시 돌린다. CONVICTION 자격은 `TRIGGERED ∧ sTF 새 HL(k_trail) 확정 > I ∧ 현재가가 사전 등록 build zone 안`이다. 단순 하락·평단 개선·손실 복구는 BUILD 근거가 아니다. 유일한 계획된 물타기는 SCOUT 사다리(D-53)다: SCOUT 발화 때 구간 안 무효화 쪽에 미리 거는 깊은 지정가 다리로, 체결돼도 다리별 위험은 사전 비중으로 고정이고, 카드 무효·mark E 관통·TRIGGERED·TTL·kill에서 남은 다리를 전부 취소한다(kill은 새 다리만 막는다). 미체결 BUILD 예산은 이월하지 않는다(`R_filled = Σ체결 q_i·u_i ≤ R0_plan`, §8 RISK-00).
+**BUILD**는 진입 카드가 미리 정의한 `SCOUT 40% → CONFIRMATION 35% → CONVICTION 25%`를 완성하는 단계 구축이다(§5 E-1). 각 단계는 별도 CapitalRequest이고 실제 지정가로 §9 EXEC-00 게이트를 다시 돌린다. CONVICTION 자격은 `TRIGGERED ∧ sTF 새 HL(k_trail) 확정 > I ∧ 현재가가 사전 등록 build zone 안`이다. 단순 하락·평단 개선·손실 복구는 BUILD 근거가 아니다. 유일한 계획된 물타기는 SCOUT 사다리(D-53)다: SCOUT 발화 때 구간 안 무효화 쪽에 미리 거는 깊은 지정가 다리로, 체결돼도 다리별 위험은 사전 비중으로 고정이고, 카드 무효·mark E 관통·TRIGGERED·TTL·kill에서 남은 다리를 전부 취소한다(kill은 새 다리만 막는다). 미체결 BUILD 예산은 이월하지 않는다(`R_filled = Σ체결 q_i·u_i ≤ R0_plan`, §8 RISK-00). 예외는 하나다: TRIGGERED 때 취소된 SCOUT 미체결 예산은 같은 캠페인의 CONFIRMATION에 한 번 더한다(D-57 ①). 같은 심볼·방향의 다른 레벨에서 새 캠페인을 열지 않는다. 추가는 이 캠페인의 단계·사다리·PYRAMID로만 한다(D-58 ①).
 
 **PYRAMID**는 구축이 끝난 뒤 구조가 진행된 승자를 키우는 별도 행동이다. 레벨 사건 두 경로만 쓴다.
 
@@ -1257,13 +1360,15 @@ mgmt.add_ratio = 위험 감쇠율(수량 비율 아님). NEUTRAL은 PROMOTE 전 
 | 선 | 발동 | 초기값 | ratchet(후퇴 금지) |
 |---|---|---|---|
 | `S_close` | sTF 확정 종가 1봉이 선 너머(R6) | 없음(초기 사망은 §5 D-2 2봉 규칙) | 새 k_trail 스윙: `max(S, 저점 − ε)` · T ACCEPT(2봉): `max(S, T.lo − ε)` · PROMOTE: 같음 · 규칙 C 유지: `max(S, S_cand)` |
-| `E_rt` | mark 1m high/low 관통(거래소 상주 STOP_MARKET, workingType=MARK 모형)(R2) | §5 E-2의 E: `E_long = min(I_long, TOUCH 이후 스윕 저점) − max(0.5·A_pin, tick)` | `max(E_rt, S_close − 0.5·A_pin)` |
+| `E_rt` | mark 1m high/low 관통(거래소 상주 STOP_MARKET, workingType=MARK 모형)(R2) | §5 E-2의 E: `E_long = min(I_long, TOUCH 이후 스윕 저점) − max(0.1·A_pin, tick)`(D-44) | S_close가 평균 진입가의 이익 쪽으로 넘어가기 전: `max(E_rt, S_close − max(0.1·A_pin, tick))`(D-44) · 넘어간 뒤(추적 단계): `max(E_rt, S_close − max(trail_emergency_m·A_pin, tick))`, `trail_emergency_m` 0.25(D-62 ②) |
 
+- **추적 단계 여유(D-62 ②).** 추적 단계의 0.25는 ε 척도(`lsm.eps_k` 0.25)와 같다. 먼지 같은 휩쏘에 털리지 않게 하려는 값이다. 진입 직후·손실 구간은 D-44의 0.1을 유지한다. `# unverified initial` 0.25. v59·v60 arm은 `trail_emergency_m` = `emergency_m`이다.
+- **자동 BE 이동은 하지 않는다**(D-62 ③, D-25 규칙 C 유지).
 - **구조 ratchet만 쓴다.** 보호선은 새 k_trail(2) 확정 sTF 스윙·T ACCEPT·PROMOTE·규칙 C 사건에서만 오른다. ratchet 사건에서 시간·R·MFE는 제외한다(D-2). `proof_r`는 삭제한다. 구조 ratchet 결과 stop이 평단을 넘으면 그때 BE+가 된다.
 - `mgmt.be_fallback_mfe_r 0.75`와 현행 1.0R BE는 D-2 비교 arm(절제 ⑦ B) 전용이다. 정책 경로에서 읽는 코드 0.
 - 레인지 출처 캠페인의 ratchet off안은 절제 ⑲(R07 잔여)다. M1 전 기본값은 이 표를 그대로 적용한다.
-- 원식 "구역 밖 + 0.75·ATR"은 ε = 0.25·A일 때 E 식과 같고, E 식 하나로 대체한다. 불변식 `|entry − E| > |entry − I| + tick`, 위반 = `INCOMPLETE_PROFILE`.
-- 봉 중간 최대 반납은 `S_close − E_rt = 0.5·A_pin + slip`이다.
+- 원식 "구역 밖 + 0.75·ATR"은 `mgmt.emergency_m` 0.5 시절(엔진 v57 이하) E 식과 같았고, E 식 하나로 대체했다. 지금 E 식의 여유는 `max(0.1·A_pin, tick)`이다(D-44). 불변식 `|entry − E| > |entry − I| + tick`, 위반 = `INCOMPLETE_PROFILE`.
+- 봉 중간 최대 반납은 `S_close − E_rt`다. 추적 단계 전 = `0.1·A_pin + slip`(D-44), 추적 단계 = `0.25·A_pin + slip`(D-62 ②).
 - `ProtectionState{close_stop, realtime_stop}`의 각 필드가 자기 no-retreat version과 CAS를 가진다. **no-retreat는 모든 stop source의 공통 불변식**이다. 어떤 후보든 마지막에 `enforce_no_retreat` + position revision/CAS 검사를 통과해야 하며, stale 판단이 새 stop을 덮어쓰면 실패다(현행 `position/stops.py:27-83` 의미 승계). 목표를 늘렸다고 스톱을 넓히지 않는다.
 - **체결가**(롱) = `min(E_rt, 관통 1m 봉 시가) − 비관 slip`. 갭·급변으로 E 너머에서 체결되면 `PROTECTION_SLIPPAGE_EXCESS`로 기록한다(T46).
 - **평가 순서**: 보호 판정기는 `crypto-shadow::protection` 순수 함수이고 커널 step ③(봉 적용 ④보다 먼저)에서 평가한다. map·scenario·campaign에 의존하지 않고 심볼별 fault domain을 가진다. ⑨의 S_close ratchet으로 생긴 새 E_rt는 **다음 1m 경계의 ③부터** 적용한다(최대 1m 지연, 보수적). 같은 1m 경계에서 E_rt 관통과 R6이 동시에 나면 ③ 보호가 먼저 체결되고 R6은 재고 0으로 no-op이다(T130).
@@ -1280,11 +1385,12 @@ mgmt.add_ratio = 위험 감쇠율(수량 비율 아님). NEUTRAL은 PROMOTE 전 
   - PROMOTE는 합성 fixture(§13 FX 계약 벡터 I-2)로 시험한다. 현행 `trend_regime_started = 청산`은 폐기한다.
 - **REPLAN**(R17): T EXPIRE(지도 재계산으로 구역 소멸) ∨ 진입 띠와 T 사이 새 blocking → T := 다음 blocking, 보호 불변.
 - **전환**: 반대 방향은 **새 캠페인 + 새 카드 + 새 트리거**로만 연다. 같은 자리 역전 금지(`docs/research/2026-09-15-설계-아이디어-리플레이-수익-전략.md:680-691`). 헤지는 두지 않는다(D-27 심볼당 one-way).
-- **무효화 뒤**: 전량 청산·추가 취소. 재진입은 새 레벨 사건과 새 카드가 있어야 한다(§5 D-5). 손절 뒤 쿨다운은 두지 않는다(새 확정봉 = 새 사건). 같은 과거 트리거 재사용 금지(T18).
+- **무효화 뒤**: 전량 청산·추가 취소. 재진입은 새 레벨 사건과 새 카드가 있어야 한다(§5 D-5). 시간 쿨다운은 두지 않는다. 대신 손실(실현 < 0)로 EMERGENCY·THESIS·STRUCTURE_STOP·SCOUT_UNCONFIRMED 종결한 캠페인의 (symbol, 부모 level_id, side)는 금지 집합에 들어가고, 반대면 재접근 또는 레벨 만료까지 `LEVEL_BANNED`다(D-58 ②, §5 「재진입과 TTL」). TRAIL_STOP은 금지 대상이 아니다. 같은 과거 트리거 재사용 금지(T18).
 
 **청산 사유(닫힌 집합)**
-`KILL_FLATTEN · EMERGENCY · MARGIN · THESIS{ACCEPT_AGAINST|BREAK_FAIL|PAIR_HELD|RETEST_REJECT|RETEST_HOLD_AGAINST} · STRUCTURE_STOP · SCOUT_UNCONFIRMED · TACTICAL_TP · T1_NEAR_REJECT · T1_REJECT_RUNNER · T1_FULL(AGAINST) · T1_BREAK_FAIL{HALF|ALL} · PYRAMID_RETEST_FAIL · CHECKPOINT{REDUCE|EXIT}` + 복구 접미사 `_LATE`.
+`KILL_FLATTEN · EMERGENCY · TRAIL_STOP · MARGIN · THESIS{ACCEPT_AGAINST|BREAK_FAIL|PAIR_HELD|RETEST_REJECT|RETEST_HOLD_AGAINST} · STRUCTURE_STOP · SCOUT_UNCONFIRMED · TACTICAL_TP · T1_NEAR_REJECT · T1_REJECT_RUNNER · T1_FULL(AGAINST) · T1_BREAK_FAIL{HALF|ALL} · PYRAMID_RETEST_FAIL · CHECKPOINT{REDUCE|EXIT}` + 복구 접미사 `_LATE`.
 
+- `TRAIL_STOP`(D-62 ①): E_rt 체결 때 S_close가 평균 진입가보다 이익 쪽에 있으면 이 사유이고, 아니면 `EMERGENCY`다. 추적 익절과 비상 손절의 성과를 나눠 보기 위한 분리다. D-58 ② 깨진 레벨 금지를 일으키지 않는다. v59·v60 arm(`trail_stop_reason` = false)은 모든 E_rt 체결이 `EMERGENCY`다.
 - `HTF_REVERSAL`은 절제 ⑰(R7 EXIT arm)에서만 쓰는 청산 사유다. 정책 경로의 R7 reason `HTF_REVERSAL_DEGRADE`는 청산 사유가 아니다.
 - 비용 예산 초과는 체크포인트 발화 조건(MGMT-07)이지 청산 사유가 아니다. `UNKNOWN_UNSUPPORTED`는 보호만 유지하고 신규 0이다.
 
@@ -1294,14 +1400,16 @@ mgmt.add_ratio = 위험 감쇠율(수량 비율 아님). NEUTRAL은 PROMOTE 전 
 2. T 직전에서 거부되면 T1_NEAR_REJECT가 TACTICAL을 회수한다.
 3. T REJECT 때 구조 없는 러너는 0으로 만든다(규칙 C).
 4. T ACCEPT면 `S ≥ T.lo − ε`이다.
-5. 봉 중간 반납 상한은 `S_close − E_rt = 0.5·A_pin + slip`이다.
+5. 봉 중간 반납 상한은 `S_close − E_rt`다. 추적 단계 전 `0.1·A_pin + slip`(D-44), 추적 단계 `0.25·A_pin + slip`(D-62 ②). 추적 단계 E_rt 체결은 `TRAIL_STOP`이다(D-62 ①).
 6. 트레일은 k_trail(2) 확정 sTF 스윙 − ε이다. 지도 pivot k=4보다 빨라 급등 구간의 무이동 문제에 대응한다.
 7. HOLD_CHECKPOINT(아래).
 
 **HOLD_CHECKPOINT (R12)**
 ```
-발화 ⇔ (sTF 경과 ≥ horizon{1H 72, 4H 60} ∨ 누적 펀딩+수수료 ≥ κ(0.25)·R0_plan ∨ BREAK_VOID ∨ EVENT risk=CRITICAL(§19))
+발화 ⇔ (누적 펀딩+수수료 ≥ κ(0.25)·R0_plan ∨ BREAK_VOID ∨ EVENT risk=CRITICAL(§19))
         ∧ T 미도달 ∧ 최근 horizon/2 봉 안 CONTINUATION_PROOF 없음
+        시간 손절 없음(D-52, `mgmt.time_horizon` = false): 첫 체결 뒤 경과 sTF 봉 수만으로는 발화하지 않는다.
+        v59 arm(`time_horizon` = true)만 "sTF 경과 ≥ horizon{1H 72, 4H 60}"을 발화 조건에 더한다
 checkpoint_decide(결정적, "지금 진입한다면"):
   room_now = (|T_near − mark| − (f_t·T_near + slip + 다음 H_exp 펀딩)) / (|mark − E_rt| + slip)
   room_now ≥ room_min_r[align] ∧ 비용 예산 미초과 ∧ 연장 < 2 → HOLD(연장+1, 다음 = +horizon/2)
@@ -1327,7 +1435,7 @@ checkpoint_decide(결정적, "지금 진입한다면"):
 | 저항 도달 시 의무 부분익절 | 채택(정렬별 비율) | MGMT-02 TACTICAL 40/60/100% |
 | 트레일 3종 중 1 | 채택 | k_trail 구조 트레일(MGMT-05) |
 | 레인지 트레일 금지 | R07 잔여 절제 ⑲ | M1 전 기본값 = MGMT-05 적용 |
-| 타임스톱 | 채택 | HOLD_CHECKPOINT(R12) |
+| 타임스톱 | 기각(D-52, 정민님 2026-10-13 "시간손절은 빼자") | 청산은 무효화선·손절·목표·구조 사건(R7·BREAK_VOID·CRITICAL 이벤트)과 비용 한도(HOLD_CHECKPOINT R12)로만. 경과 봉 수 horizon은 v59 arm 전용 |
 | MFE 반납 20~40% | 규칙은 기각, 지표로 채택 | 고정 %·R giveback 없음 |
 | 이벤트 전 트레일 확대 | 삭제 | no-retreat 위반 |
 | 레드폴더 15분 전 BE 미도달 = 플랫 | RESEARCH_CANDIDATE | 근거 미확보 |
@@ -1387,27 +1495,31 @@ LAB-R01에는 논지 사망·재고 한계·계좌 보호가 있으므로 **무�
 
 ## §8. 포트폴리오·리스크·사이징
 
-### RISK-00 · v3.1 사이징·배분·증거금·권한 (D-8·D-16·D-18·D-24·D-27·D-28)
+### RISK-00 · v3.1 사이징·배분·증거금·권한 (D-8·D-16·D-18·D-24·D-27·D-28 · v61: D-53·D-57·D-58·D-60·D-61·D-63)
 이 조항은 RISK-01~06(v2)과 충돌하면 우선한다. 롱 기준이고 숏은 미러다. 수치는 전부 `# unverified initial`이며 값의 정본은 §12 PARAM-00이다.
 
 **1. 사이징: R0_plan과 R_filled** (v3.1 §E-3)
 ```
 u(P)      = |P − E| + slip + f_m·P + f_t·E           진입 maker, 비상 청산 taker
 slip      = max(spread_p95, 0.5·ATR_1m)              1m 결손: 0.2·ATR_5m
-R0_plan   = r_fraction(1%) × Equity_snapshot(첫 CapitalRequest 시점) × m_align{1.0, 0.7, 0.5} × m_rank{1.0, 0.7}
+R0_plan   = r_fraction(1%) × Equity_snapshot(첫 CapitalRequest 시점) × m_align{1.0, 0.7, 0.5} × m_rank{1.0, 0.7} × m_score{0.5, 1.0, 2.0, 3.0}
 q_stage   = floor_step( R0_plan × s_stage / u(P_stage) ),   s_stage = 0.40 / 0.35 / 0.25
+            CONFIRMATION 예산 += TRIGGERED 때 취소된 SCOUT 미체결 예산(1회, D-57 ①)
 R_filled  = Σ(체결) q_i · u_i  ≤ R0_plan
 ```
+- **점수 등급 배수 m_score(D-63).** 진입 점수 기대R로 정한다: 하(< 0.10R) ×0.5 · 중 ×1.0 · 상(≥ 0.30R) ×2.0 · 최상(≥ 0.60R) ×3.0(§5 「진입 점수 층」). 캠페인 개시 단계에서 한 번 R0_plan에 곱하고 이후 바꾸지 않는다. `risk.r_fraction` 1%이므로 거래당 위험은 0.5~3%다. `risk.max_leverage` 10과 L* 규칙(항목 3)은 그대로다. 등급별 섀도우 체결 50건 이상이면 등급별 실현 R로 검증한다. `# unverified initial`
 - E(비상선)의 정의·동결 규칙은 §5(v3.1 §E-2)가 정본이다. 첫 체결 때 동결하고 이후 조이기만 한다.
 - R0_plan은 캠페인 동안 불변인 복기 분모다. 배수 곱에는 클램프가 없다. `EVENT_WINDOW ×0.5`와 곱 하한 0.25는 삭제했다(거시 창 안 위험 증가는 0, D-30).
-- m_align = WITH 1.0 · NEUTRAL 0.7 · AGAINST 0.5. m_rank = PRIMARY 1.0 · SECONDARY 0.7.
-- R_filled는 PYRAMID 한도의 기준이다. 미체결 BUILD 예산은 다음 단계·PYRAMID로 이월하지 않는다(T83).
+- m_align = WITH 1.0 · NEUTRAL 0.7 · AGAINST 0.5. m_rank = PRIMARY 1.0 · SECONDARY 0.7. m_score = 위 D-63 등급. 배수는 이 셋이다.
+- R_filled는 PYRAMID 한도의 기준이다. 미체결 BUILD 예산은 다음 단계·PYRAMID로 이월하지 않는다(T83). 예외는 하나다: TRIGGERED 때 취소되는 SCOUT 미체결 다리의 예산(`R0_plan × s_SCOUT × 미체결 비중`)은 같은 캠페인의 CONFIRMATION 예산에 한 번 더한다(D-57 ①, T83 개정). 이월은 다음 단계 1회뿐이고 `R_filled ≤ R0_plan`은 불변이다. `# unverified initial`
+- **CONFIRMATION·CONVICTION 재페그 수량(D-57 ②③).** 터치 가격으로 매분 재페그할 때마다 수량을 다시 계산해 E에서의 위험이 승인 위험 이하로 남게 하고, 여지 게이트(패키지 바닥 포함)와 청산 실행 가능성(항목 3)을 다시 검사한다. 부분 체결이 나면 재페그를 멈춘다.
+- **진입 승인 거절(같은 단계, 사유를 퍼널에 남김).** `SYMBOL_SIDE_OPEN`(같은 (symbol, side)에 살아 있는 캠페인, D-58 ①) · `LEVEL_BANNED`(깨진 레벨 금지 집합, D-58 ②) · `ARBITRATION_<KIND>`(중재 판정 DENY·ABSORB, D-61) · `SCORE_ZONE_MISSING`(점수 구간 기하 없음, D-60 ①) · `SCORE_EXPECTED_R_BELOW`(기대R < 0, D-54). 정본 규칙은 §5 SC-CORE 「심볼 안 충돌 해소」·「재진입과 TTL」·「진입 점수 층」이다.
 - 수량은 거래소 stepSize로 floor한다. 최소수량·MIN_NOTIONAL(BTC 50·ETH 20 USDT, §21-3) 미달 레그는 폐기한다. 올림·클램프는 없다(T96, RISK-02).
 - 복기 기록은 R_E(u 분모)와 R_I(P와 논지선 I 사이 거리 분모)를 병기한다. SCOUT만 체결된 뒤 손절이면 −R_filled를 기록하고 R0_plan 분모를 병기한다(T102).
 - 갭·급변으로 E 너머에서 체결되면 `PROTECTION_SLIPPAGE_EXCESS`를 기록한다(T46).
 - 단계 배분은 SCOUT 40 / CONFIRMATION 35 / CONVICTION 25(%)다. SCOUT는 구간 안 사전 등록 사다리로 나눠 건다(D-53 `card.scout_ladder` 30/30/40): 다리 i 수량 `q_i = floor_step(R0_plan × s_SCOUT × w_i / u(P_i))`, 다리마다 별도 CapitalRequest. 깊은 다리일수록 E까지 거리가 짧아 수량이 크지만 E에서의 손실은 비중만큼으로 같고 `Σ_i q_i·u_i ≤ R0_plan × s_SCOUT`(총손실 고정). 사다리 밖 물타기 — 구간 밖, 무효화선 I 너머, E에서 max(ε, tick) 안쪽, 사전 등록되지 않은 추가 — 는 금지다(N4). AGAINST 카드는 1다리. SECONDARY 카드는 SCOUT 0이고 미사용 40%는 재배분하지 않는다. 예외는 BTC MAJOR 지지 HELD 때의 알트 반등 SECONDARY 하나다.
-- 각 단계는 별도 CapitalRequest다. 실제 지정가로 여지 게이트를 다시 돌리고, 실패하면 SKIPPED다(가격 조정·재배분 없음).
-- 레버리지는 입력이 아니다(항목 3). `evidence_score`와 확률은 EVID-04 보정 통과 전에는 크기에 쓰지 않는다(I14).
+- 각 단계는 별도 CapitalRequest다. 실제 지정가로 여지 게이트를 다시 돌리고, 실패하면 SKIPPED다(가격 조정·재배분 없음). 단계 사이징의 재게이트 문턱은 정렬 문턱과 패키지 `min_room_r` 바닥 중 큰 값이다(intent와 같은 문턱, D-60 ②).
+- 레버리지는 입력이 아니다(항목 3). `evidence_score`와 보정 확률은 EVID-04 보정 통과 전에는 크기에 쓰지 않는다(I14). 문헌 사전값 진입 점수의 크기 등급(m_score)은 예외로 크기에 쓴다(D-63이 RISK-00 "배수는 m_align·m_rank 둘뿐"과 I14 "보정 전 확률은 크기에 쓰지 않는다"를 개정).
 
 **2. 공동 배분: 결정적 순서** (v3.1 §D-4, RISK-03 보강)
 
@@ -1418,6 +1530,7 @@ R_filled  = Σ(체결) q_i · u_i  ≤ R0_plan
 | 배분 | 공동 feasibility(증거금·청산가 합산) 아래에서 키 순서로 탐욕 배분 |
 | 탈락 | `CAPACITY_RANKED_OUT{순위, 잔여 증거금}` 기록. 수량을 줄여 통과시키지 않는다(RISK-02, T73) |
 | 계좌 모드 | 섀도우 one-way, 심볼당 net 방향 ≤ 1(D-27, I8). 같은 심볼 반대 카드 TRIGGERED = DENY `OPPOSITE_CAMPAIGN_OPEN`(T70) |
+| 같은 심볼·방향 | 살아 있는 캠페인 1개(D-58 ①). 두 번째 캠페인의 증가 단계 = `SYMBOL_SIDE_OPEN` |
 | 상관 노출 | 5심볼은 BTC 밀접 상관 1그룹이다. 같은 방향 합산 노출은 측정·표시만 한다(`cluster_limit.enabled=false`, D-8 A군). 증거금·청산 feasibility만 합산으로 검사한다 |
 
 **3. 증거금·레버리지·청산 실행 가능성** (v3.1 §E-6 + 부록 S-13, RISK-05 보강)
@@ -1558,19 +1671,20 @@ p*_short  = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − 
 | SCOUT · SB | min(best_bid, hi + 0.15·A, p*) | 트리거 5m 3봉 | sTF RISK · 짝 TRIGGERED · TTL · 거시 창 · kill · mark가 E 관통 |
 | SCOUT · RB | min(best_bid, hi + 0.15·A, p*)(리테스트 띠) | TRIGGERED·BREAK_FAIL·TTL까지 | 15m 종가 ≤ mid · sTF BREAK_FAIL/HELD · 거시 창 · kill |
 | SCOUT · RF·SX | max(best_ask, lo − 0.15·A, p*_short) | RF는 SB, SX는 RB와 같음 | 미러 |
-| CONFIRMATION | SB·RF = SCOUT와 같은 페그, RB·SX = 뒤집힌 구역 띠 min(best_bid, hi + 0.15·A, p*) | 1 sTF봉 | 위 + 단계 여지 재검사 실패 |
-| CONVICTION | min(best_bid, build_zone_hi, p*) | 1 sTF봉 | 위 + RISK |
+| CONFIRMATION | 터치 가격(D-57 ②): 롱 best_bid · 숏 best_ask, BOOK 없으면 직전 1m 종가. 매분 재페그, `exec.peg_cap` 미사용. v59·v60 arm: SB·RF = SCOUT와 같은 페그, RB·SX = 뒤집힌 구역 띠 min(best_bid, hi + 0.15·A, p*) | 1 sTF봉 | 위 + 단계 여지 재검사 실패(패키지 바닥 포함) |
+| CONVICTION | 터치 가격(D-57 ②, 위와 같음). v59·v60 arm: min(best_bid, build_zone_hi, p*) | 1 sTF봉 | 위 + RISK |
 | PYRAMID ① | min(best_bid, T.hi + 0.10·A_pin, p*) | 3 sTF봉 | MGMT-03 |
 | PYRAMID ② | 조정 내부 LH + 0.10·A_pin(상한 +0.15·A_pin, p*) | 1 sTF봉 | MGMT-03 |
 
-- `exec.chase_cap`(구역 경계 + 0.25·ATR_trigger)은 삭제했다. 상한은 `exec.peg_cap` 0.15·A_s와 p* 중 작은 값이다.
+- `exec.chase_cap`(구역 경계 + 0.25·ATR_trigger)은 삭제했다. SCOUT 상한은 `exec.peg_cap` 0.15·A_s와 p* 중 작은 값이다.
+- CONFIRMATION·CONVICTION 터치 가격(D-57 ②③)은 재페그 가격마다 여지 게이트(패키지 바닥 포함)를 다시 돌리고 실패하면 SKIPPED다. 수량은 재페그마다 다시 계산해 E에서의 위험을 승인 위험 이하로 두고, 청산 실행 가능성을 다시 검사한다. 부분 체결이 나면 재페그를 멈춘다. `# unverified initial`
 
 **3. 주문 위생·체결 모형** (v3.1 §E-5)
 
 | 항목 | 규칙 |
 |---|---|
-| 게시 | post-only. 시간 상자 안에서 최우선 호가에 재페그하고 상한은 min(cap, p*)다. post-only 거절이면 다음 틱에 재페그한다 |
-| TRIGGERED | 미체결 SCOUT를 취소하고 CONFIRMATION만 게시한다. 같은 가격에 75%가 쌓이는 것을 막는다(T68) |
+| 게시 | post-only. 시간 상자 안에서 최우선 호가에 재페그한다. SCOUT 상한은 min(cap, p*)다. CONFIRMATION·CONVICTION은 터치 가격에 매분 재페그한다(D-57 ②). post-only 거절이면 다음 틱에 재페그한다 |
+| TRIGGERED | 미체결 SCOUT를 취소하고 CONFIRMATION만 게시한다. 같은 가격에 75%가 쌓이는 것을 막는다(T68). 취소된 SCOUT 미체결 예산은 CONFIRMATION에 1회 이월한다(D-57 ①) |
 | 스윕 심화 | 게시~체결 사이 스윕이 E 산출값보다 깊어지면 cancel/replace로 E·q를 다시 구하고 게이트를 다시 돌린다(실패 → 취소). mark가 E를 관통하면 취소한다(T97) |
 | 체결 3-arm | TOB(가격 도달) · trade-through(가격을 관통해야 체결, 보수 arm) · 큐 모형(aggTrades READY 구간만, 현행 `execution/queue_model.py` 의미 계승) |
 | BOOK 결손 | 페그 없이 경계 고정가(롱 min(hi + 0.15·A, p*), 숏 max(lo − 0.15·A, p*_short)). 체결 arm은 TOB·trade-through만(큐 arm 불가) |
@@ -1590,7 +1704,7 @@ p*_short  = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − 
 - 보호 판정기는 순수 함수이고 map·scenario·campaign reducer와 독립이다(I20). 커널 step의 ③ 단계(봉 적용 ④보다 먼저)에서 평가하고, 심볼별 fault domain으로 격리한다. 프로세스가 죽으면 supervisor가 체크포인트에서 같은 함수로 보호 전용 커널을 띄운다.
 - S_close ratchet으로 생긴 새 E_rt는 다음 1m 경계의 ③부터 적용한다. E_rt는 오르기만 하므로 지연은 최대 1m이고 보수적이다.
 - 같은 1m 경계에서 E_rt 관통과 R6(종가 S_close 너머)이 함께 나면 ③ 보호가 먼저 체결되고 R6은 재고 0으로 no-op이다. 결정 묶음은 1개이고 재생 해시는 같다(T130).
-- 봉 중간 반납 상한은 S_close − E_rt = 0.5·A_pin + slip이다. 보호 미검증 상태가 `prot.unverified_alert`(5분)를 넘으면 알린다.
+- 봉 중간 반납 상한은 S_close − E_rt다. 추적 단계 전 0.1·A_pin + slip(D-44), 추적 단계 0.25·A_pin + slip(D-62 ②, §6 MGMT-05). 추적 단계 E_rt 체결 사유는 `TRAIL_STOP`이다(D-62 ①). 보호 미검증 상태가 `prot.unverified_alert`(5분)를 넘으면 알린다.
 
 **5. mark 원천 사슬** (부록 S-12)
 
@@ -1674,6 +1788,8 @@ Hedge 모드와 one-way 모드는 같은 주문 플래그로 처리하지 않는
 **순서(PLAN I33)**: ① 자료 무결·PIT ② 지도 Python 참조구현 parity(지도만. 옛 무기 parity는 하지 않는다) ③ 카드 단독(standalone, 심볼별 $10k 격리) ④ 절제(ablation) ①~⑲ ⑤ 레짐 버킷(D1 UP/DOWN/RANGE) ⑥ 비용·펀딩·슬리피지 스트레스 ⑦ 공유 자본 5심볼 $50k ⑧ historical FINAL 1회 개봉(holdout 원장) ⑨ 패키지별 전방 섀도우 측정(P6 플랫폼은 D-40의 기술 인수·기동 권한으로 별도 진행) ⑩ Arm A divergence census I36(비게이트, D-36).
 
 **판정 원천(D-42, 2026-10-03):** M1~M3의 1차 증거는 ⑨ 패키지별 전방 섀도우 측정이다(사전 등록 = PLAN I33-p, 등록 전 forward 창은 M 판정 미사용). ①~⑦은 섀도우 후보 선별·결함 발견, ⑧은 선택 확인이며 holdout 원장·BURNED 분류·로더 거부와 1회 개봉 규칙은 그대로다.
+
+**성과 보고 재생 창(D-68 ①):** 성과를 보고하는 재생은 1년 이상이다. 기본은 잠금 안의 최장 구간이다: 2022-08-01~2025-03-27 + 2026-05-15 이후(약 3.1년). 5년은 VALIDATION·B08 잠금을 바꿔야 하며 그 결정은 정민님이 한다. 11일 같은 짧은 창은 기능 확인용이라고 표시하고 성과 근거로 쓰지 않는다.
 
 **P5 연구 산출은 3값이다**: PASS / FAIL / `INCONCLUSIVE_NO_UNTOUCHED`. 패키지 경제성 승격 여부와 forward 측정 계획에 사용한다. 이 결과로 ② 플랫폼 구현·인수를 정지하지 않는다(D-40). 기술 결함은 소유 계약에 귀속하여 수정한다.
 
@@ -1771,7 +1887,7 @@ Hedge 모드와 one-way 모드는 같은 주문 플래그로 처리하지 않는
 | ㉘ 옵션 컨텍스트(I38-e) | 기본 카드 증거 `VOL_REGIME`(DVOL 백분위)·`OPTIONS_GAMMA`(구역 안 감마 벽) / 끔 | 변동성 레짐·감마 벽 증거의 기여(GEX 부호 규약은 미 지수옵션 실증 — 크립토 미검증) |
 | ㉙ 거래소 간 컨텍스트(I38-e) | 기본 카드 증거 `CROSS_VENUE`(코인베이스 프리미엄) / 끔 | 거래소 간 괴리 증거의 기여 |
 
-**1급 지표(EVID-05에 추가)**: 회전율·거래/일 · 수수료/총이익 비율 · R 분포(캠페인, R_E와 R_I 병기) · 포획률·반납률(실현 / peak MFE, 규칙 아닌 지표) · 레벨 적중 통계(TF별 반등·이탈·돌파·실패 비율 = 보정 재료) · **끝물 롱 회피 건수**(MAJOR 저항 근접 상승 눌림에서 카드 미생성) · 좋은 거래 오거절(카드 없어 놓친 ≥ 2R 이동) · 카드 생성률(심볼·sTF·월, D-32) · 카드 생존·무효·만료 · 승격 횟수와 결과 · 불타기 한계 R · 러너 기여 · 정렬 버킷별 손익 · 접근 성격별 적중률 · 비용 스트레스 곡선. 집행 지표(v3.1 §E-8):
+**1급 지표(EVID-05에 추가)**: 회전율·거래/일 · 수수료/총이익 비율 · R 분포(캠페인, R_E와 R_I 병기) · 포획률·반납률(실현 / peak MFE, 규칙 아닌 지표) · 레벨 적중 통계(TF별 반등·이탈·돌파·실패 비율 = 보정 재료) · **끝물 롱 회피 건수**(MAJOR 저항 근접 상승 눌림에서 카드 미생성) · 좋은 거래 오거절(카드 없어 놓친 ≥ 2R 이동) · 카드 생성률(심볼·sTF·월, D-32) · 하루 진입 수(5심볼 합산 기대 15~30, 감시 지표 — 15 미만이면 단계별 원인 의무 보고, D-67) · 청산 사유 `TRAIL_STOP`/`EMERGENCY` 분리 손익(D-62) · 점수 등급별 실현 R(D-63) · 카드 생존·무효·만료 · 승격 횟수와 결과 · 불타기 한계 R · 러너 기여 · 정렬 버킷별 손익 · 접근 성격별 적중률 · 비용 스트레스 곡선. 집행 지표(v3.1 §E-8):
 
 | 지표 | 정의 | 용도 |
 |---|---|---|
@@ -1883,7 +1999,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `map.min_history` | MO1 24 · W1 52 · D1 365 · 4H 540 · 1H 720 | 봉 | OBS-02 | — |
 | `map.lookback` | OBS-03 생산자별 탐색 범위(15m 카드 = 15m 2 · 1H 7 · 4H 28 · D1 180 · W1 365, D-50 `map.m15.lookback`) | 일 | OBS-03 · 15m 2일 = 192봉(1H 7일·4H 28일과 같은 ×4 봉 수 비) | ±50% |
 | `map.m15.stf_window_days` | 4 | 일 | OBS-02 15m 최소 이력 4일 · D-50 (15m 카드 `A_s`·피로도·churn 창; 384봉 뒤 Wilder 시작점 가중 ≈ 1e-12 → 실행 시작점 무관. ≥ 15m 탐색 범위) | — |
-| `map.member_w` | 0.5 | ×A_s | 구 `map.k_zone` 대체(OBS-04) | {0.35, 0.5, 0.75} |
+| `map.member_w` | 0.5 | × min(ATR_멤버TF, `tf_band_cap`·A_s)(D-48 `TfCapped`) · v59 arm `SharedStf` = ×A_s | 구 `map.k_zone` 대체(OBS-04) · D-48 | {0.35, 0.5, 0.75} |
 | `map.link` | 0.5 | ×A_s | v3.1 설계(edge안) | {0.35, 0.5, 0.75} |
 | `map.core_cap` | 1.0 | ×A_s | v3.1 설계(edge안)·FX-0918-A 지도 | {0.75, 1.0, 1.5} |
 | `map.min_width` | 0.25 | ×A_s | 조각 방지(v3.1 §B-3 실측) | — |
@@ -1915,8 +2031,8 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `card.scout_ladder` | 3다리 30 / 30 / 40 (AGAINST 1다리) — 다리 k 가격 = `min(다리1, 구간 끝) ∓ k·폭/n`(구간 안·I 앞·E ± max(ε, tick) 밖) | % of SCOUT 예산 | D-53 · 실전 관행 1:2:2 계열(stockbot STR-32) `# unverified initial` | 1다리(v60) |
 | `card.build_zone` | 0.5 | ×A_s | ENTRY-11 | {0.5, 0.75, 1.0} |
 | `card.tf_conflict_bars` | 24 | sTF봉 | v3.1 설계(contract안) | — |
-| `exec.peg_cap` | 0.15(그리고 p* 이하) | ×A_s | ENTRY-19 | {0.15, 0.35, 0.5} |
-| `exec.time_box` | SCOUT(SB/RF) 5m 3봉 · SCOUT(RB/SX) TRIGGERED까지 · CONFIRMATION/CONVICTION 1 sTF봉 · PYRAMID① 3 sTF봉 · PYRAMID② 1 sTF봉 | 봉 | v3.1 통합 | — |
+| `exec.peg_cap` | 0.15(그리고 p* 이하). SCOUT에만 적용, CONFIRMATION·CONVICTION 터치 가격은 미사용(D-57 ②) | ×A_s | ENTRY-19 | {0.15, 0.35, 0.5} |
+| `exec.time_box` | SCOUT(SB/RF) 5m 3봉 · SCOUT(RB/SX) TRIGGERED까지 · CONFIRMATION/CONVICTION 1 sTF봉(안에서 매분 재페그, D-57 ②) · PYRAMID① 3 sTF봉 · PYRAMID② 1 sTF봉 | 봉 | v3.1 통합 | — |
 | `exec.slip` | max(spread_p95, 0.5·ATR_1m) / 1m 결손 0.2·ATR_5m | 가격 | v3.1 설계(contract안) | 비관 arm |
 | `fees` | maker 0.0002 · taker 0.0005 | 비율 | `app/fees.py:57-58` | 스트레스 |
 | `risk.r_fraction` | 1 | % 자산 | 구 PARAM-00(현행 `style_base_r` 승계) | 대표님 결정 |
@@ -1936,7 +2052,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `mgmt.tp_offset` | +0.10 | ×A_pin | D-26 | 절제 ⑮ |
 | `mgmt.near_reject` | CLV ≤ 0.3, floor c − 0.25·A_pin, 켬 | — | v3.1 설계(edge안) | 절제 ⑫ |
 | `mgmt.add_risk_r` / `mgmt.max_adds` | 0.5(감쇠 0.5) / 2 | R_filled / 회 | MGMT-06 finding | {0.25, 0.5} |
-| `mgmt.horizon_bars` | 1H 72 · 4H 60 · 15m 72(= 18시간, D-50) | sTF봉 | MGMT-09 finding · 15m은 1H와 같은 봉 수(기대 보유의 6배, 1H 72/12와 같은 비) `# unverified initial` | {48, 72, 120} |
+| `mgmt.horizon_bars` | 1H 72 · 4H 60 · 15m 72(= 18시간, D-50). 경과 봉 수 발화는 v59 arm(`mgmt.time_horizon` = true) 전용(D-52). 기본 경로는 HOLD_CHECKPOINT의 horizon/2 창에만 읽는다 | sTF봉 | MGMT-09 finding · 15m은 1H와 같은 봉 수(기대 보유의 6배, 1H 72/12와 같은 비) `# unverified initial` | {48, 72, 120} |
 | `mgmt.time_horizon` | false | — | D-52(정민님 2026-10-13) | true(v59) |
 | `mgmt.checkpoint_ext` | 2(REDUCE 1회) | 회 | v3.1 통합 | {1, 2} |
 | `campaign.cost_budget_r` (κ) | 0.25 | ×R0_plan | MGMT-10 finding | {0.15, 0.25, 0.40} |
@@ -1946,15 +2062,31 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `trend.w1_ema_warmup_factor` | 1(W1만, 다른 TF는 3) | ×EMA 기간 | D-46 · OBS-02 W1 최소 이력 52 | — |
 | `trend.max_bridged_gap_bars` | 1 | 빠진 봉 수 | D-46 · 레이크 결손 측정 | — |
 | `card.anchor_rule` | TouchedView | — | D-47 · 레벨 정지력 = 무작위 | NearestBlocking(v59) |
-| `map.view_width` | TfCapped { tf_band_cap 1.0, max_view_width 1.0 } | ×A_s | D-48 | SharedStf(v59) |
+| `map.view_width` | TfCapped { tf_band_cap 1.0, max_view_width 1.0 } `# unverified initial` | ×A_s | D-48 | SharedStf(v59) |
+| `card.target` | `NEXT_BLOCKING`(기본) · 단기 패키지 `NEXT_ZONE` — 패키지 `[scenario.limits] target` | — | D-51 | NEXT_BLOCKING(v59, 유일값) |
+| `entry.score` | V61: 점수 층 켬, 기대R < 0 거부, 등급 하 < 0.10R ×0.5 · 중 ×1.0 · 상 ≥ 0.30R ×2.0 · 최상 ≥ 0.60R ×3.0 | — | D-54 · D-63(등급 `# unverified initial`) | OFF(v59: 점수 없음, 등급 ×1.0) |
+| `entry.quiet_idle_evidence` | true(거부 패키지 행은 카드 sTF 봉 마감 단계에서만 기록) | — | D-55 | false(v59: 매 단계 기록) |
+| `entry.confirmation_pricing` | Touch(CONFIRMATION·CONVICTION 터치 가격·매분 재페그) | — | D-57 ② `# unverified initial` | Zone(v59: 경계 상한) |
+| `entry.scout_budget_carry` | true(TRIGGERED 때 취소된 SCOUT 미체결 예산 → CONFIRMATION 1회) | — | D-57 ① · T83 개정 `# unverified initial` | false(v59: 버림) |
+| `entry.one_campaign_per_side` | true(`SYMBOL_SIDE_OPEN`) | — | D-58 ① | false(v59) |
+| `entry.broken_level_ban` | true(`LEVEL_BANNED`) | — | D-58 ② | false(v59: 쿨다운 없음) |
+| `entry.level_ban_cap` | 512(초과 시 가장 오래된 금지부터 제거) | 개 | D-58 ② 금지 집합의 체크포인트 상한. 수치는 D 행에 없음 — 작업 지시·`crypto-scenario/src/trigger/policy.rs` 값 | —(v59: 금지 집합 없음) |
+| `entry.arbitration_gate` | true(`ARBITRATION_<KIND>`) | — | D-61 | false(v59: 판정 개수만 셈) |
+| `entry.sizing_room_floor` | true(단계 사이징 재게이트 = max(정렬 문턱, 패키지 `min_room_r`)) | — | D-60 ② | false(v59: 정렬 문턱만) |
+| `scenario.trail_emergency_m` | 0.25(S_close가 평균 진입가의 이익 쪽일 때 E_rt 여유) | ×A_pin | D-62 ② `# unverified initial`(D-62 행·코드 주석 표기 `mgmt.trail_emergency_m`) | = `mgmt.emergency_m`(v59) |
+| `scenario.trail_stop_reason` | true(추적 단계 E_rt 체결 = `TRAIL_STOP`) | — | D-62 ①(코드 주석 표기 `mgmt.trail_stop_reason`) | false(v59: 전부 `EMERGENCY`) |
+| `score.external` | true(외부 데이터 특성 5개) | — | D-65 `# unverified initial`(문턱·가중치. 코드 주석 표기 `entry.score_external`) | false(v59) |
+| `score.regime` | true(국면 배수) | — | D-64 `# unverified initial`(배수. 코드 주석 표기 `entry.score_regime`) | false(v59: 배수 ×1.0, 국면은 기록) |
+| `score.strength` | true(strength 특성) | — | D-66(코드 주석 표기 `entry.score_strength`) | false(v59: 특성 0) |
+| `scenario.anchor_strength` | true(카드 생성 때 앵커 뷰 강도 핀) | — | D-66(코드 주석 표기 `card.anchor_strength`) | false(v59: 핀 없음) |
 | `alignment.rule` | map_bias = D1 → W1 폴백, flow = 4H | — | STATE-04(정렬 단일 규칙이 정본) | — |
 | `event.window` | CPI·NFP·PCE −5/+15 · FOMC −15/+30 | 분 | D-30 | — |
 | `prot.unverified_alert` | 5 | 분 | SAF-06 | — |
 | `llm.fallback_block_s` | 폐지(D-41) | 초 | 옛 SAF-15 1800초 보류. 코드 제거 완료(PLAN OWN-O, engine v41, 2026-10-04) | — |
-| `density.min_cards` | 심볼당 월 1장(1H+4H) | 장/월 | D-32 | 대표님 결정 |
+| `density.min_cards` | 심볼당 월 1장(1H+4H). D-67이 기대 빈도(5심볼 합산 하루 15~30 진입, 감시 지표)로 바꿨다 | 장/월 | D-32 · D-67 | 대표님 결정 |
 | `mgmt.be_fallback_mfe_r` | 0.75 | R | D-2 비교 arm 전용(절제 ⑦ B). 정책 경로에서 읽는 코드 0 | — |
 
-**삭제한 키**: `exec.chase_cap` · `risk.liq_distance_k` · `event.window_policy`(SCOUT 금지 · 배수 0.5) · `lsm.eps`의 uncertainty 항 · `mgmt.emergency_buffer` 0.75(구역 밖, 논지선 I 기준 0.5로 대체) · 곱 클램프 0.25 · `proof_r` · `mgmt.add_ratio`의 수량 의미(위험 감쇠율 `mgmt.add_risk_r`로 재정의).
+**삭제한 키**: `exec.chase_cap` · `risk.liq_distance_k` · `event.window_policy`(SCOUT 금지 · 배수 0.5) · `lsm.eps`의 uncertainty 항 · `mgmt.emergency_buffer` 0.75(구역 밖, 논지선 I 기준 0.5로 대체 → D-44에서 0.1) · 곱 클램프 0.25 · `proof_r` · `mgmt.add_ratio`의 수량 의미(위험 감쇠율 `mgmt.add_risk_r`로 재정의).
 
 **R07-a 사전 등록 목록(선택 가능한 설정 = DSR의 N = 38)** (부록 S-17). 기준 설정에서 1요인씩 바꾸고, 상호작용 모서리만 예외다.
 
@@ -2198,8 +2330,8 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | T79 | T1 REJECT: 평단 위 확정 HL 없음 / 있음 | 러너 EXIT / S := S_cand 유지 | §F-4 | I30 |
 | T80 | T1_NEAR_REJECT(CLV ≤ 0.3, 미터치) | TACTICAL 미체결분 post-only 실현 | §F-4 | I30 |
 | T81 | T1 ACCEPT 2봉(리테스트 없음) | S ≥ T1.lo − ε | §F-4 | I30 |
-| T82 | 구조 ratchet 뒤 봉 중 급락 | E_rt(= S − 0.5·A_pin)에서 체결 | §F-2 | I31 |
-| T83 | 잠긴 이익을 넘는 위험의 PYRAMID / 미체결 BUILD 예산 이월 | 거절 / 거절 | §F-6 | I29 |
+| T82 | 구조 ratchet 뒤 봉 중 급락 | E_rt(= S − max(0.1·A_pin, tick), D-44. S가 평균 진입가의 이익 쪽이면 S − max(0.25·A_pin, tick), D-62 ②)에서 체결. 추적 단계면 사유 `TRAIL_STOP`(D-62 ①) | §F-2 | I31 |
+| T83 | 잠긴 이익을 넘는 위험의 PYRAMID / 미체결 BUILD 예산 이월 | 거절 / 거절. 단 TRIGGERED 때 취소된 SCOUT 미체결 예산의 CONFIRMATION 1회 이월은 허용, `R_filled ≤ R0_plan` 불변(D-57 ① 개정) | §F-6 | I29 |
 | T84 | 청산가가 E_rt 안쪽 | `LIQ_BEFORE_EMERGENCY` | §E-6·S-13 | I29 |
 | T85 | 창 안 T1 REJECT / 창 안 PULLBACK_RESUME | REDUCE 정상 / 창 뒤 재평가 | §F-9 | I30 |
 | T86 | 펀딩 정산 시각의 sTF 종가 | 크기 불변 | §F-9 | I30 |
@@ -2438,7 +2570,7 @@ detector 본문 19개 중 S·A·B 외 16개(대응 판정은 manifest `mechanism
 | D59 | `position/payoff.py` | `runner_trail_stop` `runner_trail_stop_outcome` | ADAPT | `campaign::ratchet` S_close | 앵커 = M3 확정 스윙(k=2) ∨ H1+ HVN 중 타이트 + ATR 버퍼 × 확신도 × 러너 slack → 새 k_trail(2) 확정 sTF 스윙 − ε(`max(S, 저점 − ε)`), R·확신도·slack 없음(MGMT-05) | — | C70-03 green(T31) → C100-10 |
 | D60 | `position/payoff.py` | `net_breakeven_price` | ADAPT | `campaign::manage` 규칙 C 문턱 · 절제 ⑦ B | X = E(1+f)/(1−f)(대칭 편도 비용 f = 왕복/2) → 진입 f_m·청산 f_t·slip 분리 일반식, f_m = f_t = f·slip 0에서 같은 값 | `net_breakeven_line` | C70-02 green ∧ golden PASS(C70-09) → C100-10 |
 | D61 | `position/payoff.py` | `breakeven_stop` `breakeven_stop_outcome` `stop_at_or_beyond` `MIN_SECONDS_BEFORE_BREAKEVEN_KEY` | DEMOTE-TO-EVIDENCE | `config/v3/ablation/`(⑦ B) | BREAKEVEN_EARNED 뒤 net-BE로 stop 이동 → 정책 경로 0(T12), 절제 arm만. 1e-9 상대 허용 비교 → 정수 Px 비교 | — | C70-10 green → C100-10 |
-| D62 | `position/payoff.py` | `noise_floor_distance` `noise_floored_stop` `noise_floored_stop_outcome` | RETIRE-RESEARCH | — | mark 기준 최소 생존 거리(왕복 비용 × 1/0.33 ∨ 0.5 ATR) → 보호선은 구조 사건으로만 오르고 봉 중간 반납 상한 = 0.5·A_pin + slip(MGMT-05) | — | C100-10 |
+| D62 | `position/payoff.py` | `noise_floor_distance` `noise_floored_stop` `noise_floored_stop_outcome` | RETIRE-RESEARCH | — | mark 기준 최소 생존 거리(왕복 비용 × 1/0.33 ∨ 0.5 ATR) → 보호선은 구조 사건으로만 오르고 봉 중간 반납 상한 = 0.1·A_pin + slip(D-44), 추적 단계 0.25·A_pin + slip(D-62 ②)(MGMT-05) | — | C100-10 |
 | D63 | `position/payoff.py` | `scaling_cap_active` `rung_preserving_stop` `rung_preserving_stop_outcome` | RETIRE-RESEARCH | — | 2차 rung 구간 밖에 stop 유지 → 산술 rung 폐기(T08), 미체결 BUILD는 ratchet 전 취소·체결분만 기장(T15) | — | C100-10 |
 | D64 | `position/payoff.py` | `tp1_scaleout_fraction` `TP1_SCALEOUT_BASE_KEY` | RETIRE-RESEARCH | — | 정도 가변 부분익절 비율 0.3~0.7 → TACTICAL = 1 − runner_fraction(WITH 0.4·NEUTRAL 0.6·AGAINST 1.0, MGMT-04) | — | C100-10 |
 | D65 | `position/payoff.py` | `PayoffConfig` `StopCandidateOutcome` `*CONST` | DEMOTE-TO-EVIDENCE | why-not cause · PARAM-00 비교 값 | stop 후보 기권 사유 코드·트레일 다이얼 → DecisionBundle cause·절제 arm 값 | — | C70-10 green → C100-10 |
@@ -2465,7 +2597,7 @@ detector 본문 19개 중 S·A·B 외 16개(대응 판정은 manifest `mechanism
 | D86 | `setup/geometry_primitives/opinion_anchor.py` | `require_opinion_anchor` `require_micro_anchor` | RETIRE-RESEARCH | — | 무기 opinion이 지목한 앵커 id 정확히 1개 → 카드는 지도 ZoneView에서 생성(D-13) | — | C50-01 green → C100-10 |
 | D87 | `setup/geometry_primitives/pattern_retest.py` | `build_pattern_retest_candidate` `build_short_pattern_retest_candidate` | ADAPT | `scenario::recipe`(C1·C2 이식, §15) | 차트 패턴 리테스트 후보 → 넥라인 = 방어 구역, 지속 패턴 = CLOSE_BREAK 보조 형태(레시피 사건 문법) | — | C50-08 green → C100-10 |
 | D88 | `setup/geometry_primitives/single_leg.py` | `build_single_leg_candidate` | ADAPT | `scenario::cards` stages | 단일 레그 후보(B·S) → 카드 단계 SCOUT/CONFIRMATION/CONVICTION | — | C50-03 green → C100-10 |
-| D89 | `setup/geometry_primitives/structural_stop.py` | `resolve_structural_stop` `apply_structural_stop` `StructuralStopPolicy` `StructuralStopVerdict` `worst_entry_reference` `target_bands` `*CONST` | ADAPT | `scenario::risk_geometry` `emergency_line` | 받침(트리거 TF 피벗 ∨ H1+ 장부) + 버퍼 0.25·바닥 0.5·도달 3.0 ATR(트리거 TF) → E = min(I, TOUCH 뒤 스윕 저점) − max(0.5·A_pin, tick)(§5 E-2, 자 = 시나리오 TF), 불변식 = entry–E 거리 > entry–I 거리 + tick, 최악 진입 기준 → u(P) | — | C50-02·C60-03 green → C100-10 |
+| D89 | `setup/geometry_primitives/structural_stop.py` | `resolve_structural_stop` `apply_structural_stop` `StructuralStopPolicy` `StructuralStopVerdict` `worst_entry_reference` `target_bands` `*CONST` | ADAPT | `scenario::risk_geometry` `emergency_line` | 받침(트리거 TF 피벗 ∨ H1+ 장부) + 버퍼 0.25·바닥 0.5·도달 3.0 ATR(트리거 TF) → E = min(I, TOUCH 뒤 스윕 저점) − max(0.1·A_pin, tick)(§5 E-2·D-44, 자 = 시나리오 TF), 불변식 = entry–E 거리 > entry–I 거리 + tick, 최악 진입 기준 → u(P) | — | C50-02·C60-03 green → C100-10 |
 | D90 | `setup/geometry_primitives/structural_target.py` | `nearest_target_clearing_cost` `target_clears_cost` `target_reward_fraction` `StructuralTargetPolicy` `DEFAULT_STRUCTURAL_TARGET_POLICY` | ADAPT | `scenario::risk_geometry` `room_gate`·`room_limit_price` | 비용 하한을 넘는 최근접 레벨(TF 무필터) → 목표 = 지도 T1(blocking), 여지 게이트 net_room_r ≥ room_min_r ∧ target ≥ 3·cost, p* 정확 선형식(T40·T98) | — | C50-02·C60-04 green → C100-10 |
 | D91 | `setup/geometry_primitives/structural_target.py` | `add_rung_reward_fraction` | RETIRE-RESEARCH | — | 사다리 rung 가격 개선 비율 → rung 폐기 | — | C100-10 |
 | D92 | `storage/kill.py` | `trip_manual` `clear_manual` `MANUAL_KILL_REASON_PREFIX` `MANUAL_ENTRIES_KILL_REASON_PREFIX` `OperatorInboxWriteError` | PORT-SEMANTICS | `runtime::control`(operator_command inbox → AuthorityState, epoch 단일 writer) | manual: = KILL_FLATTEN, manual_entries: = KILL_ENTRIES(청산 0), 해제 = KILL_CLEAR(대표님). C10-14: 두 병목이 inbox를 먼저 기록(실패 = exit ≠ 0) | — (mode 기반, python/tests/test_operator_inbox_single_writer.py) | I34-b `authority_inbox` green(T127·T128) → C100-10 |
@@ -3126,11 +3258,11 @@ v3.1부터 정본은 §6 MGMT(v3.1 §F-3 결정 목록·§F-4 T 매트릭스)다
 | "하락을 한다? 지지선 닿을때까지 기다리거나 반등신호 오면 매수" | 하락 중 추격 금지. 셋업 = 지지 구역 접근(SC-SB) · 트리거 = TESTING→HELD 또는 스윕 뒤 BREAK_FAIL(스프링) 확인 뒤 post-only 단계 주문 | §5 PB-CORE SC-SB · §5 E-1 단계표 · §6 MGMT-01 R16 |
 | "돌파매수라던가 지지선 매수하면 미친듯한 하락을 맞이하지 않을거" | 진입 = 사건 확인(BROKEN_PROV→ACCEPT / TESTING→HELD), 논지선 I와 비상선 E 명시 | §5 공통 트리거 문법 · §5 E-2 · A2·A5 |
 | "진입할때 무효화 조건을 둘거아니야" | 무효화(= 짝 발화) 없는 카드는 생성 불가(`INCOMPLETE_PROFILE`, 불변식 `\|entry − E\| > \|entry − I\| + tick`) | §12 실행 가능 프로필 · A16 · §6 MGMT-01 R5 |
-| "손절라인 매우 정교하게, 먼지같은 휩쏘에 털리지 않게" | 논지 사망 = sTF 확정 종가 2봉(BEYOND #1 + #2) ∨ RETEST_REJECT, 윅 1개로 발화 안 함. 실시간 선 E_rt = I − 0.5·A_pin(스윕 저점 포함)으로 급락만 보호 | §6 MGMT-05 보호 2선 · MGMT-01 R2·R5·R6·R9 · §5 D-2 · A19 |
-| "하락추세면 분할로 모아간다거나 일정 범위 이상 떨어지면 손절" | BUILD = 사전 등록 단계(SCOUT 40 → CONFIRMATION 35 → CONVICTION 25)만, 미체결 예산 이월 금지 · 논지선 I 이탈 = EXIT(증가 취소 선행) | §6 MGMT-03 BUILD · MGMT-01 R16·R5·R6 |
+| "손절라인 매우 정교하게, 먼지같은 휩쏘에 털리지 않게" | 논지 사망 = sTF 확정 종가 2봉(BEYOND #1 + #2) ∨ RETEST_REJECT, 윅 1개로 발화 안 함. 실시간 선 E_rt = min(I, 스윕 저점) − max(0.1·A_pin, tick)으로 급락만 보호(D-44). 이익 쪽 추적 단계는 여유 0.25·A_pin(D-62 ②, ε 척도)이라 먼지 휩쏘에 덜 털린다. 자동 BE 이동 없음 | §6 MGMT-05 보호 2선 · MGMT-01 R2·R5·R6·R9 · §5 D-2 · A19 |
+| "하락추세면 분할로 모아간다거나 일정 범위 이상 떨어지면 손절" | BUILD = 사전 등록 단계(SCOUT 40 → CONFIRMATION 35 → CONVICTION 25)만. SCOUT는 구간 안 사다리 30/30/40(D-53). 미체결 예산 이월 금지, 단 TRIGGERED 때 취소된 SCOUT 예산의 CONFIRMATION 1회 이월(D-57 ①) · 논지선 I 이탈 = EXIT(증가 취소 선행) | §6 MGMT-03 BUILD · MGMT-01 R16·R5·R6 |
 | "상승중이면 돌파매수하고 지지선에서 2차매수" | SC-RB 1차(BROKEN_PROV→ACCEPT) · 2차 = T ACCEPT 뒤 뒤집힌 구역 PYRAMID ①(RETEST_HOLD 종가 확정) 또는 PULLBACK_RESUME PYRAMID ② | §5 PB-CORE SC-RB · §6 MGMT-02 ACCEPT·리테스트 행 · MGMT-01 R15 · MGMT-03 |
 | "무효화조건뜨면 2차매수는 보류하거나 관망하거나 손절" | 트리거·무효화 동시 = 무효화 우선(T11) · 앵커 RISK·약화 = 증가 취소·HOLD · 짝 발화 = EXIT | §6 MGMT-01 R9·R18(보류·관망) · R5·R6(손절) |
-| "무조건 아무거나 오래 홀딩 반대" | HOLD_CHECKPOINT(지평·비용 예산·BREAK_VOID·CRITICAL 이벤트 → HOLD/REDUCE/EXIT 결정적 판정) · T 사건마다 TACTICAL 실현 · 상위 TF 반대 구조 확정 = 러너 0(D-38) | §6 MGMT-07 HOLD_CHECKPOINT · MGMT-01 R12·R7 · MGMT-02 |
+| "무조건 아무거나 오래 홀딩 반대" | HOLD_CHECKPOINT(비용 예산·BREAK_VOID·CRITICAL 이벤트 → HOLD/REDUCE/EXIT 결정적 판정. 경과 봉 수 시간 손절은 없음, D-52) · T 사건마다 TACTICAL 실현 · 상위 TF 반대 구조 확정 = 러너 0(D-38) | §6 MGMT-07 HOLD_CHECKPOINT · MGMT-01 R12·R7 · MGMT-02 |
 | "시드 팍팍 들어가고 2차진입 팍팍" | 사이징 = `R0_plan ÷ u(P)`. **일손실·heat·cluster의 고정 계좌 상한은 쓰지 않는다.** 가용 자본·증거금·청산 가능성·유동성 용량·보호 정합이 정하는 실행 가능 수량 제한과 PYRAMID 합산 재승인(`R_filled ≤ R0_plan`)은 유지 | D-8 · §8 RISK-00·03·04 · §6 MGMT-03 |
 | "일에 시드의 10퍼씩만 먹어도 년에 몇천퍼" | M3 = 일 기하평균 하한 10% 판정식 그대로 | D-1 |
 
@@ -3190,7 +3322,7 @@ v3.1부터 정본은 §6 MGMT(v3.1 §F-3 결정 목록·§F-4 T 매트릭스)다
 | A13 | 수익 목표 숫자 | **계약(D-1)**: 측정 사다리 M3 = 일 기하평균 하한 10% | §0-2 | — |
 | A15 | 성적표 분리 | **계약**: 주력·연구·전방 모의는 같은 성적표 금지, 시장별 분리 | §1·§21 | `research/learn/trials.py` |
 | A16 | 데이터 결측 처리 | **계약**: 0·중립 세탁 금지, 소비자별 미적격, 보호는 차단 안 함 | COVER-01 | `strategies/requirements.py` |
-| A17 | 재진입 | **계약**: 소비된 사건 재사용 금지, 새 트리거 필요, 쿨다운 없음 | T18 | `entry/lifecycle.py:165` |
+| A17 | 재진입 | **계약**: 소비된 사건 재사용 금지, 새 트리거 필요, 시간 쿨다운 없음. 손실로 깨진 레벨(EMERGENCY·THESIS·STRUCTURE_STOP·SCOUT_UNCONFIRMED)은 같은 방향 금지, 반대면 재접근·레벨 만료로 해제(D-58 ②). 같은 심볼·방향 캠페인 1개(D-58 ①) | T18 | `entry/lifecycle.py:165` |
 | A18 | 부분청산 비율 | **정책**: 레이어 목적·노출 목표·비용에서; 50%/1R은 기준선 | MGMT-04 | `payoff.py:287` |
 | A19 | 노이즈 버퍼 | **산식**: `max(틱, 앵커 불확실성, 변동성 기반)`; 현행 `max(왕복비용×3.03, ATR×0.5)`·U13 0.25/0.5 ATR 통일 | §12 | `payoff.py:238`·`structural_stop.py:89` |
 | A20 | 이벤트 블랙아웃 | **정책(D-30)**: 예정 거시 발표만 창. CPI·NFP·PCE −5/+15분, FOMC −15/+30분. 창 안 위험 증가 0(걸린 증가 주문 취소), EXIT·EMERGENCY·REDUCE·TACTICAL·보호 조정은 정상. 펀딩 정산은 창이 아니다 | D-30 · §12 `event.window` | `market_data/event_window.py` |
@@ -3245,7 +3377,7 @@ v3.1부터 정본은 §6 MGMT(v3.1 §F-3 결정 목록·§F-4 T 매트릭스)다
 |---|---|---|---|---|
 | §5 | 사건 문법 12개념 8칸 번역 | P2/P3 자막 | 트리거 후보(가설) | §5 번역표 |
 | §5 PB03 | 스윕 = 다중 레벨 관통 + 리클레임 종가 · FVG 유효성 = displacement 단일 판정 · Turtle Soup 조상 | P3/P2 | 계약(사건 정의) | SWEEP_RECLAIM 정의 강화 |
-| §6 | 1R 미만 BE 금지(5출처 공통) · 부분익절 ≥2R · 트레일 3종 중 1 · 레인지 트레일 금지 · 타임스톱 · MFE 반납 20~40% 정상 | P3 | 항목별: 1R 미만 BE 금지 = **기각**(D-25·MGMT-02, 비교는 절제 ⑦ arm B) · 부분익절 ≥2R = **기각**(T1 TACTICAL, room_min_r 0.8~1.2) · 트레일 3종 중 1 = 채택(k_trail 구조 트레일) · 레인지 트레일 금지 = R07 잔여 절제 ⑲(M1 전 기본값 = MGMT-05 적용) · 타임스톱 = 채택(HOLD_CHECKPOINT) · MFE 반납 20~40% = 규칙 기각, 지표 채택 | MGMT-05·MGMT-07 |
+| §6 | 1R 미만 BE 금지(5출처 공통) · 부분익절 ≥2R · 트레일 3종 중 1 · 레인지 트레일 금지 · 타임스톱 · MFE 반납 20~40% 정상 | P3 | 항목별: 1R 미만 BE 금지 = **기각**(D-25·MGMT-02, 비교는 절제 ⑦ arm B) · 부분익절 ≥2R = **기각**(T1 TACTICAL, room_min_r 0.8~1.2) · 트레일 3종 중 1 = 채택(k_trail 구조 트레일) · 레인지 트레일 금지 = R07 잔여 절제 ⑲(M1 전 기본값 = MGMT-05 적용) · 타임스톱 = 기각(D-52, 2026-10-13. 그전 판정은 채택(HOLD_CHECKPOINT)) · MFE 반납 20~40% = 규칙 기각, 지표 채택 | MGMT-05·MGMT-07 |
 | §8 | 터틀 유닛·½N 불타기·4유닛·상관 6유닛·만재 총리스크 고정 · DCA 1거래 | P2/P3 | 정책(비교군) | MGMT-07·RISK-04 |
 | §21-3 | Binance 펀딩 공식·주기 전환·cap/floor·mark 30초 basis·청산 mark·`workingType` 기본 CONTRACT_PRICE·MIN_NOTIONAL BTC 50/ETH 20·ADL 랭킹·Hedge reduceOnly 불가 | **P1** | **계약** | §21-3 · §9 EXEC-04 · §7 양방향 |
 | §18 | 펀딩×OI 4사분면·고펀딩 필터 차단 시 성과 악화·캐스케이드 10/10 미시구조 | P2/P3 | 가설 | §18-2 크립토 표, 절대 청산금액 상수 금지 |
