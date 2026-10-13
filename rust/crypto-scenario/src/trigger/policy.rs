@@ -17,6 +17,18 @@ const fn hundredths(units: i64) -> Rate {
     Rate(units * 1_000_000)
 }
 
+/// `entry.confirmation_pricing` (D-57 ②): where CONFIRMATION and CONVICTION rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmationPricing {
+    /// D-57 ② (engine v61): post-only at the touch at posting (long best_bid, short best_ask;
+    /// without a BOOK one tick inside the last 1m close), not capped by `exec.peg_cap` /
+    /// `card.build_zone`; re-pegged every minute inside the stage time box, the room gate (package
+    /// `min_room_r` floor included) re-run at every price, a failure SKIPS the stage.
+    Touch,
+    /// The v59/v60 arm: the zone-edge cap `min(edge ± peg_cap·A_s, p*)` (CONVICTION: build zone).
+    Zone,
+}
+
 /// Trigger-TF policy (STRATEGY §12 PARAM-00; all `# unverified initial`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryPolicy {
@@ -41,6 +53,13 @@ pub struct EntryPolicy {
     /// refusal only says "not this minute". D-49 minute arming took an 11-day replay to 785k
     /// PackageEvaluated rows (≈2.1 KB each, ≈150 MB/day ledger). `false` = the v59 arm.
     pub quiet_idle_evidence: bool,
+    /// `entry.confirmation_pricing` (D-57 ②, `# unverified initial`): [`ConfirmationPricing::Touch`];
+    /// `Zone` = the v59/v60 arm.
+    pub confirmation_pricing: ConfirmationPricing,
+    /// `entry.scout_budget_carry` (D-57 ①, T83 amended, `# unverified initial`): the unfilled
+    /// remainder of every SCOUT leg TRIGGERED cancels is added once to the same campaign's
+    /// CONFIRMATION budget (`crypto_campaign::reservation`). `false` = the v59/v60 arm (dropped).
+    pub scout_budget_carry: bool,
 }
 
 impl EntryPolicy {
@@ -54,6 +73,8 @@ impl EntryPolicy {
             stage_time_box_stf_bars: 1,
             score: crate::score::ScorePolicy::V60,
             quiet_idle_evidence: true,
+            confirmation_pricing: ConfirmationPricing::Touch,
+            scout_budget_carry: true,
         }
     }
 }

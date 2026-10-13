@@ -93,6 +93,7 @@ pub fn limit_policy(side: Side, cap_px: Px, room_limit_px: Px, time_box_end: Ts)
         cap_px,
         room_limit_px,
         time_box_end,
+        touch_peg: false,
     }
 }
 

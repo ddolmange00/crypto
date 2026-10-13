@@ -15,7 +15,11 @@
 //! `hi + card.build_zone·A_s` (CONVICTION), short mirrors on `lo` — consumes the trigger and runs the
 //! caller's room gate at that exact price: failure is SKIPPED with no other price and no
 //! reallocation (T67). T33: every intent is a post-only limit at or inside the retest-band / build
-//! zone cap; there is no market or breakout-close price path.
+//! zone cap; there is no market or breakout-close price path. D-57 ② (`entry.confirmation_pricing
+//! = TOUCH`): CONFIRMATION and CONVICTION rest at the touch at posting (long best_bid, short
+//! best_ask, BOOK MISSING one tick inside the last 1m close) with no zone cap; the intent's
+//! `touch_peg` tells the shadow order to keep pegging to the touch, and the room gate here (and
+//! the kernel's at every re-peg) is the only price bound.
 //!
 //! [`build_scout_ladder`] (D-53) splits a posted SCOUT into the planned averaging ladder of
 //! `card.scout_ladder` (module `ladder`); leg 1 is the intent priced here, unchanged.
@@ -57,8 +61,8 @@ mod ladder;
 pub use ladder::{ScoutLeg, build_scout_ladder};
 
 use crate::trigger::{
-    CardContext, Consumption, EntryRules, ScoutKey, TriggerBar, TriggerError, TriggerHit,
-    TriggerLedger, validate_entry_rules,
+    CardContext, ConfirmationPricing, Consumption, EntryRules, ScoutKey, TriggerBar, TriggerError,
+    TriggerHit, TriggerLedger, validate_entry_rules,
 };
 
 /// Top of book at the barrier; `None` in a request = BOOK MISSING.
@@ -202,7 +206,9 @@ pub fn build_entry_intent(
         return Ok(StageDecision::Refused(refusal));
     }
     let (ctx, stage) = (req.ctx, req.hit.stage);
+    let touch = is_touch_priced(stage, policy);
     let cap = match (policy.card.entry_price, stage) {
+        _ if touch => compute_touch_px(ctx, req)?,
         (EntryPriceRule::TriggerClose, EntryStage::Scout | EntryStage::Confirmation) => {
             let reference = req.reference_px.ok_or(TriggerError::Input {
                 rule: "TRIGGER_CLOSE entry needs the decision's last 1m close",
@@ -214,7 +220,12 @@ pub fn build_entry_intent(
         }
         _ => compute_stage_cap(ctx, stage, policy)?,
     };
-    let (room_limit, limit_px) = compute_limit(ctx, cap, req.room_limit_px, req.quote)?;
+    let (room_limit, limit_px) = if touch {
+        // D-57 ②: the touch itself, no cap and no p* clamp; the room gate below decides.
+        (align_room_limit(ctx, req.room_limit_px)?, cap)
+    } else {
+        compute_limit(ctx, cap, req.room_limit_px, req.quote)?
+    };
     match ledger.record_consumption(req.hit, req.decision_at) {
         Consumption::Recorded => {}
         Consumption::AlreadyConsumed => {
@@ -252,12 +263,48 @@ pub fn build_entry_intent(
             cap_px: cap,
             room_limit_px: room_limit,
             time_box_end: expiry,
+            touch_peg: touch,
         },
         expiry,
     };
     Ok(StageDecision::Post {
         intent: EntryIntent::seal(body)?,
         limit_px,
+    })
+}
+
+/// D-57 ②: CONFIRMATION and CONVICTION rest at the touch under
+/// `entry.confirmation_pricing = TOUCH`; SCOUT keeps its zone price.
+fn is_touch_priced(stage: EntryStage, policy: &EntryRules<'_>) -> bool {
+    policy.entry.confirmation_pricing == ConfirmationPricing::Touch
+        && matches!(stage, EntryStage::Confirmation | EntryStage::Conviction)
+}
+
+/// The touch at posting: long best_bid / short best_ask; BOOK MISSING = one tick inside the last 1m
+/// close (long `close − tick`, short `close + tick`: a post-only price at the last trade would be
+/// read as crossing, `crypto_shadow::limit_policy`). Same rule as
+/// `crypto_shadow::limit_policy::WorkingOrder::read_touch_px`, so the post and every re-peg agree.
+fn compute_touch_px(ctx: &CardContext, req: &IntentRequest<'_>) -> Result<Px, TriggerError> {
+    if let Some(quote) = req.quote {
+        return Ok(match ctx.side() {
+            Side::Long => quote.bid,
+            Side::Short => quote.ask,
+        });
+    }
+    let last = req.reference_px.ok_or(TriggerError::Input {
+        rule: "TOUCH entry needs the best quote or the decision's last 1m close",
+    })?;
+    Ok(match ctx.side() {
+        Side::Long => floor_to_tick(last, ctx.tick)?.checked_sub(ctx.tick)?,
+        Side::Short => ceil_to_tick(last, ctx.tick)?.checked_add(ctx.tick)?,
+    })
+}
+
+/// p* aligned inward (long floor, short ceil), as [`compute_limit`] aligns it.
+fn align_room_limit(ctx: &CardContext, room_limit_px: Px) -> Result<Px, TriggerError> {
+    Ok(match ctx.side() {
+        Side::Long => floor_to_tick(room_limit_px, ctx.tick)?,
+        Side::Short => ceil_to_tick(room_limit_px, ctx.tick)?,
     })
 }
 

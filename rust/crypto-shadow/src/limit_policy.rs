@@ -17,7 +17,9 @@
 //! 7. quote: long `min(best_bid, min(cap, p*))` floor, short `max(best_ask, max(floor, p*_short))`
 //!    ceil ([`LimitPolicy::price_bound`]); without a book (or `peg_to_best = false`) the fixed edge
 //!    `min(cap, p*)` (EXEC-00 BOOK 결손). A price that would cross is a post-only rejection and the
-//!    order re-pegs on the next tick (EXEC-00 3 게시).
+//!    order re-pegs on the next tick (EXEC-00 3 게시). A `touch_peg` order (D-57 ②) pegs to the
+//!    touch itself with no cap / p* bound ([`WorkingOrder::read_touch_px`]); the campaign re-runs
+//!    the room gate at that price before every tick and cancels the stage when it fails.
 //!
 //! Decisions (canon silent):
 //! - Without a book the crossing test reads the last trade: a long post-only limit at or above
@@ -140,6 +142,9 @@ pub enum LimitError {
     NotPostOnlyIncrease,
     #[error("book is not coherent")]
     IncoherentBook,
+    /// D-57 ②: a touch re-peg may only lower the quantity, and not to or below the booked fill.
+    #[error("a quantity replace must not grow and must stay above the booked fill")]
+    TargetNotReducible,
     #[error(transparent)]
     Num(#[from] NumError),
 }
@@ -397,8 +402,64 @@ impl WorkingOrder {
         })
     }
 
+    /// D-57 ② quantity-only replace of an unfilled touch-pegged order on the same reservation (lead
+    /// decision 2026-10-13: total risk fixed at the invalidation line): the target becomes `qty`
+    /// (never above the current target, above the booked fill); price, E, time box and intent stay.
+    pub fn reduce_target(&self, qty: Qty) -> Result<WorkingOrder, LimitError> {
+        if qty > self.target || qty <= self.booked || qty.0 <= 0 {
+            return Err(LimitError::TargetNotReducible);
+        }
+        let mut order = self.clone();
+        order.target = qty;
+        Ok(order)
+    }
+
+    /// D-57 ② touch price of a `touch_peg` order at this tick: long best_bid / short best_ask;
+    /// without a BOOK one tick inside the last trade (long `last − tick`, short `last + tick`),
+    /// so the post-only order rests instead of being read as crossing (module doc decision).
+    /// `None` for a zone-capped order. The caller gates this price before the tick.
+    pub fn read_touch_px(&self, quote: QuoteBasis<'_>, tick: Px) -> Result<Option<Px>, LimitError> {
+        if !self.policy.touch_peg {
+            return Ok(None);
+        }
+        let px = match quote {
+            QuoteBasis::Book(book) => {
+                let (bid, ask) = book.best_quote().ok_or(LimitError::IncoherentBook)?;
+                match self.side() {
+                    Side::Long => bid,
+                    Side::Short => ask,
+                }
+            }
+            QuoteBasis::LastTrade(last) => match self.side() {
+                Side::Long => floor_to_tick(last, tick)?.checked_sub(tick)?,
+                Side::Short => ceil_to_tick(last, tick)?.checked_add(tick)?,
+            },
+        };
+        Ok(Some(px))
+    }
+
     fn compute_quote(&self, tick: &LimitTick<'_>) -> Result<Quote, LimitError> {
         let side = self.side();
+        if let Some(px) = self.read_touch_px(tick.quote, tick.tick)? {
+            let crossing = match tick.quote {
+                QuoteBasis::Book(book) => {
+                    let (bid, ask) = book.best_quote().ok_or(LimitError::IncoherentBook)?;
+                    match side {
+                        Side::Long => px >= ask,
+                        Side::Short => px <= bid,
+                    }
+                }
+                QuoteBasis::LastTrade(last) => match side {
+                    Side::Long => px >= last,
+                    Side::Short => px <= last,
+                },
+            };
+            return Ok(if crossing || px.0 <= 0 {
+                Quote::Crossing(px)
+            } else {
+                Quote::Rest(px)
+            });
+        }
         let bound = self.policy.price_bound();
         let aligned = match side {
             Side::Long => floor_to_tick(bound, tick.tick)?,

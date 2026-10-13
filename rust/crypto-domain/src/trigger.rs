@@ -115,6 +115,17 @@ pub struct LimitPolicy {
     /// Room-limit price p* (long) / p*_short (short).
     pub room_limit_px: Px,
     pub time_box_end: Ts,
+    /// D-57 ② touch peg (CONFIRMATION · CONVICTION under `entry.confirmation_pricing = TOUCH`):
+    /// the order pegs to the best quote itself (long best_bid, short best_ask; without a BOOK one
+    /// tick inside the last trade), not bounded by `cap_px` or p*; the caller re-runs the room
+    /// gate at every peg price and cancels the stage when it fails. Absent (`false`) on every
+    /// zone-capped intent, so their sealed bytes are unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub touch_peg: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl LimitPolicy {

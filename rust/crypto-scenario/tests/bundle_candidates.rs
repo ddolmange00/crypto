@@ -345,7 +345,7 @@ fn narrow_unqualified_candidate_does_not_hide_a_later_real_conviction_hit() -> T
     let hit = winner.hit.as_ref().ok_or("hit")?;
     let rules = EntryRules {
         card: &winner.policy,
-        ..policy()
+        ..zone_policy()
     };
     let mut ledger = TriggerLedger::default();
     let posted = build_entry_intent(

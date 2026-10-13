@@ -408,6 +408,7 @@ impl StepCampaign<'_> {
                 cap_px: order.price.post_px,
                 room_limit_px: order.price.p_star,
                 time_box_end: order.expires_at,
+                touch_peg: false,
             },
             request,
             sized: SizedStage {

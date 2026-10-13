@@ -13,7 +13,7 @@ use crypto_domain::symbol::Side;
 use crypto_domain::transition::DurableTransitionKind as K;
 use crypto_scenario::risk_geometry::{RoomVerdict, compute_a_buffer, entry_price_limit, room_gate};
 use crypto_shadow::limit_policy::{
-    LimitAction, LimitTick, QuoteBasis, SweepReplan, UpstreamCancel, WorkingOrder,
+    CancelCause, LimitAction, LimitTick, QuoteBasis, SweepReplan, UpstreamCancel, WorkingOrder,
 };
 
 use super::{ApprovedEntryMeta, effect_error, read_fill_arms};
@@ -254,12 +254,30 @@ impl StepCampaign<'_> {
                     .get(&order.symbol)
                     .ok_or_else(|| effect_error("no instrument spec"))?
                     .tick;
+                let quote = lane
+                    .and_then(|lane| lane.read_market(self.at).book)
+                    .map_or(QuoteBasis::LastTrade(last), QuoteBasis::Book);
+                let cancel = match cancel {
+                    Some(cause) => Some(cause),
+                    None => self.assess_touch_regate(state, lane, &order, quote, venue_tick),
+                };
+                // D-57 ② (lead decision 2026-10-13): risk fixed at E — the re-pegged touch order
+                // is resized before it rests at the new price.
+                let (order, cancel) = match cancel {
+                    Some(cause) => (order, Some(cause)),
+                    None => match self.resize_touch_order(state, lane, &order, quote, venue_tick)? {
+                        Ok(Some(resized)) => {
+                            next = resized.clone();
+                            (resized, None)
+                        }
+                        Ok(None) => (order, None),
+                        Err(cause) => (order, Some(cause)),
+                    },
+                };
                 let tick = LimitTick {
                     now: self.at,
                     tick: venue_tick,
-                    quote: lane
-                        .and_then(|lane| lane.read_market(self.at).book)
-                        .map_or(QuoteBasis::LastTrade(last), QuoteBasis::Book),
+                    quote,
                     authority: &authority,
                     mark_extreme,
                     sweep_extreme: Some(order.sweep_extreme),
@@ -283,6 +301,14 @@ impl StepCampaign<'_> {
                 match step.action {
                     LimitAction::Cancel(cause) => {
                         self.bump_drop("fill", &format!("ORDER_CANCEL:{cause:?}"));
+                        if cause == CancelCause::Upstream(UpstreamCancel::Triggered)
+                            && self.config.policies.entry.scout_budget_carry
+                            && let Some(campaign) = state.campaigns.get_mut(&order.campaign_id)
+                        {
+                            // D-57 ①: TRIGGERED cancelled this SCOUT leg; the unfilled remainder
+                            // of its share carries to CONFIRMATION at its release.
+                            campaign.budget.mark_scout_carry(order.reservation_id);
+                        }
                     }
                     LimitAction::ReplaceOnSweep { .. } => {
                         let terms = replanned_terms
@@ -473,6 +499,180 @@ impl StepCampaign<'_> {
             },
             resolve_outermost_emergency(order.order.side(), &lines)?,
         ))
+    }
+
+    /// D-57 ②: a `touch_peg` order re-runs the stage room gate (package floor included,
+    /// `compute_stage_thresholds`) at the touch it is about to peg to, and before the thesis line
+    /// as at the post (`crypto_scenario::intent`); a failure cancels the stage
+    /// (`StageRecheckFailed`, counted `STAGE_SKIPPED:TOUCH_ROOM_GATE`). An input that cannot be
+    /// read (book, card, terms, package) fails the gate too: an increase order never rests on an
+    /// unchecked price. A zone-capped order or a PYRAMID layer is not re-gated here.
+    fn assess_touch_regate(
+        &mut self,
+        state: &DecisionState,
+        lane: Option<&SymbolLane<'_>>,
+        order: &StageOrder,
+        quote: QuoteBasis<'_>,
+        venue_tick: Px,
+    ) -> Option<UpstreamCancel> {
+        if !order.order.limit_policy().touch_peg {
+            return None;
+        }
+        let passes = self.is_touch_gate_passed(state, lane, order, quote, venue_tick);
+        if passes {
+            return None;
+        }
+        self.bump_drop("economics", "STAGE_SKIPPED:TOUCH_ROOM_GATE");
+        Some(UpstreamCancel::StageRecheckFailed)
+    }
+
+    fn is_touch_gate_passed(
+        &self,
+        state: &DecisionState,
+        lane: Option<&SymbolLane<'_>>,
+        order: &StageOrder,
+        quote: QuoteBasis<'_>,
+        venue_tick: Px,
+    ) -> bool {
+        let Ok(Some(px)) = order.order.read_touch_px(quote, venue_tick) else {
+            return false;
+        };
+        let (Some(lane), Some(campaign)) = (lane, state.campaigns.get(&order.campaign_id)) else {
+            return false;
+        };
+        let Ok(Some(book)) = lane.book().read_card(campaign.card_id) else {
+            return false;
+        };
+        let card = book.card;
+        let (Ok(Some(terms)), Ok(thresholds)) = (
+            self.compute_terms(lane, card),
+            self.compute_stage_thresholds(state, card),
+        ) else {
+            return false;
+        };
+        let before_thesis = match card.side {
+            Side::Long => px > card.thesis_px,
+            Side::Short => px < card.thesis_px,
+        };
+        before_thesis
+            && room_gate(
+                card.side,
+                px,
+                order.order.emergency_px(),
+                book.gate.t1_near,
+                &terms,
+                thresholds,
+            )
+            .is_ok_and(|reading| reading.verdict == RoomVerdict::Pass)
+    }
+
+    /// D-57 ② re-peg sizing of a touch-pegged stage order (lead decision 2026-10-13, total risk
+    /// fixed at the invalidation line): at the touch it is about to rest at, `q_new =
+    /// floor_step(approved / u(P_touch))`, never above the current quantity
+    /// (`crypto_campaign::sizing::size_touch_repeg`); a changed `(q, u)` is a quantity-only replace
+    /// on the same reservation, certified at the original L* (`commitment::certify_touch_resize`),
+    /// so its fills book `R_filled` at the new `u` and the loss at E of a fill is at most the
+    /// approved risk. Below the venue minimums → `STAGE_SKIPPED:TOUCH_SIZE_FLOOR`. Once the order
+    /// has booked a fill its `u` is fixed (one `u` per layer): a re-peg to another price ends the
+    /// stage (`STAGE_SKIPPED:TOUCH_PARTIAL`, decision). An input that cannot be read or certified
+    /// ends the stage too. `Ok(None)` = rest unchanged; `Err` = the stage's cancel.
+    fn resize_touch_order(
+        &mut self,
+        state: &mut DecisionState,
+        lane: Option<&SymbolLane<'_>>,
+        order: &StageOrder,
+        quote: QuoteBasis<'_>,
+        venue_tick: Px,
+    ) -> Result<Result<Option<StageOrder>, UpstreamCancel>, KernelError> {
+        use crypto_campaign::sizing::{TouchRepeg, TouchRepegInput, size_touch_repeg};
+        if !order.order.limit_policy().touch_peg {
+            return Ok(Ok(None));
+        }
+        let skip = |this: &mut Self, reason: &str| {
+            this.bump_drop("economics", reason);
+            Ok(Err(UpstreamCancel::StageRecheckFailed))
+        };
+        let Ok(Some(px)) = order.order.read_touch_px(quote, venue_tick) else {
+            return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
+        };
+        if order.order.booked().0 > 0 {
+            if order.order.resting_px().is_some_and(|resting| resting != px) {
+                return skip(self, "STAGE_SKIPPED:TOUCH_PARTIAL");
+            }
+            return Ok(Ok(None));
+        }
+        let Some(source) = order.margin_source else {
+            return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
+        };
+        let (Some(lane), Some(campaign)) = (lane, state.campaigns.get(&order.campaign_id)) else {
+            return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
+        };
+        let Ok(Some(book)) = lane.book().read_card(campaign.card_id) else {
+            return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
+        };
+        let (Ok(Some(terms)), Some(spec)) = (
+            self.compute_terms(lane, book.card),
+            self.config.specs.get(&order.symbol),
+        ) else {
+            return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
+        };
+        let repeg = size_touch_repeg(&TouchRepegInput {
+            side: order.order.side(),
+            limit_px: px,
+            emergency_px: order.order.emergency_px(),
+            terms,
+            approved_risk: Money::notional(source.u_px, source.target_qty),
+            current_qty: order.order.target(),
+            spec,
+        });
+        let (qty, u_px) = match repeg {
+            Ok(TouchRepeg::Sized { qty, u_px }) => (qty, u_px),
+            Ok(TouchRepeg::Skipped(_)) => return skip(self, "STAGE_SKIPPED:TOUCH_SIZE_FLOOR"),
+            Err(_) => return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS"),
+        };
+        if qty == order.order.target() && u_px == order.u_px {
+            return Ok(Ok(None));
+        }
+        let Ok(resized) = order.order.reduce_target(qty) else {
+            return skip(self, "STAGE_SKIPPED:TOUCH_SIZE_FLOOR");
+        };
+        let replan = SweepReplan {
+            emergency_px: order.order.emergency_px(),
+            qty,
+            room_limit_px: order.order.limit_policy().room_limit_px,
+        };
+        let a_pin = campaign.geometry.a_f64;
+        let (Some((joint_position, joint_emergency)), Ok(liquidation_buffer)) = (
+            self.read_sweep_joint(state, order, &replan),
+            compute_liq_buffer(&self.config.policies.risk, terms.slip, a_pin),
+        ) else {
+            return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
+        };
+        let campaign = state
+            .campaigns
+            .get_mut(&order.campaign_id)
+            .ok_or_else(|| effect_error("touch resize campaign missing"))?;
+        let certified = commitment::certify_touch_resize(
+            campaign,
+            order,
+            &resized,
+            commitment::TouchCertification {
+                u_px,
+                at: self.at,
+                joint_position,
+                joint_emergency,
+                liquidation_buffer,
+            },
+            self.config,
+        );
+        if certified.is_err() {
+            return skip(self, "STAGE_SKIPPED:TOUCH_CERTIFY");
+        }
+        self.bump_drop("fill", "ORDER_TOUCH_RESIZE");
+        let mut next = order.clone();
+        next.order = resized;
+        next.u_px = u_px;
+        Ok(Ok(Some(next)))
     }
 
     fn read_upstream_cancel(

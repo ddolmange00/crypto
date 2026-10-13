@@ -407,6 +407,7 @@ fn assert_band_denied(id: &str, case: &AddCase) -> Result<(), String> {
         },
         r0_plan: Money(100 * E8 * E8),
         stage_fraction: Rate(40_000_000),
+        carry: Money(0),
         spec: &spec,
     };
     let outcome = size_stage(&input).map_err(|e| e.to_string())?;

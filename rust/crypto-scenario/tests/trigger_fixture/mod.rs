@@ -19,8 +19,8 @@ use crypto_domain::trend::Rank;
 use crypto_map::policy::LsmPolicy;
 use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::trigger::{
-    CardContext, EntryPolicy, EntryRules, FeedSlice, FeedStatus, NoTrigger, Qualification,
-    StageInputs, TriggerBar, TriggerFeed, TriggerHit, qualify_stage,
+    CardContext, ConfirmationPricing, EntryPolicy, EntryRules, FeedSlice, FeedStatus, NoTrigger,
+    Qualification, StageInputs, TriggerBar, TriggerFeed, TriggerHit, qualify_stage,
 };
 
 pub type TestResult = Result<(), Box<dyn Error>>;
@@ -45,6 +45,12 @@ pub fn at(minutes: i64) -> Ts {
 }
 
 static ENTRY: EntryPolicy = EntryPolicy::v3_initial();
+/// The v59/v60 zone-capped CONFIRMATION · CONVICTION arm (D-57 ② off).
+static ENTRY_ZONE: EntryPolicy = {
+    let mut policy = EntryPolicy::v3_initial();
+    policy.confirmation_pricing = ConfirmationPricing::Zone;
+    policy
+};
 static LSM: LsmPolicy = LsmPolicy::v3_initial();
 static CARD: ScenarioPolicy = ScenarioPolicy::v3_initial();
 
@@ -54,6 +60,14 @@ pub fn policy() -> EntryRules<'static> {
         entry: &ENTRY,
         lsm: &LSM,
         card: &CARD,
+    }
+}
+
+/// [`policy`] with `entry.confirmation_pricing = ZONE` (the v59/v60 arm, D-57 ② off).
+pub fn zone_policy() -> EntryRules<'static> {
+    EntryRules {
+        entry: &ENTRY_ZONE,
+        ..policy()
     }
 }
 

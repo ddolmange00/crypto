@@ -155,6 +155,9 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     policies.entry.score = crypto_scenario::score::ScorePolicy::OFF;
     policies.entry.quiet_idle_evidence = false;
     policies.checkpoint.time_horizon = true;
+    // engine v61 (D-57) arms off.
+    policies.entry.confirmation_pricing = crypto_scenario::trigger::ConfirmationPricing::Zone;
+    policies.entry.scout_budget_carry = false;
 }
 
 /// The synthetic kernel's config (BTC spec from the MMR table, no recipes; one-leg SCOUT arm).
@@ -715,6 +718,7 @@ pub fn rest_campaign_stage_order(
             cap_px: px(order.limit),
             room_limit_px: px(order.limit),
             time_box_end: Ts(order.at + HOUR),
+            touch_peg: false,
         }),
         created_at: Ts(order.at),
     })?;

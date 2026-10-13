@@ -131,6 +131,7 @@ fn native_order(config: &KernelConfig, id: u64, at: Ts, limit: f64) -> Fallible<
             cap_px: px(limit),
             room_limit_px: px(limit),
             time_box_end: Ts(at.0 + HOUR),
+            touch_peg: false,
         }),
         created_at: at,
     })?;

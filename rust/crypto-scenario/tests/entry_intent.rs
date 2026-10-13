@@ -207,7 +207,7 @@ fn t67_room_gate_failure_skips_the_stage_without_adjustment() -> TestResult {
     Ok(())
 }
 
-/// CONVICTION cap is the build zone edge `hi + 0.5·A_s`.
+/// CONVICTION cap is the build zone edge `hi + 0.5·A_s` (zone arm, D-57 ② off).
 #[test]
 fn conviction_cap_is_the_build_zone_edge() -> TestResult {
     let mut ctx = triggered(CardVariant::SbR)?;
@@ -222,9 +222,78 @@ fn conviction_cap_is_the_build_zone_edge() -> TestResult {
     ))?;
     let mut req = request(&ctx, &hit, quote("102.4", "102.41"));
     req.room_limit_px = p("103");
-    let (intent, limit) = expect_post(decide(&req)?)?;
+    let zone = build_entry_intent(&req, &mut TriggerLedger::default(), |_| true, &zone_policy())?;
+    let (intent, limit) = expect_post(zone)?;
     assert_eq!(limit, p("102"));
     assert_eq!(intent.body.expiry, at(540));
+    assert!(!intent.body.limit_policy.touch_peg);
+    Ok(())
+}
+
+/// D-57 ②: CONFIRMATION and CONVICTION rest at the touch (long best_bid, short best_ask), above
+/// the zone cap / build zone edge, with a touch-pegged policy; BOOK MISSING = one tick inside the
+/// last 1m close; the room gate is run at exactly that price and a failure SKIPS the stage.
+#[test]
+fn d57_confirmation_and_conviction_rest_at_the_touch() -> TestResult {
+    let ctx = triggered(CardVariant::SbR)?;
+    let hit = confirmation_hit(&ctx)?;
+    let mut req = request(&ctx, &hit, quote("102.4", "102.41"));
+    req.room_limit_px = p("103");
+    let (intent, limit) = expect_post(decide(&req)?)?;
+    assert_eq!(limit, p("102.4"), "best bid, above the zone cap 101.3");
+    let policy_body = intent.body.limit_policy;
+    assert!(policy_body.touch_peg && policy_body.post_only && policy_body.peg_to_best);
+    assert_eq!(policy_body.room_limit_px, p("103"));
+
+    let mut no_book = request(&ctx, &hit, None);
+    no_book.room_limit_px = p("103");
+    no_book.reference_px = Some(p("102.4"));
+    let (intent, limit) = expect_post(decide(&no_book)?)?;
+    assert_eq!(limit, p("102.39"), "one tick inside the last close");
+    assert!(intent.body.limit_policy.touch_peg && !intent.body.limit_policy.peg_to_best);
+    no_book.reference_px = None;
+    assert!(decide(&no_book).is_err(), "no quote and no close, no touch");
+
+    let seen = Cell::new(None);
+    let gate = |price: Px| {
+        seen.set(Some(price));
+        false
+    };
+    let skipped = build_entry_intent(&req, &mut TriggerLedger::default(), gate, &policy())?;
+    assert_eq!(
+        skipped,
+        StageDecision::Skipped {
+            stage: EntryStage::Confirmation,
+            limit_px: p("102.4"),
+            reason: SkipReason::RoomGate,
+        }
+    );
+    assert_eq!(seen.get(), Some(p("102.4")));
+
+    let mut conviction_ctx = triggered(CardVariant::SbR)?;
+    conviction_ctx.triggered_at = Some(at(360));
+    let stf = conviction_stf_bars()?;
+    let mut stage_feed = feed(ready(&[]), ready(&[]), ready(&[]));
+    stage_feed.stf = ready(&stf);
+    let conviction = expect_hit(qualify(
+        &conviction_ctx,
+        EntryStage::Conviction,
+        &inputs(at(480), stage_feed),
+    ))?;
+    let mut req = request(&conviction_ctx, &conviction, quote("102.4", "102.41"));
+    req.room_limit_px = p("103");
+    let (_, limit) = expect_post(decide(&req)?)?;
+    assert_eq!(limit, p("102.4"), "best bid, above the build zone edge 102");
+
+    let scout_hit = sb_scout_hit(&card(CardVariant::SbR)?)?;
+    let scout_ctx = card(CardVariant::SbR)?;
+    let (intent, limit) = expect_post(decide(&request(
+        &scout_ctx,
+        &scout_hit,
+        quote("101.6", "101.61"),
+    ))?)?;
+    assert_eq!(limit, p("101.3"), "SCOUT keeps the zone cap");
+    assert!(!intent.body.limit_policy.touch_peg);
     Ok(())
 }
 
@@ -421,7 +490,7 @@ fn foreign_or_early_hit_is_refused_as_input() -> TestResult {
 fn trigger_close_rule_rests_at_the_decision_close_bounded_by_p_star() -> TestResult {
     use crypto_scenario::cards::policy::EntryPriceRule;
     use crypto_scenario::trigger::EntryRules;
-    let base = policy();
+    let base = zone_policy();
     let mut card_policy = *base.card;
     card_policy.entry_price = EntryPriceRule::TriggerClose;
     let rules = EntryRules {

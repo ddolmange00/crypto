@@ -151,7 +151,7 @@ impl StepCampaign<'_> {
         lane: &SymbolLane<'_>,
         posted: &PostedStage,
         request: &CapitalRequest,
-        r0_plan: Money,
+        (r0_plan, carry): (Money, Money),
     ) -> Result<Result<(SizedStage, FeasibilityGrant, f64), LegDrop>, KernelError> {
         let policies = &self.config.policies;
         let card = &posted.card;
@@ -168,14 +168,17 @@ impl StepCampaign<'_> {
             return Ok(Err(LegDrop::Recorded));
         };
         let thresholds = policies.scenario.gate_thresholds(card.alignment);
-        let input = StageSizingInput::from_request(
-            request,
-            r0_plan,
-            book.gate.t1_near,
-            posted.terms,
-            thresholds,
-            spec,
-        );
+        let input = StageSizingInput {
+            carry,
+            ..StageSizingInput::from_request(
+                request,
+                r0_plan,
+                book.gate.t1_near,
+                posted.terms,
+                thresholds,
+                spec,
+            )
+        };
         let sized = match size_stage_leg_with(
             &input,
             &policies.sizing,
@@ -291,10 +294,16 @@ impl StepCampaign<'_> {
         else {
             return Ok(Err(LegDrop::Recorded));
         };
-        let (sized, grant, a_s) = match self.size_and_check(lane, &posted, &request, r0_plan)? {
-            Ok(sized) => sized,
-            Err(drop) => return Ok(Err(drop)),
-        };
+        // D-57 ①: the SCOUT budget TRIGGERED released unfilled sizes CONFIRMATION too.
+        let carry = state
+            .campaigns
+            .get(&campaign_id_of(posted.card.card_id))
+            .map_or(Money(0), |c| c.budget.stage_carry(posted.stage));
+        let (sized, grant, a_s) =
+            match self.size_and_check(lane, &posted, &request, (r0_plan, carry))? {
+                Ok(sized) => sized,
+                Err(drop) => return Ok(Err(drop)),
+            };
         let interval = posted
             .card
             .scenario_tf

@@ -129,6 +129,7 @@ fn validate_source(f: &WorkingOrderSourceFields) -> Result<(), ContractError> {
             && f.policy.side == body.side
             && f.policy.cap_px == body.limit_policy.map_or(Px(0), |p| p.cap_px)
             && f.policy.peg_to_best == body.limit_policy.is_some_and(|p| p.peg_to_best)
+            && f.policy.touch_peg == body.limit_policy.is_some_and(|p| p.touch_peg)
             && f.policy.time_box_end == body.limit_policy.map_or(Ts(0), |p| p.time_box_end),
         OBJECT,
         "original approved post-only increase and unchanged policy identity",

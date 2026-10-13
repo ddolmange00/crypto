@@ -170,7 +170,7 @@ fn conviction_uses_the_same_narrow_bound_in_common_qualification_and_real_intent
             tighten_entry_policy(&body.ir().recipes["A"], &ScenarioPolicy::v3_initial())?;
         let rules = EntryRules {
             card: &narrowed,
-            ..policy()
+            ..zone_policy()
         };
         assert_eq!(
             narrowed.build_zone_k,

@@ -158,6 +158,9 @@ pub struct StageSizingInput<'a> {
     pub r0_plan: Money,
     /// `s_stage` (policy `stage_split`).
     pub stage_fraction: Rate,
+    /// D-57 ① budget carried into this stage (`reservation::CampaignBudget::stage_carry`; 0 for
+    /// every stage without a carry): the stage budget is `floor(R0_plan × s_stage) + carry`.
+    pub carry: Money,
     /// The spec in force at the request (`InstrumentHistory::spec_at`).
     pub spec: &'a InstrumentSpec,
 }
@@ -181,6 +184,7 @@ impl<'a> StageSizingInput<'a> {
             thresholds,
             r0_plan,
             stage_fraction: request.stage_fraction,
+            carry: Money(0),
             spec,
         }
     }
@@ -192,7 +196,7 @@ pub struct SizedStage {
     pub qty: Qty,
     /// `u(P_stage)` in the layer unit (the future `Layer.u_px`).
     pub u_px: Px,
-    /// `R0_plan × s_stage`, floored.
+    /// `R0_plan × s_stage`, floored, plus the D-57 carry.
     pub stage_budget: Money,
     /// The budget this request sizes against: `stage_budget × w_leg`, floored (D-53 SCOUT ladder
     /// leg share; `stage_budget` itself for a one-leg stage).
@@ -378,9 +382,13 @@ pub fn size_stage_leg(
     if u_px.0 <= 0 {
         return Err(NumError::NotPositive { what: "u(P)" }.into());
     }
+    if input.carry.0 < 0 {
+        return Err(NumError::Negative { what: "stage carry" }.into());
+    }
     let stage_budget = input
         .r0_plan
-        .mul_rate(input.stage_fraction, Rounding::Floor)?;
+        .mul_rate(input.stage_fraction, Rounding::Floor)?
+        .checked_add(input.carry)?;
     let leg_budget = stage_budget.mul_rate(leg_weight, Rounding::Floor)?;
     // Money (e16) / price (e8) = quantity (e8): q·u_px ≤ budget.
     let raw = leg_budget.0.div_euclid(i128::from(u_px.0));
@@ -398,4 +406,56 @@ pub fn size_stage_leg(
         notional: Money::notional(input.limit_px, qty),
         gate,
     }))
+}
+
+/// One D-57 ② touch re-peg of a working CONFIRMATION / CONVICTION order (lead decision 2026-10-13:
+/// total risk is fixed at the invalidation line).
+#[derive(Debug, Clone, Copy)]
+pub struct TouchRepegInput<'a> {
+    pub side: Side,
+    /// The touch the order is about to rest at.
+    pub limit_px: Px,
+    /// The order's E (unchanged by a re-peg).
+    pub emergency_px: Px,
+    pub terms: CostTerms,
+    /// The stage order's approved risk `q_approved × u_approved` (its original grant).
+    pub approved_risk: Money,
+    /// The order's current quantity; a re-peg never raises it.
+    pub current_qty: Qty,
+    pub spec: &'a InstrumentSpec,
+}
+
+/// Result of [`size_touch_repeg`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchRepeg {
+    /// The quantity and `u(P)` at the new price: `q·u ≤ approved_risk`, `q ≤ current_qty`.
+    Sized { qty: Qty, u_px: Px },
+    /// Below the venue minimums (or E not beyond the price): the stage ends (`StageRecheckFailed`).
+    Skipped(StageSkip),
+}
+
+/// `q_new = floor_step(approved_risk / u(P_touch))`, capped at the current quantity (monotone, the
+/// approval covers at most its quantity), so the loss at E of a fill at the touch is at most the
+/// approved risk; `u` is the layer-unit `u(P)` of [`compute_u_px`] (distance to E plus costs),
+/// the same unit the fill books `R_filled` with. A quantity below the venue minimums is a skip.
+pub fn size_touch_repeg(input: &TouchRepegInput<'_>) -> Result<TouchRepeg, SizingError> {
+    if !is_emergency_beyond(input.side, input.limit_px, input.emergency_px) {
+        return Ok(TouchRepeg::Skipped(StageSkip::EmergencyNotBeyondLimit));
+    }
+    if input.approved_risk.0 <= 0 || input.current_qty.0 <= 0 {
+        return Err(NumError::NotPositive {
+            what: "approved risk and quantity",
+        }
+        .into());
+    }
+    let u_px = compute_u_px(input.limit_px, input.emergency_px, &input.terms)?;
+    if u_px.0 <= 0 {
+        return Err(NumError::NotPositive { what: "u(P)" }.into());
+    }
+    let raw = input.approved_risk.0.div_euclid(i128::from(u_px.0));
+    let raw = Qty(i64::try_from(raw).map_err(|_| NumError::OutOfRange { target: "Qty" })?);
+    match floor_stage_qty(input.spec, raw.min(input.current_qty), input.limit_px)? {
+        Ok(qty) => Ok(TouchRepeg::Sized { qty, u_px }),
+        Err(skip) => Ok(TouchRepeg::Skipped(skip)),
+    }
 }

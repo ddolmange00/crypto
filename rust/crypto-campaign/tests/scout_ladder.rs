@@ -8,7 +8,8 @@ use crypto_campaign::reservation::{
     StageStatus,
 };
 use crypto_campaign::sizing::{
-    StageSizing, StageSizingInput, StageSkip, size_stage, size_stage_leg,
+    StageSizing, StageSizingInput, StageSkip, TouchRepeg, TouchRepegInput, size_stage,
+    size_stage_leg, size_touch_repeg,
 };
 use crypto_campaign::snapshot::SnapshotLimits;
 use crypto_domain::capital::{CapitalRequest, CapitalRequestFields, Multipliers};
@@ -84,6 +85,7 @@ fn leg_input(limit: Px, spec: &InstrumentSpec) -> StageSizingInput<'_> {
         },
         r0_plan: usdt(100),
         stage_fraction: SCOUT,
+        carry: Money(0),
         spec,
     }
 }
@@ -416,6 +418,179 @@ fn one_leg_slot_is_the_pre_ladder_rule() -> TestResult {
     assert!(matches!(
         a.reserve_stage(EntryStage::Scout, &request(2, SCOUT)?, leg(2, 2, 1)),
         Err(ReservationError::StageAlreadyUsed(EntryStage::Scout))
+    ));
+    Ok(())
+}
+
+// ---- D-57 ① SCOUT carry -------------------------------------------------------------------
+
+const CONFIRMATION: Rate = Rate(35_000_000);
+const CONVICTION: Rate = Rate(25_000_000);
+
+/// D-57 ①: TRIGGERED cancels the unfilled legs 2 and 3, so their 30 % + 40 % of the SCOUT budget
+/// (12 + 16 USDT) is added once to CONFIRMATION (35 + 28 = 63 USDT); CONVICTION keeps its own 25.
+/// Every stage filled in full is exactly `R0_plan` at E (12 + 63 + 25 = 100), never above, and the
+/// carry survives the checkpoint.
+#[test]
+fn triggered_unfilled_legs_carry_to_confirmation_once() -> TestResult {
+    let confirmation = EntryStage::Confirmation;
+    let mut budget = budget()?;
+    reserve_ladder(&mut budget)?;
+    budget.record_fill(ReservationId(1), Qty(12 * E8), Px(E8))?;
+    budget.release(ReservationId(1), ReleaseReason::Completed)?;
+    budget.mark_scout_carry(ReservationId(2));
+    budget.mark_scout_carry(ReservationId(3));
+    budget.release(ReservationId(2), ReleaseReason::Cancelled)?;
+    budget.release(ReservationId(3), ReleaseReason::Cancelled)?;
+    assert_eq!(budget.stage_carry(confirmation), usdt(28));
+    assert_eq!(budget.stage_budget(confirmation)?, Some(usdt(63)));
+    assert_eq!(budget.stage_carry(EntryStage::Conviction), Money(0));
+    assert!(matches!(
+        budget.reserve_stage(confirmation, &request(2, CONFIRMATION)?, leg(4, 2, 64)),
+        Err(ReservationError::OverStageBudget { budget, .. }) if budget == usdt(63)
+    ));
+    budget.reserve_stage(confirmation, &request(2, CONFIRMATION)?, leg(4, 2, 63))?;
+    let snapshot = budget.capture_snapshot();
+    assert_eq!(snapshot.carry, vec![(confirmation, usdt(28))]);
+    assert_eq!(
+        CampaignBudget::restore_snapshot_checked(snapshot, LIMITS)?,
+        budget
+    );
+    budget.record_fill(ReservationId(4), Qty(63 * E8), Px(E8))?;
+    budget.release(ReservationId(4), ReleaseReason::Completed)?;
+    budget.reserve_stage(
+        EntryStage::Conviction,
+        &request(3, CONVICTION)?,
+        leg(5, 3, 25),
+    )?;
+    budget.record_fill(ReservationId(5), Qty(25 * E8), Px(E8))?;
+    assert_eq!(budget.r_filled(), budget.r0_plan());
+    assert_eq!(budget.r_filled(), usdt(100));
+    Ok(())
+}
+
+/// A partially filled leg carries its unfilled remainder (leg 2: 1 of 12 units filled → 11/12 of
+/// its 12 USDT share = 11 USDT), an unfilled marked leg carries its whole share (leg 3: 16), a
+/// one-leg SCOUT carries the whole SCOUT budget, a CONFIRMATION already reserved receives
+/// nothing, and a snapshot carrying more than the SCOUT budget is refused.
+#[test]
+fn unfilled_remainders_carry_only_into_an_open_confirmation() -> TestResult {
+    let confirmation = EntryStage::Confirmation;
+    let mut budget = budget()?;
+    reserve_ladder(&mut budget)?;
+    budget.mark_scout_carry(ReservationId(2));
+    budget.mark_scout_carry(ReservationId(3));
+    budget.record_fill(ReservationId(2), Qty(E8), Px(E8))?;
+    let marked = budget.capture_snapshot();
+    assert_eq!(marked.carry_marked, vec![ReservationId(2), ReservationId(3)]);
+    assert_eq!(
+        CampaignBudget::restore_snapshot_checked(marked, LIMITS)?,
+        budget
+    );
+    budget.release(ReservationId(2), ReleaseReason::Completed)?;
+    assert_eq!(budget.stage_carry(confirmation), usdt(11));
+    budget.release(ReservationId(3), ReleaseReason::Cancelled)?;
+    assert_eq!(budget.stage_carry(confirmation), usdt(27));
+    // The campaign line still holds: R_filled 1 + leg 1 open 12 + the carried CONFIRMATION
+    // 35 + 27 = 62 → 75 ≤ R0_plan 100.
+    budget.reserve_stage(confirmation, &request(2, CONFIRMATION)?, leg(4, 2, 62))?;
+    assert!(budget.r_filled().checked_add(budget.outstanding_risk()?)? <= budget.r0_plan());
+    let mut tampered = budget.capture_snapshot();
+    tampered.carry = vec![(confirmation, usdt(41))];
+    assert!(CampaignBudget::restore_snapshot_checked(tampered, LIMITS).is_err());
+
+    let mut single = budget_one_leg()?;
+    single.mark_scout_carry(ReservationId(1));
+    single.release(ReservationId(1), ReleaseReason::Cancelled)?;
+    assert_eq!(single.stage_carry(confirmation), usdt(40));
+
+    let mut late = budget_one_leg()?;
+    late.mark_scout_carry(ReservationId(1));
+    late.reserve_stage(confirmation, &request(2, CONFIRMATION)?, leg(4, 2, 35))?;
+    late.release(ReservationId(1), ReleaseReason::Cancelled)?;
+    assert_eq!(late.stage_carry(confirmation), Money(0));
+    Ok(())
+}
+
+/// The sizing side of the carry: the stage budget is `floor(R0_plan × s) + carry` and the sized
+/// risk at E stays within it.
+#[test]
+fn carry_raises_the_sized_stage_budget() -> TestResult {
+    let spec = btc_spec(Qty(1), usdt(5))?;
+    let plain = leg_input(cents(6_050_000), &spec);
+    let carried = StageSizingInput {
+        carry: usdt(28),
+        ..plain
+    };
+    let (StageSizing::Sized(base), StageSizing::Sized(more)) =
+        (size_stage(&plain)?, size_stage(&carried)?)
+    else {
+        return Err("both stages must size".into());
+    };
+    assert_eq!(more.stage_budget, base.stage_budget.checked_add(usdt(28))?);
+    assert!(more.qty > base.qty);
+    assert!(more.stage_risk <= more.stage_budget);
+    let negative = StageSizingInput {
+        carry: Money(-1),
+        ..plain
+    };
+    assert!(size_stage(&negative).is_err());
+    Ok(())
+}
+
+/// D-57 ② touch re-peg (lead decision 2026-10-13): long, E 100.00, no costs; the bid rises from
+/// 110.00 to 120.00, so u doubles (10 → 20) and q halves (10 → 5) and q·u stays the approved
+/// 100 USDT. Toward E the quantity never rises above the current one; below the venue minimum the
+/// stage ends.
+#[test]
+fn touch_repeg_halves_q_when_u_doubles_and_keeps_the_approved_risk() -> TestResult {
+    let spec = btc_spec(Qty(1), usdt(5))?;
+    let zero = CostTerms {
+        fees: FeeSchedule {
+            maker: Rate(0),
+            taker: Rate(0),
+        },
+        slip: Px(0),
+        fund_rate: Rate(0),
+    };
+    let approved = usdt(100);
+    let units = |n: i64| Qty(n * E8);
+    let input = |px: Px| TouchRepegInput {
+        side: Side::Long,
+        limit_px: px,
+        emergency_px: cents(10_000),
+        terms: zero,
+        approved_risk: approved,
+        current_qty: units(10),
+        spec: &spec,
+    };
+    assert_eq!(
+        size_touch_repeg(&input(cents(11_000)))?,
+        TouchRepeg::Sized {
+            qty: units(10),
+            u_px: cents(1_000)
+        }
+    );
+    let TouchRepeg::Sized { qty, u_px } = size_touch_repeg(&input(cents(12_000)))? else {
+        return Err("the re-peg must size".into());
+    };
+    assert_eq!((qty, u_px), (units(5), cents(2_000)));
+    assert!(Money::notional(u_px, qty) <= approved);
+    assert_eq!(
+        size_touch_repeg(&input(cents(10_500)))?,
+        TouchRepeg::Sized {
+            qty: units(10),
+            u_px: cents(500)
+        },
+        "toward E: 20 units by risk, capped at the current 10"
+    );
+    let tiny = TouchRepegInput {
+        approved_risk: Money(1_000_000_000_000_000),
+        ..input(cents(12_000))
+    };
+    assert!(matches!(
+        size_touch_repeg(&tiny)?,
+        TouchRepeg::Skipped(StageSkip::BelowMinQty { .. } | StageSkip::BelowMinNotional { .. })
     ));
     Ok(())
 }

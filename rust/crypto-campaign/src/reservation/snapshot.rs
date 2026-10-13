@@ -138,6 +138,12 @@ pub struct CampaignBudgetSnapshot {
     /// reads unchanged and a one-leg budget writes the same bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ladder: Vec<(ReservationId, LadderGrant)>,
+    /// D-57 ① budget carried into a stage; absent (empty) without a carry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carry: Vec<(EntryStage, Money)>,
+    /// D-57 ① open SCOUT grants TRIGGERED cancelled, awaiting release; absent (empty) when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carry_marked: Vec<ReservationId>,
 }
 
 impl CampaignBudget {
@@ -178,6 +184,12 @@ impl CampaignBudget {
                 .iter()
                 .map(|(id, grant)| (*id, *grant))
                 .collect(),
+            carry: self
+                .carry
+                .iter()
+                .map(|(stage, amount)| (*stage, *amount))
+                .collect(),
+            carry_marked: self.carry_marked.iter().copied().collect(),
         }
     }
 
@@ -198,6 +210,8 @@ impl CampaignBudget {
             snapshot.funding_costs.len(),
             snapshot.continuations.len(),
             snapshot.ladder.len(),
+            snapshot.carry.len(),
+            snapshot.carry_marked.len(),
         ] {
             budget.charge(count)?;
         }
@@ -227,6 +241,8 @@ impl CampaignBudget {
         restored.adds_filled = snapshot.adds_filled;
         restored.continuations = ordered_set(snapshot.continuations)?;
         restored.ladder = ordered_map(snapshot.ladder)?;
+        restored.carry = ordered_map(snapshot.carry)?;
+        restored.carry_marked = ordered_set(snapshot.carry_marked)?;
         restored.validate_snapshot()?;
         Ok(restored)
     }
@@ -283,6 +299,7 @@ impl CampaignBudget {
                 }
             }
         }
+        self.validate_carry()?;
         let reserved_stages = self.validate_build_stages(&build_grants)?;
         for (stage, status) in &self.stages {
             match status {
@@ -375,6 +392,7 @@ impl CampaignBudget {
             let cap = self
                 .r0_plan
                 .mul_rate(self.policy.stage_share(*stage), Rounding::Floor)
+                .and_then(|cap| cap.checked_add(self.stage_carry(*stage)))
                 .map_err(financial)?;
             let slots: Vec<Option<LadderSlot>> = grants
                 .iter()
@@ -407,6 +425,32 @@ impl CampaignBudget {
             )?;
         }
         Ok(build_grants.keys().copied().collect())
+    }
+
+    /// D-57 ①: a carry goes only to a planned CONFIRMATION and never exceeds the SCOUT budget; a
+    /// carry mark is an open SCOUT grant.
+    fn validate_carry(&self) -> Result<(), SnapshotError> {
+        let scout = self
+            .r0_plan
+            .mul_rate(self.policy.stage_share(EntryStage::Scout), Rounding::Floor)
+            .map_err(financial)?;
+        require(
+            self.carry.iter().all(|(stage, amount)| {
+                *stage == EntryStage::Confirmation
+                    && self.stages.contains_key(stage)
+                    && amount.0 > 0
+                    && *amount <= scout
+            }),
+            "carry outside CONFIRMATION or above the SCOUT budget",
+        )?;
+        require(
+            self.carry_marked.iter().all(|id| {
+                self.open
+                    .get(id)
+                    .is_some_and(|open| open.kind == LayerKind::Build(EntryStage::Scout))
+            }),
+            "carry mark is not an open SCOUT grant",
+        )
     }
 
     /// D-53: every grant of a laddered stage is a ladder leg, legs are distinct, leg 1 exists, the

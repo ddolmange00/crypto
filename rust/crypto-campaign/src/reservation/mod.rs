@@ -39,7 +39,15 @@
 //!   `Reserved(first open leg)` while any leg is open and closes with the reason of the last leg
 //!   released. [`LadderSlot::SINGLE`] (`reserve_stage`) is the one-leg rule unchanged.
 //! - A carry-over attempt is refused on either axis: a `stage_fraction` other than the planned
-//!   share, or a granted risk `q × u` above `R0_plan × s_stage`.
+//!   share, or a granted risk `q × u` above `R0_plan × s_stage` (plus the D-57 carry below).
+//! - D-57 ① SCOUT carry (T83 amended, the one carry the canon allows): a SCOUT grant the caller
+//!   marks as cancelled by TRIGGERED ([`CampaignBudget::mark_scout_carry`]) adds, at its release,
+//!   the unfilled part of `floor(floor(R0_plan × s_SCOUT) × w_leg)` (one-leg SCOUT: `w = 1`) to the
+//!   CONFIRMATION budget, once, only while CONFIRMATION is still `Open`; it never reaches
+//!   CONVICTION or PYRAMID. A partially filled leg carries its unfilled remainder, `floor(leg share
+//!   × (1 − filled_qty / leg_qty))` (lead decision 2026-10-13); a leg dropped at sizing was never
+//!   granted and carries nothing. The campaign line `R_filled + outstanding + risk ≤ R0_plan` is unchanged, so
+//!   the carry can never raise the campaign above `R0_plan`. Marks and carries are snapshot fields.
 //! - The first PYRAMID reservation ends BUILD: stages never requested become `Forgone` (their
 //!   budget is not carried over either). An add counts toward `max_adds` once it fills anything;
 //!   the continuation event is consumed when the add is reserved (MGMT-03 "독립 continuation
@@ -345,6 +353,10 @@ pub struct CampaignBudget {
     continuations: BTreeSet<ContinuationKey>,
     /// D-53 ladder legs by grant (open and released); empty for one-leg stages.
     ladder: BTreeMap<ReservationId, LadderGrant>,
+    /// D-57 ① budget carried into a stage (only CONFIRMATION; module doc).
+    carry: BTreeMap<EntryStage, Money>,
+    /// D-57 ① open SCOUT grants TRIGGERED cancelled, awaiting their release.
+    carry_marked: BTreeSet<ReservationId>,
 }
 
 impl CampaignBudget {
@@ -386,6 +398,8 @@ impl CampaignBudget {
             adds_filled: 0,
             continuations: BTreeSet::new(),
             ladder: BTreeMap::new(),
+            carry: BTreeMap::new(),
+            carry_marked: BTreeSet::new(),
         })
     }
 
@@ -426,14 +440,75 @@ impl CampaignBudget {
         self.adds_filled
     }
 
-    /// `R0_plan × s_stage` for a planned stage; `None` for an unplanned one.
+    /// `R0_plan × s_stage` plus the D-57 carry for a planned stage; `None` for an unplanned one.
     pub fn stage_budget(&self, stage: EntryStage) -> Result<Option<Money>, NumError> {
         if !self.stages.contains_key(&stage) {
             return Ok(None);
         }
+        self.planned_stage_budget(stage)?
+            .checked_add(self.stage_carry(stage))
+            .map(Some)
+    }
+
+    /// `floor(R0_plan × s_stage)` without any carry.
+    fn planned_stage_budget(&self, stage: EntryStage) -> Result<Money, NumError> {
         self.r0_plan
             .mul_rate(self.policy.stage_share(stage), Rounding::Floor)
-            .map(Some)
+    }
+
+    /// D-57 ① budget carried into `stage` (0 without a carry).
+    pub fn stage_carry(&self, stage: EntryStage) -> Money {
+        self.carry.get(&stage).copied().unwrap_or(Money(0))
+    }
+
+    /// D-57 ①: the open SCOUT grant `reservation_id` was cancelled by TRIGGERED; at its release the
+    /// unfilled remainder of its leg share of the SCOUT budget carries to CONFIRMATION (module doc).
+    /// Another kind of grant, or a grant already released, is ignored (nothing left to carry).
+    pub fn mark_scout_carry(&mut self, reservation_id: ReservationId) {
+        if self
+            .open
+            .get(&reservation_id)
+            .is_some_and(|open| open.kind == LayerKind::Build(EntryStage::Scout))
+        {
+            self.carry_marked.insert(reservation_id);
+        }
+    }
+
+    /// D-57 ① carry of a released, marked SCOUT grant: its unfilled remainder (module doc).
+    fn apply_scout_carry(&mut self, reservation: &Reservation) -> Result<(), ReservationError> {
+        if !self.carry_marked.remove(&reservation.reservation_id)
+            || self.stages.get(&EntryStage::Confirmation) != Some(&StageStatus::Open)
+        {
+            return Ok(());
+        }
+        let weight = self
+            .ladder
+            .get(&reservation.reservation_id)
+            .map_or(LadderSlot::SINGLE.weight, |grant| grant.slot.weight);
+        let target = self
+            .used_reservations
+            .get(&reservation.reservation_id)
+            .map_or(Qty(0), |settlement| settlement.target_qty);
+        let unfilled = target.0.saturating_sub(reservation.filled_qty.0).max(0);
+        if target.0 <= 0 || unfilled == 0 {
+            return Ok(());
+        }
+        // `w × (1 − filled / leg_qty)` of the SCOUT budget, floored (never above the leg share).
+        let leg_share = self
+            .planned_stage_budget(EntryStage::Scout)?
+            .mul_rate(weight, Rounding::Floor)?;
+        let share = Money(
+            leg_share
+                .0
+                .checked_mul(i128::from(unfilled))
+                .ok_or(NumError::OutOfRange { target: "carry" })?
+                .div_euclid(i128::from(target.0)),
+        );
+        let carried = self
+            .stage_carry(EntryStage::Confirmation)
+            .checked_add(share)?;
+        self.carry.insert(EntryStage::Confirmation, carried);
+        Ok(())
     }
 
     pub fn stage_status(&self, stage: EntryStage) -> Option<StageStatus> {
@@ -526,6 +601,7 @@ impl CampaignBudget {
             .open
             .remove(&reservation_id)
             .ok_or(ReservationError::UnknownReservation(reservation_id))?;
+        self.apply_scout_carry(&reservation)?;
         if let LayerKind::Build(stage) = reservation.kind {
             // A laddered stage stays reserved while another leg is open (D-53); a one-leg stage
             // has no other open reservation and closes as before.

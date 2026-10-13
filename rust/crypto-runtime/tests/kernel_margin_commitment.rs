@@ -90,6 +90,7 @@ fn native_t97_keeps_original_grant_and_books_amended_partial_cancel_and_cold_sou
             cap_px: source.limit_px,
             room_limit_px: px(110.0),
             time_box_end: Ts(SYNTH_START + HOUR),
+            touch_peg: false,
         }),
         created_at: Ts(SYNTH_START),
     })?;

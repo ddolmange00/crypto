@@ -14,8 +14,8 @@ use crypto_scenario::intent::{
     IntentRequest, OpenStageOrder, StageDecision, build_entry_intent, build_scout_ladder,
 };
 use crypto_scenario::risk_geometry::{
-    CostTerms, RoomVerdict, SlipInputs, entry_price_limit, estimate_fund_rate, estimate_slip,
-    room_gate,
+    CostTerms, GateThresholds, RoomVerdict, SlipInputs, entry_price_limit, estimate_fund_rate,
+    estimate_slip, room_gate,
 };
 use crypto_scenario::trigger::{CardContext, EntryRules, FeedSlice, TriggerBar, TriggerHit};
 
@@ -409,7 +409,7 @@ impl StepCampaign<'_> {
     ) -> Result<Vec<PostedStage>, KernelError> {
         let policies = &self.config.policies;
         let card = &candidate.card;
-        let mut thresholds = policies.scenario.gate_thresholds(card.alignment);
+        let thresholds = self.compute_stage_thresholds(state, card)?;
         let pin = card
             .pin
             .package
@@ -419,15 +419,12 @@ impl StepCampaign<'_> {
             .package_registry
             .fetch_pinned(pin)
             .map_err(campaign_error)?;
-        let floor = i64::try_from(bundle.ir().declaration.scenario.limits.min_room_r.e8)
-            .map_err(campaign_error)?;
         let recipe = crypto_scenario::bundle::binding::bind_entry_recipe(
             bundle.ir(),
             &card.pin.recipe_versions,
             &candidate.ctx.recipe_id,
         )
         .map_err(campaign_error)?;
-        thresholds.room_min_r = thresholds.room_min_r.max(crypto_domain::num::Rate(floor));
         let (side, t1, e) = (card.side, candidate.book.gate.t1_near, card.emergency_px);
         let room_limit = entry_price_limit(side, t1, e, &terms, thresholds, candidate.ctx.tick)
             .map_err(campaign_error)?;
@@ -518,6 +515,30 @@ impl StepCampaign<'_> {
                 Ok(Vec::new())
             }
         }
+    }
+
+    /// The room-gate thresholds of a card's stage: the alignment row with the pinned package's
+    /// `min_room_r` floor (max), the one rule of the intent, every stage re-gate (D-60 ②) and the
+    /// D-57 ② touch re-peg.
+    pub(crate) fn compute_stage_thresholds(
+        &self,
+        state: &DecisionState,
+        card: &ScenarioCard,
+    ) -> Result<GateThresholds, KernelError> {
+        let mut thresholds = self.config.policies.scenario.gate_thresholds(card.alignment);
+        let pin = card
+            .pin
+            .package
+            .as_ref()
+            .ok_or_else(|| campaign_error("NO_PACKAGE_PIN"))?;
+        let bundle = state
+            .package_registry
+            .fetch_pinned(pin)
+            .map_err(campaign_error)?;
+        let floor = i64::try_from(bundle.ir().declaration.scenario.limits.min_room_r.e8)
+            .map_err(campaign_error)?;
+        thresholds.room_min_r = thresholds.room_min_r.max(crypto_domain::num::Rate(floor));
+        Ok(thresholds)
     }
 
     fn build_open_orders(&self, state: &DecisionState, card_id: CardId) -> Vec<OpenStageOrder> {

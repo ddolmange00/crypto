@@ -118,6 +118,7 @@ fn stage_input<'a>(
         thresholds: THRESHOLDS,
         r0_plan,
         stage_fraction,
+        carry: Money(0),
         spec,
     }
 }

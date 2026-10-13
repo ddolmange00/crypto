@@ -377,6 +377,7 @@ fn limit_policy(side: Side) -> LimitPolicy {
         cap_px: Px(8_199_500_000_000),
         room_limit_px: Px(8_199_000_000_000),
         time_box_end: Ts(H1_OPEN.0 + HOUR),
+        touch_peg: false,
     }
 }
 

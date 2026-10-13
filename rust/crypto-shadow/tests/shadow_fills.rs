@@ -156,6 +156,73 @@ fn peg_is_bounded_by_cap_and_room_limit_and_a_crossing_quote_repegs_next_tick() 
     Ok(())
 }
 
+/// D-57 ②: a touch-pegged order rests at the best bid (short: best ask) above the cap and p*, and
+/// re-pegs to it every tick; without a BOOK one tick inside the last trade; a zone-capped order
+/// reads no touch.
+#[test]
+fn touch_peg_rests_at_the_touch_without_the_cap_and_room_bound() -> TestResult {
+    let clear = authority(2, KillMode::Clear)?;
+    let arms = book_arms();
+    let touch = LimitPolicy {
+        touch_peg: true,
+        ..limit_policy(Side::Long, px(10_030), px(10_030), at(10))
+    };
+    let order = long_order(Some(touch))?;
+    let run = |order: &WorkingOrder, now, quote| -> Fallible<LimitStep> {
+        Ok(order.evaluate_tick(
+            &tick(now, quote, &clear, &arms),
+            never_replan,
+            &FillPolicy::INITIAL,
+        )?)
+    };
+    let high_bid = book(&[(10_040, 5)], &[(10_041, 5)]);
+    assert_eq!(
+        order.read_touch_px(QuoteBasis::Book(&high_bid), TICK)?,
+        Some(px(10_040))
+    );
+    let posted = run(&order, at(0), QuoteBasis::Book(&high_bid))?;
+    assert_eq!(posted.action, LimitAction::Post { px: px(10_040) });
+    let higher = book(&[(10_060, 5)], &[(10_061, 5)]);
+    let requoted = run(&posted.order, at(1), QuoteBasis::Book(&higher))?;
+    assert_eq!(
+        requoted.action,
+        LimitAction::Requote {
+            from: px(10_040),
+            to: px(10_060)
+        }
+    );
+    let no_book = run(&requoted.order, at(2), QuoteBasis::LastTrade(px(10_070)))?;
+    assert_eq!(
+        no_book.action,
+        LimitAction::Requote {
+            from: px(10_060),
+            to: px(10_069)
+        }
+    );
+    assert_eq!(
+        long_order(None)?.read_touch_px(QuoteBasis::Book(&high_bid), TICK)?,
+        None
+    );
+
+    let short_policy = LimitPolicy {
+        touch_peg: true,
+        ..limit_policy(Side::Short, px(9_990), px(9_990), at(10))
+    };
+    let short_intent = increase_intent(
+        CAMPAIGN,
+        Side::Short,
+        8,
+        Some(short_policy),
+        ApprovalId(9),
+        at(0),
+    )?;
+    let short = WorkingOrder::open(short_intent, 2, px(10_200), px(10_100))?;
+    let short_book = book(&[(9_959, 5)], &[(9_960, 5)]);
+    let short_posted = run(&short, at(0), QuoteBasis::Book(&short_book))?;
+    assert_eq!(short_posted.action, LimitAction::Post { px: px(9_960) });
+    Ok(())
+}
+
 #[test]
 fn t97_deeper_sweep_replans_e_and_q_a_refused_gate_cancels_and_mark_through_e_cancels_first()
 -> TestResult {

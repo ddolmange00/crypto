@@ -183,6 +183,7 @@ pub fn add_working(
             cap_px: px(100.0),
             room_limit_px: px(100.0),
             time_box_end: Ts(SYNTH_START + HOUR),
+            touch_peg: false,
         }),
     })?;
     let order = WorkingOrder::open(

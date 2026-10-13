@@ -97,6 +97,11 @@ pub struct CertifiedExecutionTerms {
     pub joint_cost: Money,
     pub joint_emergency: Px,
     pub liquidation_buffer: Px,
+    /// D-57 ② touch re-peg resize (`certify_touch_resize`): E unchanged, quantity lowered with the
+    /// new `u(P)`, allowed after the campaign's first fill because it only lowers the order's risk
+    /// and margin. Absent (`false`) on a T97 sweep certificate.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub touch: bool,
     pub margin: Money,
     pub expected_fees: Money,
 }
@@ -217,6 +222,7 @@ pub fn assess_sweep_terms(
         joint_cost: input.joint_position.cost,
         joint_emergency: input.joint_emergency,
         liquidation_buffer: input.liquidation_buffer,
+        touch: false,
         margin: claim.margin,
         expected_fees: claim.expected_fees,
     };
@@ -297,6 +303,105 @@ pub fn record_sweep_terms(
     refresh(c)
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// The touch re-peg facts of [`certify_touch_resize`].
+pub struct TouchCertification {
+    /// `u(P)` at the new touch (the fills of the resized order book `R_filled` with it).
+    pub u_px: Px,
+    pub at: Ts,
+    pub joint_position: IsolatedPosition,
+    pub joint_emergency: Px,
+    pub liquidation_buffer: Px,
+}
+
+/// D-57 ② (lead decision 2026-10-13): certifies a quantity-only replace of a never-filled
+/// touch-pegged stage order at its original L* — same intent, same E, `q·u` and the margin claim
+/// not above the current ones — and records it as the reservation's execution terms, so the
+/// order's fills book `R_filled` at the new `u` and the projected margin follows the new
+/// quantity. No new capital approval: the replace only lowers risk.
+pub fn certify_touch_resize(
+    c: &mut CampaignState,
+    original: &StageOrder,
+    resized: &crypto_shadow::limit_policy::WorkingOrder,
+    input: TouchCertification,
+    config: &KernelConfig,
+) -> Result<(), KernelError> {
+    if original.order.booked().0 != 0
+        || resized.intent() != original.order.intent()
+        || resized.emergency_px() != original.order.emergency_px()
+        || resized.target() > original.order.target()
+        || input.at < original.posted_at
+        || input.joint_position.side != c.side
+    {
+        return Err(invalid(
+            "touch resize needs the same unfilled order at a lower quantity",
+        ));
+    }
+    let source = original
+        .margin_source
+        .ok_or_else(|| invalid("touch resize source missing"))?;
+    validate_sources(c).map_err(invalid)?;
+    let before = original.order.capture_source(input.at).map_err(invalid)?;
+    let current_certificate = c
+        .margin_sources
+        .as_ref()
+        .and_then(|book| book.execution_terms.get(&source.reservation_id))
+        .copied();
+    validate_native_terms(
+        &source,
+        current_certificate.as_ref(),
+        before.fields(),
+        original.u_px,
+    )
+    .map_err(invalid)?;
+    let qty = resized.target();
+    let claim = compute_margin_claim(
+        &IsolatedPosition {
+            side: c.side,
+            qty,
+            cost: Money::notional(source.limit_px, qty),
+        },
+        source.leverage,
+        resized.emergency_px(),
+        c.ledger.fee_schedule(),
+    )
+    .map_err(invalid)?;
+    let terms = CertifiedExecutionTerms {
+        native_intent_hash: original.order.intent_hash(),
+        certified_at: input.at,
+        sweep_basis: before.fields().sweep_basis,
+        target_qty: qty,
+        emergency_px: resized.emergency_px(),
+        u_px: input.u_px,
+        joint_qty: input.joint_position.qty,
+        joint_cost: input.joint_position.cost,
+        joint_emergency: input.joint_emergency,
+        liquidation_buffer: input.liquidation_buffer,
+        touch: true,
+        margin: claim.margin,
+        expected_fees: claim.expected_fees,
+    };
+    let native = resized.capture_source(input.at).map_err(invalid)?;
+    validate_native_terms(&source, Some(&terms), native.fields(), terms.u_px).map_err(invalid)?;
+    validate_execution(c, &source, &terms).map_err(invalid)?;
+    validate_liquidation(c, &source, &terms, config)?;
+    // `validate_execution` already bounds `q·u` by the approved grant `q_source·u_source`.
+    if current_certificate.is_some_and(|old| {
+        terms.certified_at <= old.certified_at || terms.target_qty > old.target_qty
+    }) {
+        return Err(invalid("touch resize regresses or grows its certificate"));
+    }
+    let book = c
+        .margin_sources
+        .as_mut()
+        .ok_or_else(|| invalid("touch resize source book missing"))?;
+    book.execution_terms.insert(source.reservation_id, terms);
+    refresh(c)
+}
+
 pub fn validate_native_terms(
     source: &GrantedMarginSource,
     terms: Option<&CertifiedExecutionTerms>,
@@ -340,7 +445,7 @@ fn validate_execution(
         || terms.joint_cost < Money::notional(source.limit_px, terms.target_qty)
         || terms.joint_emergency.0 <= 0
         || terms.liquidation_buffer.0 < 0
-        || c.opened_at.is_some_and(|at| at < terms.certified_at)
+        || (!terms.touch && c.opened_at.is_some_and(|at| at < terms.certified_at))
         || Money::notional(terms.u_px, terms.target_qty)
             > Money::notional(source.u_px, source.target_qty)
         || terms.margin.0 < 0
