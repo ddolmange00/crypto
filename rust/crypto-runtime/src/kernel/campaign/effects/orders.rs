@@ -1,7 +1,8 @@
 //! ⑩ working stage orders: posting an admitted increase, the per-step tick, the end of an order,
 //! the re-arm acknowledgement (`super` module docs).
 use crypto_campaign::feasibility::{
-    IsolatedPosition, compute_liq_buffer, resolve_outermost_emergency,
+    IsolatedPosition, MaintenanceTerms, RepricedLeg, compute_liq_buffer,
+    is_repriced_leg_feasible, resolve_outermost_emergency,
 };
 use crypto_campaign::reservation::ReleaseReason;
 use crypto_domain::campaign::LayerKind;
@@ -573,7 +574,8 @@ impl StepCampaign<'_> {
     /// (`crypto_campaign::sizing::size_touch_repeg`); a changed `(q, u)` is a quantity-only replace
     /// on the same reservation, certified at the original L* (`commitment::certify_touch_resize`),
     /// so its fills book `R_filled` at the new `u` and the loss at E of a fill is at most the
-    /// approved risk. Below the venue minimums → `STAGE_SKIPPED:TOUCH_SIZE_FLOOR`. Once the order
+    /// approved risk. Below the venue minimums → `STAGE_SKIPPED:TOUCH_SIZE_FLOOR`; a joint position
+    /// that would liquidate before E with this leg at the touch → `STAGE_SKIPPED:TOUCH_LIQ`. Once the order
     /// has booked a fill its `u` is fixed (one `u` per layer): a re-peg to another price ends the
     /// stage (`STAGE_SKIPPED:TOUCH_PARTIAL`, decision). An input that cannot be read or certified
     /// ends the stage too. `Ok(None)` = rest unchanged; `Err` = the stage's cancel.
@@ -649,6 +651,25 @@ impl StepCampaign<'_> {
         ) else {
             return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
         };
+        // v61 review #1: the certificate checks the joint at the grant's limit price; the order
+        // will rest at the touch, so the joint is re-checked with this leg costed there, at the
+        // original L* (the certificate's margin fields stay the grant's).
+        let repriced = is_repriced_leg_feasible(
+            &joint_position,
+            RepricedLeg {
+                qty,
+                granted_px: source.limit_px,
+                touch_px: px,
+            },
+            source.leverage,
+            &MaintenanceTerms::from(spec),
+            (joint_emergency, liquidation_buffer),
+        );
+        match repriced {
+            Ok(true) => {}
+            Ok(false) => return skip(self, "STAGE_SKIPPED:TOUCH_LIQ"),
+            Err(_) => return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS"),
+        }
         let campaign = state
             .campaigns
             .get_mut(&order.campaign_id)

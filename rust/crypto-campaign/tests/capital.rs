@@ -4,7 +4,8 @@
 use crypto_campaign::feasibility::{
     FeasibilityDenial, FeasibilityError, FeasibilityInput, FeasibilityVerdict, IsolatedPosition,
     MaintenanceTerms, MarginClaim, MmrTable, MmrTableError, PositionLeg, assess_margin_capacity,
-    compute_liquidation_price, evaluate_feasibility, leverage_rule, liq_feasible, parse_mmr_table,
+    RepricedLeg, compute_liquidation_price, evaluate_feasibility, is_repriced_leg_feasible,
+    leverage_rule, liq_feasible, parse_mmr_table,
 };
 use crypto_campaign::policy::CampaignRiskPolicy;
 use crypto_campaign::reservation::ReservationPolicy;
@@ -726,4 +727,32 @@ fn r_filled_counts_build_legs_only() {
     );
     let review = compute_review_denominators(&[build, pyramid], cents(5_900_000)).unwrap();
     assert!(review.r_e > build_risk);
+}
+
+/// v61 review #1: a long of 1 BTC granted at 100.00 with L 5 (mmr 0.4 %) liquidates near 80.32,
+/// beyond E 85.00; re-pegged up to 110.00 the same leg liquidates near 88.35, above E — the touch
+/// re-peg must refuse it even though the grant-time check passed.
+#[test]
+fn touch_repeg_up_until_liquidation_passes_e_is_refused() -> Result<(), FeasibilityError> {
+    let terms = MaintenanceTerms {
+        mmr: Rate(400_000),
+        cum: Money(0),
+    };
+    let qty = milli(1_000);
+    let joint = IsolatedPosition {
+        side: Side::Long,
+        qty,
+        cost: Money::notional(cents(10_000), qty),
+    };
+    let lines = (cents(8_500), Px(0));
+    let at = |touch: i64| RepricedLeg {
+        qty,
+        granted_px: cents(10_000),
+        touch_px: cents(touch),
+    };
+    assert!(liq_feasible(&joint, 5, &terms, lines.0, lines.1)?);
+    assert!(is_repriced_leg_feasible(&joint, at(10_000), 5, &terms, lines)?);
+    assert!(is_repriced_leg_feasible(&joint, at(10_200), 5, &terms, lines)?);
+    assert!(!is_repriced_leg_feasible(&joint, at(11_000), 5, &terms, lines)?);
+    Ok(())
 }

@@ -271,6 +271,38 @@ pub fn liq_feasible(
     )
 }
 
+/// One working leg of a joint position re-priced by a D-57 ② touch re-peg: its `qty` was costed
+/// at `granted_px` (the grant's limit) and would now rest at `touch_px`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepricedLeg {
+    pub qty: Qty,
+    pub granted_px: Px,
+    pub touch_px: Px,
+}
+
+/// v61 review #1: [`liq_feasible`] of `joint` with `leg` re-costed from its granted price to the
+/// touch price (`C' = C − q·P_granted + q·P_touch`), at the grant's original leverage — a long
+/// re-pegged up (short down) moves the liquidation price toward E, so the grant-time check does
+/// not cover the touch.
+pub fn is_repriced_leg_feasible(
+    joint: &IsolatedPosition,
+    leg: RepricedLeg,
+    leverage: u32,
+    terms: &MaintenanceTerms,
+    (emergency, buffer): (Px, Px),
+) -> Result<bool, FeasibilityError> {
+    let cost = joint
+        .cost
+        .checked_sub(Money::notional(leg.granted_px, leg.qty))?
+        .checked_add(Money::notional(leg.touch_px, leg.qty))?;
+    let position = IsolatedPosition {
+        side: joint.side,
+        qty: joint.qty,
+        cost,
+    };
+    liq_feasible(&position, leverage, terms, emergency, buffer)
+}
+
 /// `L* = min(max_leverage, highest L keeping liquidation beyond E_rt + B)` (`risk.leverage_rule`,
 /// `leverage_rule`). `0` = no leverage ≥ 1 is feasible → DENY `LIQ_BEFORE_EMERGENCY` (T131).
 pub fn leverage_rule(
