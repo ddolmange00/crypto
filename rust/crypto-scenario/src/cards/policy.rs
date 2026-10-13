@@ -271,7 +271,7 @@ pub struct ScenarioPolicy {
     /// `card.anchor_rule` touched view (D-47; arm: v59 nearest blocking view).
     #[serde(skip_serializing_if = "AnchorRule::is_default")]
     pub anchor_rule: AnchorRule,
-    /// `card.scout_ladder` 30/30/40 (D-53, engine v61 candidate; arm: v59/v60
+    /// `card.scout_ladder` 30/30/40 (D-53, engine v60·v61 default; arm: v59
     /// [`ScoutLadder::SINGLE`]). Read by the kernel's SCOUT post (`crate::intent::
     /// build_scout_ladder`) and its per-leg sizing; left out of the config hash at its default.
     #[serde(skip_serializing_if = "ScoutLadder::is_default")]
