@@ -295,7 +295,7 @@ impl StepCampaign<'_> {
                         &tick,
                         |sweep| {
                             let (replan, terms) =
-                                self.compute_sweep_replan(state, lane, &order, sweep)?;
+                                self.compute_sweep_replan(state, lane, &order, (sweep, quote))?;
                             replanned_terms = Some(terms);
                             Some(replan)
                         },
@@ -363,13 +363,15 @@ impl StepCampaign<'_> {
     /// T97 cancel/replace after a deeper sweep (`super` module docs): `E' = min(I, sweep) −
     /// max(m·A_pin, tick)` (long; short mirrored) aligned outward, the room gate re-run at the
     /// resting price on the card's `T1_near` with `E'`, and `q' = floor_step(q·u / u')` (never
-    /// more than the approved quantity). `None` = the gate refused (the order is cancelled).
+    /// more than the approved quantity). A touch-pegged order is replanned at the touch it is
+    /// about to rest at (`read_touch_px`), not at its previous resting price (v61 review #6).
+    /// `None` = the gate refused (the order is cancelled).
     fn compute_sweep_replan(
         &self,
         state: &DecisionState,
         lane: Option<&SymbolLane<'_>>,
         order: &StageOrder,
-        sweep: Px,
+        (sweep, quote): (Px, QuoteBasis<'_>),
     ) -> Option<(SweepReplan, CertifiedExecutionTerms)> {
         let lane = lane?;
         let c = state.campaigns.get(&order.campaign_id)?;
@@ -396,7 +398,10 @@ impl StepCampaign<'_> {
             }
         };
         let emergency = stop_outward(raw, tick, side).ok()?;
-        let resting = order.order.resting_px()?;
+        let resting = match order.order.read_touch_px(quote, tick).ok()? {
+            Some(touch) => touch,
+            None => order.order.resting_px()?,
+        };
         let t1 = book.gate.t1_near;
         let mut thresholds = policies.scenario.gate_thresholds(book.card.alignment);
         let pin = book.card.pin.package.as_ref()?;
