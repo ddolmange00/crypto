@@ -177,8 +177,12 @@ impl StepCampaign<'_> {
             return Ok(Err(LegDrop::Recorded));
         };
         // D-60 ② (⚠-5): the same thresholds as the intent — the package `min_room_r` floor applied
-        // with max to the alignment row (`compute_stage_thresholds`).
-        let thresholds = self.compute_stage_thresholds(state, card)?;
+        // with max to the alignment row (`compute_stage_thresholds`); v59/v60 arm: the row only.
+        let thresholds = if policies.entry.sizing_room_floor {
+            self.compute_stage_thresholds(state, card)?
+        } else {
+            policies.scenario.gate_thresholds(card.alignment)
+        };
         let input = StageSizingInput {
             carry,
             ..StageSizingInput::from_request(

@@ -161,6 +161,7 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     policies.entry.one_campaign_per_side = false;
     policies.entry.broken_level_ban = false;
     policies.entry.arbitration_gate = false;
+    policies.entry.sizing_room_floor = false;
     policies.scenario.trail_emergency_m = policies.scenario.emergency_m;
     policies.scenario.trail_stop_reason = false;
     // engine v61 phase 2 (D-64 · D-65 · D-66) arms off (already off under `ScorePolicy::OFF`;

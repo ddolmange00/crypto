@@ -83,6 +83,10 @@ pub struct EntryPolicy {
     /// arbitration verdict (`crate::arbitrate`) is DENY or ABSORB posts no increase stage
     /// (`ARBITRATION_<KIND>`). `false` = the v59/v60 arm (verdicts only counted).
     pub arbitration_gate: bool,
+    /// `entry.sizing_room_floor` (D-60 ②, ⚠-5, `# unverified initial`): the stage sizing re-gate
+    /// applies the pinned package's `min_room_r` floor (max with the alignment row), the same
+    /// threshold as the intent. `false` = the v59/v60 arm (the alignment row only).
+    pub sizing_room_floor: bool,
 }
 
 impl EntryPolicy {
@@ -103,6 +107,7 @@ impl EntryPolicy {
             broken_level_ban: true,
             level_ban_cap: 512,
             arbitration_gate: true,
+            sizing_room_floor: true,
         }
     }
 }
