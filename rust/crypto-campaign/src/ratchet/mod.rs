@@ -23,6 +23,10 @@
 //! [`RatchetSource::RuleC`] and passes the same no-retreat + CAS.
 //!
 //! Decisions (canon silent):
+//! - D-62 ②: once `S_close` is beyond the average entry on the profit side the `E_rt` buffer is
+//!   `max(trail_emergency_m·A_pin, tick)` (0.25, "먼지 휩쏘에 털리지 않게"); before that (entry,
+//!   loss side, no average) `emergency_m` (0.1, D-44). A wider buffer that would lower `E_rt` does
+//!   not apply: the no-retreat compare keeps the old line.
 //! - Candidates are aligned outward to the tick (`stop_outward`, ARCHITECTURE §5-2 stop rows) before
 //!   the no-retreat compare; the E_rt buffer is `max(emergency_m·A_pin, tick)`, ceil — the same
 //!   buffer as the SC-CORE E formula (MGMT-05 "E 식 하나로 대체") — conservative against the
@@ -79,8 +83,14 @@ pub struct RatchetGeometry {
     pub eps: Px,
     /// `A_pin`, the campaign's pinned ATR (statistic).
     pub a_pin: f64,
-    /// `mgmt.emergency_m` (0.5): `E_rt` ratchet `S_close − m·A_pin`.
+    /// `mgmt.emergency_m` (0.1, D-44): `E_rt` ratchet `S_close − m·A_pin` until `S_close` passes
+    /// the average entry on the profit side.
     pub emergency_m: Rate,
+    /// `mgmt.trail_emergency_m` (0.25, D-62 ②): the buffer once `S_close` is beyond
+    /// `average_entry` on the profit side.
+    pub trail_emergency_m: Rate,
+    /// Average entry of the open position (`None` = no inventory: `emergency_m`).
+    pub average_entry: Option<Px>,
     pub tick: Px,
 }
 
@@ -167,12 +177,27 @@ pub fn compute_close_candidate(
     Ok(stop_outward(raw, geometry.tick, side)?)
 }
 
-/// `E_rt` candidate `S_close − max(m·A_pin, tick)` (long; short `+`), aligned outward (MGMT-05).
+/// `S_close` is beyond the average entry on the profit side (long above, short below; D-62).
+pub fn is_close_stop_in_profit(side: Side, close_stop: Px, average_entry: Option<Px>) -> bool {
+    average_entry.is_some_and(|average| match side {
+        Side::Long => close_stop > average,
+        Side::Short => close_stop < average,
+    })
+}
+
+/// `E_rt` candidate `S_close − max(m·A_pin, tick)` (long; short `+`), aligned outward (MGMT-05);
+/// `m` = `trail_emergency_m` once `S_close` is beyond the average entry on the profit side, else
+/// `emergency_m` (D-62 ②).
 pub fn compute_realtime_candidate(
     close_stop: Px,
     geometry: &RatchetGeometry,
 ) -> Result<Px, RatchetError> {
-    let buffer = compute_a_buffer(geometry.emergency_m, geometry.a_pin)?.max(geometry.tick);
+    let m = if is_close_stop_in_profit(geometry.side, close_stop, geometry.average_entry) {
+        geometry.trail_emergency_m
+    } else {
+        geometry.emergency_m
+    };
+    let buffer = compute_a_buffer(m, geometry.a_pin)?.max(geometry.tick);
     let raw = match geometry.side {
         Side::Long => close_stop.checked_sub(buffer)?,
         Side::Short => close_stop.checked_add(buffer)?,

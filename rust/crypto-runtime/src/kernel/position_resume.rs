@@ -408,7 +408,15 @@ impl<'a> Kernel<'a> {
                     .ok_or_else(|| KernelError::Protection("position disappeared".into()))?;
                 c.protection_book = Some(book);
                 c.protection = Some(protection);
-                protection::book_stop_fill(state, id, &fill, &sources, received_at, work)?;
+                let trail = self.config.policies.scenario.trail_stop_reason;
+                protection::book_stop_fill(
+                    state,
+                    id,
+                    &fill,
+                    (&sources, trail),
+                    received_at,
+                    work,
+                )?;
             }
         }
         Ok(())

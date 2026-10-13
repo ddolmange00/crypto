@@ -224,6 +224,18 @@ pub struct ScenarioPolicy {
     pub fees: FeeSchedule,
     /// `mgmt.emergency_m` 0.1 × A_pin (ENTRY-04 · MGMT-02).
     pub emergency_m: Rate,
+    /// `mgmt.trail_emergency_m` 0.25 × A_pin (D-62 ②, ε scale S:293, `# unverified initial`): the
+    /// `E_rt` buffer once `S_close` is beyond the average entry on the profit side
+    /// (`crypto_campaign::ratchet::compute_realtime_candidate`); before that `emergency_m` holds.
+    /// The v59/v60 arm sets it equal to `emergency_m`. Left out of the config hash at 0.25.
+    #[serde(skip_serializing_if = "is_trail_emergency_m_default")]
+    pub trail_emergency_m: Rate,
+    /// `mgmt.trail_stop_reason` (D-62 ①, `# unverified initial`): an `E_rt` fill while `S_close`
+    /// is beyond the average entry on the profit side closes as `TRAIL_STOP`, else `EMERGENCY`.
+    /// `false` = the v59/v60 arm (every `E_rt` fill is `EMERGENCY`). Left out of the config hash
+    /// at its default.
+    #[serde(skip_serializing_if = "is_trail_stop_reason_default")]
+    pub trail_stop_reason: bool,
     /// `risk.alignment_mult` 1.0 / 0.7 / 0.5 (구 PARAM-00, 클램프 삭제).
     pub alignment_mult: AlignmentTable<Rate>,
     /// `risk.rank_mult` PRIMARY 1.0 (구 PARAM-00).
@@ -279,6 +291,17 @@ fn is_range_rejection_rank_default(rank: &Rank) -> bool {
 fn is_entry_price_default(rule: &EntryPriceRule) -> bool {
     *rule == EntryPriceRule::ZoneCap
 }
+
+fn is_trail_emergency_m_default(rate: &Rate) -> bool {
+    *rate == TRAIL_EMERGENCY_M
+}
+
+fn is_trail_stop_reason_default(on: &bool) -> bool {
+    *on
+}
+
+/// `mgmt.trail_emergency_m` 0.25 (D-62 ②).
+const TRAIL_EMERGENCY_M: Rate = hundredths(25);
 
 /// `exec.slip` as its field map (every field, destructured so a new one cannot be missed).
 fn serialize_slip<S: serde::Serializer>(
@@ -355,6 +378,8 @@ impl ScenarioPolicy {
             // trigger extreme + 0.1·ATR (decision 2026-10-07 ③, level_confirm_study.txt); the room
             // gate already charges entry/exit fees in both terms, so no separate distance floor.
             emergency_m: hundredths(10),
+            trail_emergency_m: TRAIL_EMERGENCY_M,
+            trail_stop_reason: true,
             alignment_mult: AlignmentTable {
                 with: hundredths(100),
                 neutral: hundredths(70),
@@ -431,6 +456,7 @@ impl ScenarioPolicy {
             self.slip.atr_1m_k,
             self.slip.atr_5m_k,
             self.emergency_m,
+            self.trail_emergency_m,
             self.rank_mult_primary,
             self.rank_mult_secondary,
         ];

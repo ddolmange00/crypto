@@ -161,6 +161,8 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     policies.entry.one_campaign_per_side = false;
     policies.entry.broken_level_ban = false;
     policies.entry.arbitration_gate = false;
+    policies.scenario.trail_emergency_m = policies.scenario.emergency_m;
+    policies.scenario.trail_stop_reason = false;
 }
 
 /// The synthetic kernel's config (BTC spec from the MMR table, no recipes; one-leg SCOUT arm).

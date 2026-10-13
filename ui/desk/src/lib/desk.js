@@ -909,7 +909,7 @@ export async function startDesk() {
   // 결과 차트: deskfeed/bt/<id>.json = 엔진 계좌 표본(평가금) · 캠페인(개시·청산·손절선·체결) · 그 재생이 읽은 레이크 봉
   let btDet = null, btDrawn = null, btPxSym = null, btPxChart = null;
   const EXIT_KO = { STRUCTURE_STOP: '구조 손절', TACTICAL_TP: '전술 익절', T1_FULL: '1차 목표 전량', T1_NEAR_REJECT: '1차 목표 앞 거절', T1_REJECT_RUNNER: '1차 거절·러너', T1_BREAK_FAIL: '돌파 실패',
-    KILL_FLATTEN: '킬 청산', EMERGENCY: '비상 청산', MARGIN: '증거금', SCOUT_UNCONFIRMED: '정찰 미확인', PYRAMID_RETEST_FAIL: '불타기 재시험 실패', HTF_REVERSAL: '상위 TF 반전', THESIS: '논지 소멸', CHECKPOINT: '점검 청산' };
+    KILL_FLATTEN: '킬 청산', EMERGENCY: '비상 청산', TRAIL_STOP: '추적 익절', MARGIN: '증거금', SCOUT_UNCONFIRMED: '정찰 미확인', PYRAMID_RETEST_FAIL: '불타기 재시험 실패', HTF_REVERSAL: '상위 TF 반전', THESIS: '논지 소멸', CHECKPOINT: '점검 청산' };
   const exitKo = x => { if (!x) return '—'; const k = String(x).replace(/[{}"]/g, '').split(':')[0]; return EXIT_KO[k] || k; };
   const rgba = (hex, a) => { const h = hex.replace('#', ''); if (h.length < 6) return hex; const n = parseInt(h.slice(0, 6), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
   const uniqT = pts => { const out = []; pts.forEach(p => { if (out.length && out[out.length - 1].time >= p.time) out[out.length - 1] = { ...p, time: out[out.length - 1].time }; else out.push(p); }); return out; };

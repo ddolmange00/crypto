@@ -408,6 +408,8 @@ impl StepCampaign<'_> {
             eps: c.geometry.eps,
             a_pin: c.geometry.a_f64,
             emergency_m: self.config.policies.scenario.emergency_m,
+            trail_emergency_m: self.config.policies.scenario.trail_emergency_m,
+            average_entry: c.ledger.open_average().ok().flatten(),
             tick,
         };
         let expected = protection.close_stop.map_or(0, |line| line.version);

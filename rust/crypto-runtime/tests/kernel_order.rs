@@ -124,6 +124,31 @@ fn t130_same_boundary_stop_breach_and_close_rule_protection_fills_first_and_r6_i
     Ok(())
 }
 
+/// D-62 ①: the same boundary breach with `S_close` 101.00 above the 100.20 entry closes as
+/// `TRAIL_STOP` under the engine v61 label rule (the v59 arm of the test above keeps `EMERGENCY`).
+#[test]
+fn d62_profit_side_e_rt_fill_closes_as_trail_stop() -> Fallible<()> {
+    let mut config = synthetic_config()?;
+    config.policies.scenario.trail_stop_reason = true;
+    let campaign = LongCampaign {
+        entry: 100.2,
+        qty: 1_000_000,
+        e_rt: 99.0,
+        s_close: Some(101.0),
+        first_minute: SYNTH_START,
+    };
+    let bars = hour_bars(98.5, 100.0)?;
+    let state = long_campaign_state(&config, &campaign)?;
+    let (run, _) = run_synthetic(&config, &bars, state)?;
+    let (_, at_close) = run.last().ok_or("steps")?;
+    let closed = at_close
+        .iter()
+        .find(|t| format!("{:?}", t.kind) == "CampaignClosed")
+        .ok_or("closed")?;
+    assert_eq!(closed.payload["exit"], "TRAIL_STOP");
+    Ok(())
+}
+
 #[test]
 fn a_pending_realtime_stop_due_at_the_boundary_protects_that_boundary_and_not_earlier()
 -> Fallible<()> {

@@ -504,7 +504,8 @@ pub(super) fn evaluate_protection(
                     &config.policies.protection,
                     work,
                 )?;
-                book_stop_fill(state, campaign_id, &stop_fill, &sources, at, work)?;
+                let trail = config.policies.scenario.trail_stop_reason;
+                book_stop_fill(state, campaign_id, &stop_fill, (&sources, trail), at, work)?;
             }
         }
     }
@@ -523,12 +524,13 @@ pub(super) fn evaluate_protection(
 }
 
 /// The `E_rt` stop fill of step ③: `ProtectionTriggered`, the protection-stop reduce, and the
-/// `EMERGENCY` close of a flat campaign (MGMT-01 R2).
+/// close of a flat campaign (MGMT-01 R2): `TRAIL_STOP` when `trail_stop_reason` is on and `S_close`
+/// sits beyond the average entry on the profit side (D-62 ①), else `EMERGENCY`.
 pub(super) fn book_stop_fill(
     state: &mut DecisionState,
     campaign_id: CampaignId,
     stop_fill: &ProtectionFill,
-    sources: &[crypto_domain::funding::FundingSource],
+    (sources, trail_stop_reason): (&[crypto_domain::funding::FundingSource], bool),
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
@@ -538,6 +540,15 @@ pub(super) fn book_stop_fill(
         .ok_or_else(|| protection_error("campaign vanished"))?;
     let Some(protection) = campaign.protection else {
         return Err(protection_error("a stop fill without protection"));
+    };
+    let average = campaign.ledger.open_average().ok().flatten();
+    let trailing = protection.close_stop.is_some_and(|line| {
+        crypto_campaign::ratchet::is_close_stop_in_profit(campaign.side, line.px, average)
+    });
+    let reason = if trail_stop_reason && trailing {
+        ExitReason::TrailStop
+    } else {
+        ExitReason::Emergency
     };
     campaign.step_facts.realtime_stop_filled = true;
     let mut payload = build_protection_payload(campaign, &protection);
@@ -553,7 +564,7 @@ pub(super) fn book_stop_fill(
         &stop_fill.fill,
         ReduceCause::ProtectionStop,
         Liquidity::Taker,
-        Some(ExitReason::Emergency),
+        Some(reason),
         sources,
         at,
         work,
@@ -564,7 +575,7 @@ pub(super) fn book_stop_fill(
         .get(&campaign_id)
         .is_some_and(|c| c.inventory() == Qty(0))
     {
-        close_campaign(state, campaign_id, ExitReason::Emergency, at, work)?;
+        close_campaign(state, campaign_id, reason, at, work)?;
     }
     Ok(())
 }

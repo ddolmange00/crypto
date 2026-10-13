@@ -318,6 +318,9 @@ pub enum ExitReason {
     PyramidRetestFail,
     Checkpoint(CheckpointOutcome),
     HtfReversal,
+    /// D-62 ①: an `E_rt` fill while `S_close` sits beyond the average entry on the profit side —
+    /// a trailing take-profit, told apart from the loss-side `EMERGENCY`.
+    TrailStop,
 }
 
 /// Exit reason plus the recovery suffix `_LATE` (MGMT-06; EXEC-00 6).

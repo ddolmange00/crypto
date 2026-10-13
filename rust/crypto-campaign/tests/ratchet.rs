@@ -35,6 +35,8 @@ fn geometry(side: Side) -> RatchetGeometry {
         eps: c(25),
         a_pin: 2.0,
         emergency_m: Rate(50_000_000),
+        trail_emergency_m: Rate(50_000_000),
+        average_entry: None,
         tick: c(1),
     }
 }
@@ -385,4 +387,55 @@ fn no_retreat_property_any_request_sequence_never_loosens_either_line() {
             assert!(state.realtime_stop.version >= before.realtime_stop.version);
         }
     }
+}
+
+/// D-62 ②: long from 100.00 (E_rt 95.00), A_pin 2.00, emergency_m 0.1, trail_emergency_m 0.25.
+/// A new HL at 99.00 keeps `S_close` 98.75 below the average entry: buffer 0.1·A = 0.20 → E_rt
+/// 98.55. A later HL at 102.00 lifts `S_close` to 101.75, beyond the average entry: buffer
+/// 0.25·A = 0.50 → E_rt 101.25. With S_close beyond the entry but a wider buffer that would lower
+/// E_rt (S_close 98.80 in profit of an entry 98.70, E_rt already 98.50), no E_rt update is pending.
+#[test]
+fn d62_trailing_buffer_widens_only_on_the_profit_side_and_never_retreats() {
+    let trail_geometry = |average: Option<Px>| RatchetGeometry {
+        emergency_m: Rate(10_000_000),
+        trail_emergency_m: Rate(25_000_000),
+        average_entry: average,
+        ..geometry(Side::Long)
+    };
+    let state = protection(Side::Long, c(9500)).unwrap();
+    let below = ratchet_close_stop(
+        &state,
+        &[RatchetSource::TrailSwing { swing: c(9900) }],
+        &trail_geometry(Some(c(10000))),
+        0,
+        at_minutes(60),
+    )
+    .unwrap();
+    let (next, close_stop, realtime) = tightened(below).unwrap();
+    assert_eq!(close_stop.px, c(9875));
+    assert_eq!(realtime.map(|r| r.px), Some(c(9855)), "loss side: 0.1·A");
+    let above = ratchet_close_stop(
+        &next,
+        &[RatchetSource::TrailSwing { swing: c(10200) }],
+        &trail_geometry(Some(c(10000))),
+        close_stop.version,
+        at_minutes(120),
+    )
+    .unwrap();
+    let (_, close_stop, realtime) = tightened(above).unwrap();
+    assert_eq!(close_stop.px, c(10175));
+    assert_eq!(realtime.map(|r| r.px), Some(c(10125)), "profit side: 0.25·A");
+
+    let tight = protection(Side::Long, c(9850)).unwrap();
+    let wider = ratchet_close_stop(
+        &tight,
+        &[RatchetSource::RuleC { candidate: c(9880) }],
+        &trail_geometry(Some(c(9870))),
+        0,
+        at_minutes(60),
+    )
+    .unwrap();
+    let (_, close_stop, realtime) = tightened(wider).unwrap();
+    assert_eq!(close_stop.px, c(9880));
+    assert_eq!(realtime, None, "98.80 − 0.50 = 98.30 < E_rt 98.50: the old E_rt stays");
 }

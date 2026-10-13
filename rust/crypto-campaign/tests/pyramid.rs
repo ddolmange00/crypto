@@ -217,6 +217,8 @@ fn ratchet_geometry() -> RatchetGeometry {
         eps: c(25),
         a_pin: 2.0,
         emergency_m: Rate(50_000_000),
+        trail_emergency_m: Rate(50_000_000),
+        average_entry: None,
         tick: c(1),
     }
 }
