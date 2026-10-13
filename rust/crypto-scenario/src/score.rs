@@ -603,23 +603,80 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
         &UNIT_MULTIPLIERS
     };
     let tilt = compute_tilt(policy.read_weights(playbook), multipliers, &features);
-    let room = (input.net_room_r.0 as f64 / 1e8).max(0.0);
-    let base = 1.0 / (1.0 + room);
-    let logit = (base / (1.0 - base)).ln() + f64::from(tilt) / 100.0;
-    let p = 1.0 / (1.0 + (-logit).exp());
-    let expected = p * room - (1.0 - p);
-    let expected_r_e8 = (expected * 1e8).round() as i64;
+    let (p_e8, expected_r_e8) = compute_logistic(input.net_room_r, tilt);
     let tier = policy.read_tier(expected_r_e8);
     ScoreReading {
         playbook,
         regime,
         features,
         tilt,
-        p_e8: (p * 1e8).round() as i64,
+        p_e8,
         expected_r_e8,
         enter: !policy.enabled || expected_r_e8 >= policy.min_expected_r.0,
         tier: if policy.enabled { tier } else { SizeTier::Base },
     }
+}
+
+/// Fixed-point scale of the logistic (1e12): `e^20 · S` times `e · S` stays inside i128.
+const LOGIT_SCALE: i128 = 1_000_000_000_000;
+/// `e × LOGIT_SCALE` (2.718281828459045…, truncated; relative error < 2e-14).
+const E_SCALED: i128 = 2_718_281_828_459;
+/// Tilt bound of the logistic in hundredths (±20 log-odds units): a numeric range guard, not a
+/// strategy threshold — p is within 1e-8 of 0 or 1 long before it.
+const TILT_BOUND: i32 = 2_000;
+/// Taylor terms of `e^x`, `0 ≤ x < 1` (the 20th term is below 1e-18).
+const EXP_TERMS: i128 = 20;
+
+/// `e^(tilt/100)` in `LOGIT_SCALE` fixed point, integer only (ARCHITECTURE §1-4 kernel purity: no
+/// libm transcendental): `e^n` by repeated multiplication for the whole part, a Taylor series for
+/// the hundredths, `S² / e^|t|` for a negative tilt. The tilt is clamped to ±`TILT_BOUND`.
+fn compute_exp_hundredths(tilt: i32) -> i128 {
+    let s = LOGIT_SCALE;
+    let t = tilt.clamp(-TILT_BOUND, TILT_BOUND);
+    let magnitude = i128::from(t.unsigned_abs());
+    let (whole, fraction) = (magnitude / 100, magnitude % 100);
+    let mut value = s;
+    for _ in 0..whole {
+        value = value * E_SCALED / s;
+    }
+    let x = fraction * s / 100;
+    let (mut term, mut series) = (s, s);
+    for k in 1..=EXP_TERMS {
+        term = term * x / s / k;
+        if term == 0 {
+            break;
+        }
+        series += term;
+    }
+    value = value * series / s;
+    if t < 0 { s * s / value } else { value }
+}
+
+/// `a / b` rounded half away from zero (`b > 0`), as `f64::round`.
+fn round_div(a: i128, b: i128) -> i128 {
+    if a >= 0 {
+        (a + b / 2) / b
+    } else {
+        -((-a + b / 2) / b)
+    }
+}
+
+/// `(p_e8, expected_r_e8)` of a net room `R` (`max(0, net_room_r)`) and a tilt (module docs: base
+/// odds `1/R` — the neutral p = 1/(1+R) — times `e^(tilt/100)`): `p = e^t / (R + e^t)`, expected R
+/// `= p·R − (1 − p) = p·(R + 1) − 1`. Integer fixed point; within 1e-8 of the f64 logistic.
+pub fn compute_logistic(net_room_r: Rate, tilt: i32) -> (i64, i64) {
+    let s = LOGIT_SCALE;
+    let e8 = i128::from(crypto_domain::num::E8);
+    let room = i128::from(net_room_r.0.max(0)) * (s / e8);
+    let e_t = compute_exp_hundredths(tilt);
+    let denominator = room + e_t;
+    let p_e8 = round_div(e_t * e8, denominator);
+    let expected = round_div(e_t * (room + s), denominator) - s;
+    let expected_r_e8 = round_div(expected, s / e8);
+    (
+        i64::try_from(p_e8).unwrap_or(i64::MAX),
+        i64::try_from(expected_r_e8).unwrap_or(i64::MAX),
+    )
 }
 
 /// Σ (weight × regime multiplier, rounded to a hundredth by [`compute_scaled_weight`]) × feature

@@ -7,6 +7,7 @@ use crypto_domain::symbol::{Side, Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Direction, MapBias};
 use crypto_domain::trigger::TriggerEventKind;
+use crypto_scenario::score::compute_logistic;
 use crypto_scenario::score::{
     DvolPolicy, ExternalReadings, Playbook, Regime, ScoreFeatures, ScoreInput, ScorePolicy,
     SizeTier, StrengthPolicy, ZoneStrength, classify_playbook, classify_strength,
@@ -630,4 +631,27 @@ fn d66_strength_feature_inverts_for_breakouts() -> TestResult {
         (10, 10, 10, 15)
     );
     Ok(())
+}
+
+/// v61 test #1 (ARCHITECTURE §1-4 kernel purity): the integer fixed-point logistic reproduces
+/// the f64 `p = 1/(1 + e^-(ln(1/R) + t))` it replaced; the references below are that f64 form,
+/// rounded to e8 (computed offline — the kernel crates' clippy forbids `ln` / `exp`, tests too).
+#[test]
+fn fixed_point_logistic_matches_the_float_form() {
+    let references: [(i64, i32, i64, i64); 8] = [
+        (1_000_000, -600, 19_863_782, -79_937_580),
+        (50_000_000, -150, 30_856_155, -53_715_768),
+        (100_000_000, 0, 50_000_000, 0),
+        (150_000_000, 40, 49_863_373, 24_658_432),
+        (150_000_000, -90, 21_324_669, -46_688_329),
+        (300_000_000, 120, 52_532_524, 110_130_095),
+        (5_000_000_000, 600, 88_972_910, 4_437_618_423),
+        (100_000_000, 333, 96_544_377, 93_088_754),
+    ];
+    for (room_e8, tilt, p_e8, er_e8) in references {
+        let (p, er) = compute_logistic(Rate(room_e8), tilt);
+        assert!((p - p_e8).abs() <= 1, "{room_e8} {tilt}: p {p} vs {p_e8}");
+        assert!((er - er_e8).abs() <= 1, "{room_e8} {tilt}: R {er} vs {er_e8}");
+    }
+    assert_eq!(compute_logistic(Rate(0), 40), (100_000_000, 0), "no room: p 1, R 0");
 }
