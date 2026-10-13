@@ -60,6 +60,7 @@ use crate::kernel::KernelError;
 use crate::kernel::state::TargetPin;
 
 mod approve;
+pub mod arbitration;
 mod package;
 pub mod pyramid;
 pub(crate) mod readiness;

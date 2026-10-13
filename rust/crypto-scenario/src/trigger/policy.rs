@@ -73,6 +73,10 @@ pub struct EntryPolicy {
     /// `entry.level_ban_cap` 512 bans (D-58 ②, `# unverified initial`): the checkpointed ban set
     /// keeps at most this many, the oldest evicted (5 symbols × ~100 levels × 2 sides with room).
     pub level_ban_cap: u32,
+    /// `entry.arbitration_gate` (D-61, ⚠-1, `# unverified initial`): a card whose in-symbol
+    /// arbitration verdict (`crate::arbitrate`) is DENY or ABSORB posts no increase stage
+    /// (`ARBITRATION_<KIND>`). `false` = the v59/v60 arm (verdicts only counted).
+    pub arbitration_gate: bool,
 }
 
 impl EntryPolicy {
@@ -91,6 +95,7 @@ impl EntryPolicy {
             one_campaign_per_side: true,
             broken_level_ban: true,
             level_ban_cap: 512,
+            arbitration_gate: true,
         }
     }
 }

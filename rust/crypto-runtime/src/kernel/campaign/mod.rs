@@ -149,6 +149,8 @@ impl<'c> StepCampaign<'c> {
         }
         let equity = self.compute_equity(state, lanes)?;
         let mut candidates = Vec::new();
+        // D-61: the current campaign views the entry arbitration reads (`entry::arbitration`).
+        let campaign_views = state.build_campaign_views();
         for (lane, out) in lanes.iter().zip(outs) {
             if state.has_terminal_source_pending(lane.symbol()) {
                 self.bump_drop("trigger", crate::kernel::takeover::PENDING_REASON);
@@ -161,7 +163,21 @@ impl<'c> StepCampaign<'c> {
                 self.bump_drop("trigger", "LATE_BARS_NO_ENTRY");
                 continue;
             }
+            let arbitration = if self.config.policies.entry.arbitration_gate {
+                self.build_arbitration_refusals(state, lane, &campaign_views)?
+            } else {
+                BTreeMap::new()
+            };
             for card_id in lane.book().read_open_card_ids() {
+                if let Some(reason) = arbitration.get(&card_id) {
+                    // D-61: DENY / ABSORB — no increase stage of this card in this step.
+                    self.bump_drop("trigger", reason);
+                    self.record_input_judgment(
+                        card_id,
+                        crypto_scenario::bundle::readiness::Judgment::refused(*reason),
+                    );
+                    continue;
+                }
                 if let Some(blocks) = blocked_cards.get(&card_id) {
                     if let Some(book) = lane
                         .book()
