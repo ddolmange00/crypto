@@ -13,8 +13,16 @@
 //! Stages after the card (trigger, economics/capacity, approval, effect, fill) are attempts on an
 //! open card, not units: their rejection / waiting reasons are counted per stage
 //! ([`FunnelLedger::stage_reasons`]) with the campaign counts, and never enter the identity.
+//!
+//! **Daily entry frequency (D-67, a monitor, never a gate).** Each step is booked on the KST
+//! calendar day of the minute it closes (`at − 1 µs`): campaigns opened and cards created for every
+//! day of the run, and the day's blocks (`scenario:<reason>` creation refusals plus `stage:reason`
+//! attempts) for the last [`DAILY_BLOCK_DAYS`] days. The report lists every day with
+//! `entries < DAILY_ENTRY_TARGET_MIN` flagged and its largest blocks, the cause report D-67 requires
+//! of the shadow daily report.
 use std::collections::{BTreeMap, BTreeSet};
 
+use crypto_domain::num::Ts;
 use crypto_domain::scenario::ScenarioLifecycle;
 use crypto_domain::transition::DurableTransitionKind as K;
 use serde::Serialize;
@@ -22,9 +30,19 @@ use serde::Serialize;
 use crate::chain::DurableTransition;
 use crate::kernel::campaign::StepDrops;
 use crate::kernel::symbol::SymbolStepOut;
+use crate::replay::kernel_stage::account::{KST_OFFSET_US, US_PER_DAY, format_kst_date};
 
 pub mod snapshot;
 pub use snapshot::FunnelLedgerSnapshot;
+
+/// D-67: expected CORE5 entries per KST day, lower end of 15~30 (STRATEGY §1 목표 산술: 일 10% at
+/// 1% risk = 10R a day). A day below it carries its block causes in the report.
+pub const DAILY_ENTRY_TARGET_MIN: u64 = 15;
+/// D-67: days whose block reasons are kept (opened / created counts keep every day). One month
+/// covers the daily report and a weekly review; `# unverified initial`.
+pub const DAILY_BLOCK_DAYS: usize = 31;
+/// D-67: blocks listed per day in the report, largest first.
+pub const DAILY_TOP_BLOCKS: usize = 6;
 
 /// Funnel of a run so far (module docs).
 #[derive(Debug, Clone, Default)]
@@ -35,6 +53,33 @@ pub struct FunnelLedger {
     violations: Vec<String>,
     stage_reasons: BTreeMap<(String, String), u64>,
     kinds: BTreeMap<String, u64>,
+    /// D-67: KST day index → campaigns opened that day.
+    daily_opened: BTreeMap<i64, u64>,
+    /// D-67: KST day index → cards created that day.
+    daily_cards: BTreeMap<i64, u64>,
+    /// D-67: KST day index → `stage:reason` blocks of that day (last [`DAILY_BLOCK_DAYS`] days).
+    daily_blocks: BTreeMap<i64, BTreeMap<String, u64>>,
+}
+
+/// One KST day of the D-67 frequency monitor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DailyFunnelRow {
+    /// `YYYY-MM-DD` (KST).
+    pub day: String,
+    /// Campaigns opened (= entries).
+    pub entries: u64,
+    pub cards_created: u64,
+    /// A later day exists in the run (the day is over).
+    pub complete: bool,
+    /// `entries < DAILY_ENTRY_TARGET_MIN`.
+    pub below_target: bool,
+    /// Largest blocks of the day (`stage:reason`, count); empty outside the kept window.
+    pub top_blocks: Vec<(String, u64)>,
+}
+
+/// KST day index of the minute closing at `at`.
+fn kst_day_of_close(at: Ts) -> i64 {
+    (at.0 - 1 + KST_OFFSET_US).div_euclid(US_PER_DAY)
 }
 
 /// The identity report (C80-08).
@@ -53,6 +98,12 @@ pub struct FunnelReport {
     pub stage_reasons: BTreeMap<String, u64>,
     /// Durable transitions of the run by kind.
     pub transitions: BTreeMap<String, u64>,
+    /// D-67 target (entries per KST day).
+    pub daily_entry_target_min: u64,
+    /// D-67: complete days below the target.
+    pub days_below_target: u64,
+    /// D-67: every KST day of the run, oldest first.
+    pub daily: Vec<DailyFunnelRow>,
 }
 
 fn is_terminal(lifecycle: ScenarioLifecycle) -> bool {
@@ -63,23 +114,29 @@ fn is_terminal(lifecycle: ScenarioLifecycle) -> bool {
 }
 
 impl FunnelLedger {
-    /// One step: the book's why-not records and revisions, the ⑨ ⑩ drops, the transitions.
+    /// One step at `at`: the book's why-not records and revisions, the ⑨ ⑩ drops, the
+    /// transitions, and the D-67 day buckets.
     pub fn record_step(
         &mut self,
+        at: Ts,
         transitions: &[DurableTransition],
         outs: &[SymbolStepOut],
         drops: &StepDrops,
     ) {
+        let day = kst_day_of_close(at);
+        self.daily_opened.entry(day).or_insert(0);
+        self.daily_cards.entry(day).or_insert(0);
+        let mut blocks: BTreeMap<String, u64> = BTreeMap::new();
         for out in outs {
             for line in &out.funnel {
-                *self
-                    .dropped
-                    .entry(format!("scenario:{}", line.reason))
-                    .or_insert(0) += 1;
+                let key = format!("scenario:{}", line.reason);
+                *blocks.entry(key.clone()).or_insert(0) += 1;
+                *self.dropped.entry(key).or_insert(0) += 1;
             }
             for line in &out.revisions {
                 let card = line.card_id.clone();
                 if line.revision_kind == crypto_domain::scenario::ScenarioRevisionKind::Created {
+                    *self.daily_cards.entry(day).or_insert(0) += 1;
                     if !self.created.insert(card.clone()) {
                         self.violations.push(format!("card {card} created twice"));
                     }
@@ -97,6 +154,7 @@ impl FunnelLedger {
                 .stage_reasons
                 .entry((stage.clone(), reason.clone()))
                 .or_insert(0) += count;
+            *blocks.entry(format!("{stage}:{reason}")).or_insert(0) += count;
         }
         for transition in transitions {
             let name = format!("{:?}", transition.kind);
@@ -106,8 +164,44 @@ impl FunnelLedger {
                     .stage_reasons
                     .entry(("campaign".to_string(), "OPENED".to_string()))
                     .or_insert(0) += 1;
+                *self.daily_opened.entry(day).or_insert(0) += 1;
             }
         }
+        if !blocks.is_empty() {
+            let bucket = self.daily_blocks.entry(day).or_default();
+            for (key, count) in blocks {
+                *bucket.entry(key).or_insert(0) += count;
+            }
+        }
+        while self.daily_blocks.len() > DAILY_BLOCK_DAYS {
+            self.daily_blocks.pop_first();
+        }
+    }
+
+    /// D-67 rows, oldest first (module docs).
+    fn build_daily_rows(&self) -> Vec<DailyFunnelRow> {
+        let last = self.daily_opened.keys().next_back().copied();
+        self.daily_opened
+            .iter()
+            .map(|(&day, &entries)| {
+                let mut top_blocks: Vec<(String, u64)> = self
+                    .daily_blocks
+                    .get(&day)
+                    .map(|bucket| bucket.iter().map(|(k, v)| (k.clone(), *v)).collect())
+                    .unwrap_or_default();
+                top_blocks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                top_blocks.truncate(DAILY_TOP_BLOCKS);
+                DailyFunnelRow {
+                    day: format_kst_date(Ts(day * US_PER_DAY - KST_OFFSET_US))
+                        .unwrap_or_else(|_| format!("kst-day-{day}")),
+                    entries,
+                    cards_created: self.daily_cards.get(&day).copied().unwrap_or(0),
+                    complete: last.is_some_and(|last| day < last),
+                    below_target: entries < DAILY_ENTRY_TARGET_MIN,
+                    top_blocks,
+                }
+            })
+            .collect()
     }
 
     pub fn stage_reasons(&self) -> &BTreeMap<(String, String), u64> {
@@ -129,6 +223,11 @@ impl FunnelLedger {
         for card in self.closed.difference(&self.created) {
             violations.push(format!("card {card} closed but never created"));
         }
+        let daily = self.build_daily_rows();
+        let days_below_target = daily
+            .iter()
+            .filter(|row| row.complete && row.below_target)
+            .count() as u64;
         FunnelReport {
             observed_eligible: observed,
             dropped: self.dropped.clone(),
@@ -145,6 +244,9 @@ impl FunnelLedger {
                 .map(|((stage, reason), count)| (format!("{stage}:{reason}"), *count))
                 .collect(),
             transitions: self.kinds.clone(),
+            daily_entry_target_min: DAILY_ENTRY_TARGET_MIN,
+            days_below_target,
+            daily,
         }
     }
 }

@@ -15,6 +15,13 @@ pub struct FunnelLedgerSnapshot {
     pub violations: Vec<String>,
     pub stage_reasons: Vec<((String, String), u64)>,
     pub kinds: Vec<(String, u64)>,
+    /// D-67 per-KST-day buckets (absent in pre-v61 snapshots = empty).
+    #[serde(default)]
+    pub daily_opened: Vec<(i64, u64)>,
+    #[serde(default)]
+    pub daily_cards: Vec<(i64, u64)>,
+    #[serde(default)]
+    pub daily_blocks: Vec<(i64, Vec<(String, u64)>)>,
 }
 
 fn invalid(rule: &'static str) -> ContractError {
@@ -56,6 +63,13 @@ impl FunnelLedgerSnapshot {
                 .iter()
                 .map(|(key, value)| (key.clone(), *value))
                 .collect(),
+            daily_opened: ledger.daily_opened.iter().map(|(d, v)| (*d, *v)).collect(),
+            daily_cards: ledger.daily_cards.iter().map(|(d, v)| (*d, *v)).collect(),
+            daily_blocks: ledger
+                .daily_blocks
+                .iter()
+                .map(|(d, bucket)| (*d, bucket.iter().map(|(k, v)| (k.clone(), *v)).collect()))
+                .collect(),
         }
     }
 
@@ -67,6 +81,12 @@ impl FunnelLedgerSnapshot {
             self.violations.len(),
             self.stage_reasons.len(),
             self.kinds.len(),
+            self.daily_opened.len(),
+            self.daily_cards.len(),
+            self.daily_blocks
+                .iter()
+                .map(|(_, bucket)| bucket.len() + 1)
+                .sum::<usize>(),
         ]
         .into_iter()
         .try_fold(0usize, |sum, count| sum.checked_add(count))
@@ -84,7 +104,12 @@ impl FunnelLedgerSnapshot {
                         .iter()
                         .flat_map(|((stage, reason), _)| [stage, reason]),
                 )
-                .chain(self.kinds.iter().map(|(key, _)| key));
+                .chain(self.kinds.iter().map(|(key, _)| key))
+                .chain(
+                    self.daily_blocks
+                        .iter()
+                        .flat_map(|(_, bucket)| bucket.iter().map(|(key, _)| key)),
+                );
             strings
                 .try_fold(0usize, |sum, text| sum.checked_add(text.len()))
                 .ok_or_else(|| invalid("string byte count overflow"))?
@@ -92,11 +117,21 @@ impl FunnelLedgerSnapshot {
         if entries > limits.max_entries || bytes > limits.max_string_bytes {
             return Err(invalid("snapshot limits exceeded"));
         }
+        if self.daily_blocks.len() > super::DAILY_BLOCK_DAYS {
+            return Err(invalid("daily block window exceeded"));
+        }
         if !ordered(self.dropped.iter().map(|(key, _)| key))
             || !ordered(self.created.iter())
             || !ordered(self.closed.iter())
             || !ordered(self.stage_reasons.iter().map(|(key, _)| key))
             || !ordered(self.kinds.iter().map(|(key, _)| key))
+            || !ordered(self.daily_opened.iter().map(|(day, _)| day))
+            || !ordered(self.daily_cards.iter().map(|(day, _)| day))
+            || !ordered(self.daily_blocks.iter().map(|(day, _)| day))
+            || self
+                .daily_blocks
+                .iter()
+                .any(|(_, bucket)| !ordered(bucket.iter().map(|(key, _)| key)))
         {
             return Err(invalid("maps and sets must be strictly ordered"));
         }
@@ -130,6 +165,13 @@ impl FunnelLedgerSnapshot {
             violations: self.violations,
             stage_reasons: self.stage_reasons.into_iter().collect(),
             kinds: self.kinds.into_iter().collect(),
+            daily_opened: self.daily_opened.into_iter().collect(),
+            daily_cards: self.daily_cards.into_iter().collect(),
+            daily_blocks: self
+                .daily_blocks
+                .into_iter()
+                .map(|(day, bucket)| (day, bucket.into_iter().collect()))
+                .collect(),
         })
     }
 }

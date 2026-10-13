@@ -651,7 +651,7 @@ impl<'a> Kernel<'a> {
             *step_campaign.drops.entry(key).or_default() += count;
         }
         self.funnel
-            .record_step(&work.transitions, &symbol_out, &step_campaign.drops);
+            .record_step(at, &work.transitions, &symbol_out, &step_campaign.drops);
         let chained = self.ledger.submit(work.transitions)?;
         self.profile.record(Stage::Ledger, clock);
         for out in symbol_out {
