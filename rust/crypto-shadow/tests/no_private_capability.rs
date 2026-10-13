@@ -222,6 +222,10 @@ const TOKEN_EXEMPTIONS: &[(&str, &[&str])] = &[
             "/fapi/v1/leverage",
         ],
     ),
+    // The desk browser QA harness refuses any request whose path names a private/order namespace
+    // (its `/listenKey` alternative is part of that deny pattern, line 53), the same guard role as
+    // the Python guard tests above.
+    ("ui/desk/scripts/native-browser-qa.mjs", &["listenkey"]),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
