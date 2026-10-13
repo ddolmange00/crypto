@@ -523,6 +523,27 @@ pub(super) fn evaluate_protection(
     Ok(())
 }
 
+/// D-62 ① exit reason of an `E_rt` stop fill and of the residual close it forces (v61 review #3):
+/// `TRAIL_STOP` when `trail_stop_reason` is on and `S_close` sits beyond the average entry of the
+/// open position on the profit side, else `EMERGENCY`.
+pub(crate) fn read_stop_exit_reason(
+    campaign: &CampaignState,
+    trail_stop_reason: bool,
+) -> ExitReason {
+    let average = campaign.ledger.open_average().ok().flatten();
+    let trailing = campaign
+        .protection
+        .and_then(|protection| protection.close_stop)
+        .is_some_and(|line| {
+            crypto_campaign::ratchet::is_close_stop_in_profit(campaign.side, line.px, average)
+        });
+    if trail_stop_reason && trailing {
+        ExitReason::TrailStop
+    } else {
+        ExitReason::Emergency
+    }
+}
+
 /// The `E_rt` stop fill of step ③: `ProtectionTriggered`, the protection-stop reduce, and the
 /// close of a flat campaign (MGMT-01 R2): `TRAIL_STOP` when `trail_stop_reason` is on and `S_close`
 /// sits beyond the average entry on the profit side (D-62 ①), else `EMERGENCY`.
@@ -541,15 +562,7 @@ pub(super) fn book_stop_fill(
     let Some(protection) = campaign.protection else {
         return Err(protection_error("a stop fill without protection"));
     };
-    let average = campaign.ledger.open_average().ok().flatten();
-    let trailing = protection.close_stop.is_some_and(|line| {
-        crypto_campaign::ratchet::is_close_stop_in_profit(campaign.side, line.px, average)
-    });
-    let reason = if trail_stop_reason && trailing {
-        ExitReason::TrailStop
-    } else {
-        ExitReason::Emergency
-    };
+    let reason = read_stop_exit_reason(campaign, trail_stop_reason);
     campaign.step_facts.realtime_stop_filled = true;
     let mut payload = build_protection_payload(campaign, &protection);
     payload.realtime_stop_e8 = stop_fill.stop.px.0;

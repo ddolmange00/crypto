@@ -241,10 +241,25 @@ impl StepCampaign<'_> {
                 || campaign.step_facts.realtime_stop_filled
                 || campaign.step_facts.unfilled_protection_breach
             {
+                // v61 review #3: the residual of a profit-side `E_rt` fill closes as the stop fill
+                // itself (TRAIL_STOP); every other mandatory residual exit stays EMERGENCY.
+                let only_stop = campaign.step_facts.realtime_stop_filled
+                    && campaign.closed.is_none()
+                    && !state.protection_takeovers.contains_key(&campaign_id)
+                    && !state.opposite_holds.contains(&campaign.symbol)
+                    && !campaign.step_facts.unfilled_protection_breach;
+                let reason = if only_stop {
+                    crate::kernel::protection::read_stop_exit_reason(
+                        campaign,
+                        self.config.policies.scenario.trail_stop_reason,
+                    )
+                } else {
+                    crypto_domain::campaign::ExitReason::Emergency
+                };
                 let exit = ManageEffect::Exit {
                     campaign_id,
                     qty: campaign.inventory(),
-                    reason: Some(crypto_domain::campaign::ExitReason::Emergency),
+                    reason: Some(reason),
                 };
                 // Emergency precedence: an optional TACTICAL/partial exit must not consume the
                 // gate's reduction share before the mandatory full residual exit.
