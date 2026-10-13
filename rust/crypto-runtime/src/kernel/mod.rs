@@ -84,6 +84,7 @@ mod funding;
 pub mod history_snapshot;
 pub mod input_snapshot;
 pub mod ledger;
+pub mod level_ban;
 mod market;
 mod native_fills;
 pub mod order_report;
@@ -616,6 +617,18 @@ impl<'a> Kernel<'a> {
         for out in &symbol_out {
             if let (Some(symbol), true) = (out.symbol, out.book.is_some()) {
                 state.pending_fill_facts.remove(&symbol);
+                if self.config.policies.entry.broken_level_ban
+                    && let Some(lane) = self.lanes.iter().find(|lane| lane.symbol() == symbol)
+                {
+                    level_ban::update_level_bans(
+                        &mut state,
+                        &self.config.policies.entry,
+                        lane,
+                        out,
+                        &views,
+                        at,
+                    )?;
+                }
                 state.record_closures_reported(symbol, &views);
             }
         }

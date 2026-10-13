@@ -21,6 +21,7 @@ pub(super) fn bounds(
         s.protection_takeovers.len(),
         s.opposite_holds.len(),
         s.funding_releases.len(),
+        s.level_bans.len(),
     ]
     .into_iter()
     .try_fold(0usize, |n, k| n.checked_add(k));

@@ -258,6 +258,8 @@ pub struct DecisionState {
     pub protection_takeovers: BTreeMap<CampaignId, super::takeover::ProtectionTakeover>,
     /// Opposite booked inventories await E/I44 reconciliation, even after net becomes zero.
     pub opposite_holds: BTreeSet<Symbol>,
+    /// D-58 ② broken-level bans (`super::level_ban`; empty while `entry.broken_level_ban` is off).
+    pub level_bans: super::level_ban::LevelBanBook,
     pub(crate) funding_releases:
         BTreeMap<CampaignId, super::funding::release::VerifiedFundingInterval>,
     pub last_decision_at: Option<Ts>,
@@ -289,6 +291,7 @@ impl DecisionState {
             terminal_pending: BTreeMap::new(),
             protection_takeovers: BTreeMap::new(),
             opposite_holds: BTreeSet::new(),
+            level_bans: super::level_ban::LevelBanBook::default(),
             funding_releases: BTreeMap::new(),
             last_decision_at: None,
         }
@@ -418,6 +421,7 @@ impl DecisionState {
             terminal_pending: self.terminal_pending.clone(),
             protection_takeovers: self.protection_takeovers.clone(),
             opposite_holds: self.opposite_holds.clone(),
+            level_bans: self.level_bans.capture_snapshot(),
             funding_releases_digest: (!self.funding_releases.is_empty())
                 .then(|| debug_digest(&self.funding_releases)),
         }
@@ -508,6 +512,9 @@ pub struct DecisionSummary {
     pub protection_takeovers: BTreeMap<CampaignId, super::takeover::ProtectionTakeover>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub opposite_holds: BTreeSet<Symbol>,
+    /// D-58 ② bans in key order; absent while empty (the v59/v60 arm writes none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level_bans: Vec<(super::level_ban::LevelBanKey, super::level_ban::LevelBan)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub funding_releases_digest: Option<String>,
 }

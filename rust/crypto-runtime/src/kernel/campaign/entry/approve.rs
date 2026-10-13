@@ -14,7 +14,7 @@ use crypto_campaign::feasibility::{
 use crypto_campaign::reservation::{CampaignBudget, LegReservation, PyramidLeg};
 use crypto_domain::campaign::{CampaignPin, LayerKind};
 use crypto_domain::capital::{CapitalGrant, CapitalGrantFields, FeasibilityChecks};
-use crypto_domain::ids::{Digest32, ReservationId, Revision};
+use crypto_domain::ids::{CampaignId, Digest32, ReservationId, Revision};
 use crypto_domain::num::{Money, Px};
 use crypto_domain::shadow::{OrderIntent, OrderIntentBody};
 use crypto_domain::symbol::{Side, Symbol};
@@ -117,9 +117,13 @@ impl StepCampaign<'_> {
             capital_refusal = capital_refusal.or(commitment::refusal(campaign));
         }
         let mut eligible = Vec::new();
+        // D-58 ①: the first NEW campaign of this step per (symbol, side), card-id order.
+        let mut claimed: BTreeMap<(Symbol, Side), CampaignId> = BTreeMap::new();
         for candidate in candidates {
             let reason = if let Some(refusal) = capital_refusal {
                 Some(refusal.code().to_owned())
+            } else if let Some(reason) = self.assess_new_campaign(state, &candidate, &claimed) {
+                Some(reason.to_owned())
             } else if let Err(reason) = self.validate_exchange_candidate(&candidate) {
                 Some(reason)
             } else if state
@@ -160,6 +164,11 @@ impl StepCampaign<'_> {
                     Judgment::refused(reason),
                 );
             } else {
+                if !state.campaigns.contains_key(&candidate.request.campaign_id) {
+                    claimed
+                        .entry((candidate.card.symbol, candidate.card.side))
+                        .or_insert(candidate.request.campaign_id);
+                }
                 eligible.push(candidate);
             }
         }
@@ -211,6 +220,26 @@ impl StepCampaign<'_> {
             }
         }
         Ok(approved)
+    }
+
+    /// D-58 (`crate::kernel::level_ban::assess_new_campaign`) for one candidate.
+    fn assess_new_campaign(
+        &self,
+        state: &DecisionState,
+        candidate: &EntryCandidate,
+        claimed: &BTreeMap<(Symbol, Side), CampaignId>,
+    ) -> Option<&'static str> {
+        crate::kernel::level_ban::assess_new_campaign(
+            state,
+            &self.config.policies.entry,
+            crate::kernel::level_ban::NewCampaign {
+                campaign_id: candidate.request.campaign_id,
+                symbol: candidate.card.symbol,
+                side: candidate.card.side,
+                level_id: candidate.card.view_id.level_id,
+            },
+            claimed,
+        )
     }
 
     // Refuse an inconsistent producer before allocation or reservation. Do not round an

@@ -76,6 +76,12 @@ pub struct DecisionStateSnapshot {
     pub protection_takeovers: Vec<(CampaignId, crate::kernel::takeover::ProtectionTakeover)>,
     pub opposite_holds: Vec<Symbol>,
     pub funding_releases: Vec<FundingReleaseReference>,
+    /// D-58 ② broken-level bans; absent while empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub level_bans: Vec<(
+        crate::kernel::level_ban::LevelBanKey,
+        crate::kernel::level_ban::LevelBan,
+    )>,
 }
 
 impl DecisionState {
@@ -180,6 +186,7 @@ impl DecisionState {
                 .collect(),
             opposite_holds: self.opposite_holds.iter().copied().collect(),
             funding_releases: self.capture_funding_release_references()?,
+            level_bans: self.level_bans.capture_snapshot(),
         })
     }
 
@@ -296,6 +303,12 @@ impl DecisionState {
             terminal_pending: ordered_map(s.terminal_pending)?,
             protection_takeovers: ordered_map(s.protection_takeovers)?,
             opposite_holds: s.opposite_holds.into_iter().collect(),
+            level_bans: crate::kernel::level_ban::LevelBanBook::restore_snapshot_checked(
+                s.level_bans,
+                usize::try_from(config.policies.entry.level_ban_cap).unwrap_or(usize::MAX),
+                at,
+            )
+            .map_err(refused)?,
             funding_releases: BTreeMap::new(),
             last_decision_at: s.last_decision_at,
         };

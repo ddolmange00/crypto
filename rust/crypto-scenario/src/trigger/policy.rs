@@ -60,6 +60,19 @@ pub struct EntryPolicy {
     /// remainder of every SCOUT leg TRIGGERED cancels is added once to the same campaign's
     /// CONFIRMATION budget (`crypto_campaign::reservation`). `false` = the v59/v60 arm (dropped).
     pub scout_budget_carry: bool,
+    /// `entry.one_campaign_per_side` (D-58 ①, `# unverified initial`): a NEW campaign's increase
+    /// is refused while a live (not closed) campaign holds the same `(symbol, side)`
+    /// (`SYMBOL_SIDE_OPEN`); adds go through that campaign's stages, legs and PYRAMID. `false` =
+    /// the v59/v60 arm.
+    pub one_campaign_per_side: bool,
+    /// `entry.broken_level_ban` (D-58 ②, `# unverified initial`): a campaign closed at a loss
+    /// through EMERGENCY · THESIS · STRUCTURE_STOP · SCOUT_UNCONFIRMED bans `(symbol, parent
+    /// level_id, side)` until an approach / touch from the opposite side or the level's expiry
+    /// (`LEVEL_BANNED`). `false` = the v59/v60 arm ("쿨다운 없음").
+    pub broken_level_ban: bool,
+    /// `entry.level_ban_cap` 512 bans (D-58 ②, `# unverified initial`): the checkpointed ban set
+    /// keeps at most this many, the oldest evicted (5 symbols × ~100 levels × 2 sides with room).
+    pub level_ban_cap: u32,
 }
 
 impl EntryPolicy {
@@ -75,6 +88,9 @@ impl EntryPolicy {
             quiet_idle_evidence: true,
             confirmation_pricing: ConfirmationPricing::Touch,
             scout_budget_carry: true,
+            one_campaign_per_side: true,
+            broken_level_ban: true,
+            level_ban_cap: 512,
         }
     }
 }
@@ -107,6 +123,9 @@ pub fn validate_entry_policy(policy: &EntryPolicy) -> Result<(), TriggerError> {
     ];
     if counts.contains(&0) {
         return fail("sweep window, k_trail and time boxes are at least one bar");
+    }
+    if policy.level_ban_cap == 0 {
+        return fail("entry.level_ban_cap >= 1");
     }
     Ok(())
 }

@@ -158,6 +158,8 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     // engine v61 (D-57) arms off.
     policies.entry.confirmation_pricing = crypto_scenario::trigger::ConfirmationPricing::Zone;
     policies.entry.scout_budget_carry = false;
+    policies.entry.one_campaign_per_side = false;
+    policies.entry.broken_level_ban = false;
 }
 
 /// The synthetic kernel's config (BTC spec from the MMR table, no recipes; one-leg SCOUT arm).
