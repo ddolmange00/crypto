@@ -793,3 +793,35 @@ fn partly_filled_touch_order_keeps_its_price() -> TestResult {
     assert_eq!(kept.order.resting_px(), Some(px(10_000)));
     Ok(())
 }
+
+/// v61 review #5: without a BOOK the first post of a touch order rests at the intent's limit
+/// (`cap_px`, the price its sizing `u` and room gate used), not at the m1-last-based touch; the
+/// next re-peg sits one tick inside the last trade.
+#[test]
+fn touch_order_first_post_without_book_rests_at_the_intent_limit() -> TestResult {
+    let clear = authority(2, KillMode::Clear)?;
+    let arms = book_arms();
+    let touch = LimitPolicy {
+        touch_peg: true,
+        ..limit_policy(Side::Long, px(10_050), px(10_100), at(10))
+    };
+    let order = long_order(Some(touch))?;
+    let run = |order: &WorkingOrder, now, quote| -> Fallible<LimitStep> {
+        Ok(order.evaluate_tick(
+            &tick(now, quote, &clear, &arms),
+            never_replan,
+            &FillPolicy::INITIAL,
+        )?)
+    };
+    let posted = run(&order, at(0), QuoteBasis::LastTrade(px(10_070)))?;
+    assert_eq!(posted.action, LimitAction::Post { px: px(10_050) });
+    let repegged = run(&posted.order, at(1), QuoteBasis::LastTrade(px(10_070)))?;
+    assert_eq!(
+        repegged.action,
+        LimitAction::Requote {
+            from: px(10_050),
+            to: px(10_069)
+        }
+    );
+    Ok(())
+}

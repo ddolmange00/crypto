@@ -428,6 +428,12 @@ impl WorkingOrder {
         if self.booked.0 > 0 {
             return Ok(self.resting_px);
         }
+        if self.state == OrderState::Approved && matches!(quote, QuoteBasis::LastTrade(_)) {
+            // v61 review #5: without a BOOK the first post rests at the intent's limit (`cap_px`
+            // of a touch intent), the price its sizing `u` and room gate used; later re-pegs sit
+            // one tick inside the last trade.
+            return Ok(Some(self.policy.cap_px));
+        }
         let px = match quote {
             QuoteBasis::Book(book) => {
                 let (bid, ask) = book.best_quote().ok_or(LimitError::IncoherentBook)?;
