@@ -22,7 +22,8 @@
 
 | 기호 | 뜻 |
 |---|---|
-| ✅ OK | 명세 규칙과 코드 동작이 일치한다. 코드 위치를 확인했다. 테스트 유무는 "시험" 열에 따로 적는다. |
+| ✅(직접) | 명세 규칙과 코드 동작이 일치하고, 작성자가 그 코드 범위를 직접 열어 확인했다(2026-10-13). |
+| ✅ OK | 명세 규칙과 코드 동작이 일치한다. 조사 에이전트가 file:line을 확인했고 작성자는 재열람하지 않았다. 테스트 유무는 "시험" 열에 따로 적는다. |
 | 🟡 부분 | 코드는 있으나 명세 본문과 어긋난다. 또는 조건 일부만 구현됐거나, 런타임 통합 시험이 없거나, 문서가 개정되지 않았다. |
 | ❌ 미구현 | 명세나 정민님 지시에 있는데 코드가 없다. |
 | ⚠ 결함 | 명세와 반대로 동작하거나, 결정 경로에서 버려진다. |
@@ -33,13 +34,13 @@
 - `v59 arm`: 커널 통합 시험 픽스처가 `apply_v59_strategy_arms`(`crypto-runtime/tests/kernel_fixture/mod.rs:151`)로 v59 정책에 고정되어 있다. 그래서 v60 기본값으로는 통합 시험이 돌지 않는다.
 - `없음`: 확인 범위에서 찾지 못했다.
 
-### 한눈 요약 (§2 규칙 108행 기준)
+### 한눈 요약 (§2 규칙 107행 기준)
 
 | 상태 | 행 수 | 뜻 |
 |---|---|---|
-| ✅ OK | 68 | 명세 = 코드. 이 중 일부는 "본문 미개정" 또는 "시험 없음" 주석이 붙어 있다 |
-| 🟡 부분 | 15 | 코드는 있으나 일부만 구현됐거나, 열지 않아 미확인이거나, 문서와 어긋난다 |
-| ⚠ 결함 | 12 | 명세와 반대로 동작하거나 결정 경로에서 버려진다(§4-1에 14건으로 정리) |
+| ✅ OK | 67 | 명세 = 코드. **작성자 직접 확인 12**(D-45·D-47·D-49·여지 게이트·이벤트 창·R0_plan·사다리·E_rt 래칫·T1 BREAK_FAIL·PYRAMID·D-52·kill genesis)와 **조사 에이전트 file:line 기준 55**로 나뉜다. 일부 행에는 "본문 미개정"·"시험 없음" 주석이 붙어 있다 |
+| 🟡 부분 | 16 | 코드는 있으나 일부만 구현됐거나, 열지 않아 미확인이거나, 문서와 어긋난다 |
+| ⚠ 결함 | 12 | 명세와 반대로 동작하거나 결정 경로에서 버려진다(§4-1에 14건으로 정리, 그중 7건 직접 확인) |
 | ❌ 미구현 | 10 | 지시나 명세에 있는데 코드가 없다(§4-2에 13건으로 정리) |
 | 🔶 결정 | 2(+§5 Q1~Q15) | 정민님 결정이 필요하다 |
 
@@ -110,7 +111,7 @@
 **설계 함의(제안 — STRATEGY 개정 필요).**
 1. **빈도.** 5심볼 × 단기 시나리오(15m·1H) × 구간 사이 매매(I-7)로 하루 20건 이상이 나와야 한다. 현행 D-32 하한(심볼당 월 1장)은 방향이 반대다(🔶 Q2).
 2. **거래당 E[R] > 0.** 점수 층(D-54)이 기대R < 0을 거른다. 다만 지금 특성 9개는 모두 봉에서만 나온다. I-2(데이터 전부 활용)를 반영해야 엣지가 생긴다(🔶 Q5).
-3. **이긴 자리에 크게 싣는다.** 확인 단계 미체결과 사다리 미체결 때문에 승자가 작게 담기는 구조를 고쳐야 한다(⚠-8). 승격·불타기 경로도 실제로 발동해야 한다. v59 재생에서 불타기는 0회였다.
+3. **이긴 자리에 크게 싣는다.** 확인 단계 미체결과 사다리 미체결 때문에 승자가 작게 담기는 구조를 고쳐야 한다(⚠-8). 승격·불타기 경로도 실제로 발동해야 한다. 09-29 재생(v59 이전 엔진)에서 불타기는 0회였다.
 4. **r_fraction·레버리지 정책**(🔶 Q6). 1%에서 일 10%를 내려면 10R/일이 필요하다. 2~3%면 3.3~5R/일이다. 대신 연속 10패 낙폭이 1%에서 −9.6%, 3%에서 −26%, 5%에서 −40%다.
 
 ---
@@ -154,10 +155,10 @@
 | 척도 A_s(sTF Wilder ATR14), ε = max(tick, 0.25·A_s) | S:293~305 | `crypto-map` 척도, `map.atr_period` 14 | ✅ OK | 미검색 |
 | **D-48 TF별 구간 폭**: 멤버 밴드 = 0.5·min(ATR_TF, 1.0·A_s), 뷰 ≤ 1.0·A_s(TfCapped) | D-48 S:79, PARAM S:1935 | `crypto-map/src/views.rs:44~61, 458~481` · `policy.rs:258~261` | ✅ OK(코드). 🟡 본문 OBS-04 7단계·불변식 "2·A_s + k·min_w"(S:299·329·334)·T62가 옛 기하 그대로다 | 있음 `views_width_d48.rs`, `views_width_absorption.rs::d48_caps_every_view_at_one_a_s…` |
 | 뷰 7단계(멤버 → 피로도 → 연결 → core_cap 분할 → 극점 밴드 → 겹침 → 신원) | S:313~330 | `views.rs` 빌드 | 🟡 단계 본문은 이번 대조에서 열지 않았다(§9) | `views_*` |
-| **D-45 blocking**: 자기 멤버에 TF ≥ max(sTF, D1) 스윙 피벗 2개 이상이거나 W1 스윙 1개 | D-45 S:76, 336~352 | `crypto-map/src/blocking.rs:437~467` · `policy.rs:205` min_htf_swings 2 | ✅ OK | 있음 `views_blocking_d45.rs`(이름만 확인) |
+| **D-45 blocking**: 자기 멤버에 TF ≥ max(sTF, D1) 스윙 피벗 2개 이상이거나 W1 스윙 1개 | D-45 S:76, 336~352 | `crypto-map/src/blocking.rs:437~467` · `policy.rs:205` min_htf_swings 2 | ✅(직접) | 있음 `views_blocking_d45.rs`(이름만 확인) |
 | 등급 MAJOR = D1+ 기간·피벗 ∨ (4H 멤버 ≥ 2 ∧ 반응 ≥ 1·ATR_4H) ∨ 부모 MAJOR | S:356 | `blocking.rs:135, 385~391` | ✅ OK | 미검색 |
 | 강도 = 순위 튜플. D-48 강도 열(최고 TF·TF별 멤버 수·스윙·기간·매물대)은 **표시만** | S:310 · D-48 | `crypto-map/src/views/strength.rs`, `producers/zone.rs:317~347`. 독자는 projection·snapshot뿐 | ✅ OK(명세대로 표시만). 🔶 Q1: 정민님 10-13 "띠마다 강도 다르게"를 판단에 넣을지 | 미검색 |
-| LSM 6상태·21행(L01~L21), 종가 대역, 형태(REJECT·SWEEP·DEPART·HOLD_SHAPE), departure_ok | S:388~458 | `crypto-map/src/lsm/mod.rs` · `policy.rs:472~488`(ε 0.25·arm 1.5·leave 2.0·accept 2·retest dwell 3·test dwell 12·shape 0.6·depart 1.0·band 0.15·sep_1m 3) | ✅ OK(수치 일치). 행 본문은 열지 않았다 | 있음 `lsm_transitions.rs` |
+| LSM 6상태·21행(L01~L21), 종가 대역, 형태(REJECT·SWEEP·DEPART·HOLD_SHAPE), departure_ok | S:388~458 | `crypto-map/src/lsm/mod.rs` · `policy.rs:472~488`(ε 0.25·arm 1.5·leave 2.0·accept 2·retest dwell 3·test dwell 12·shape 0.6·depart 1.0·band 0.15·sep_1m 3) | 🟡 수치는 일치. 전이 행 본문은 열지 않아 미확인 | 있음 `lsm_transitions.rs` |
 | 접근 성격 ORDERLY/PANIC은 R05 전까지 기록만 | S:474 | `policy.rs:461` 독자 없음 | ✅ OK(명세대로 기록만) | — |
 
 ### 2-3. 추세·레짐 (STATE-01~04)
@@ -180,13 +181,13 @@
 |---|---|---|---|---|
 | 4종 짝: a = ABOVE → SB(지지 반등 롱) ↔ SX(지지 이탈 숏), a = BELOW → RF(저항 거부 숏) ↔ RB(저항 돌파 롱) | D-15 S:617~621 | `book/create.rs:164~236`(짝 kind) | ✅ OK | `scenario_book.rs` |
 | 변형 SB-R/S/F · SX-A/C · RB-R/C · RF-R/U/F, RB-C·SX-C 비활성 | S:626~637 D-31 | `cards` 변형 | ✅ OK | 미검색 |
-| **D-47 앵커 = 닿은 뷰**(blocking은 T1·T2·room에만) | D-47 S:78 | `create.rs:213~219` · `crypto-map/src/targets.rs:54~64` AnchorRule::TouchedView | ✅ OK(코드). 🟡 본문 생성 조건 ①(S:644)·OBS-04(S:364)·N1(S:858)이 옛 규칙 그대로 | 있음 `views_targets.rs`, `scenario_book.rs` N1(D-47 단언) |
-| **D-49 분 단위 장전**: 마감이 없어도 APPROACH/TOUCH가 있는 레인은 그 분에 카드 생성(직전 마감 PIT 맥락). 반대편으로 넘어간 접촉은 마감까지 대기 | D-49 S:80 | `driver/kernel_api.rs:164~200` · `kernel/symbol.rs:741~754` · `driver/step.rs:193~295` build_minute_parts | ✅ OK(코드, 11일 재생에서 카드 35 → 1,108로 작동 확인) | ❌ **커널 시험 없음** |
+| **D-47 앵커 = 닿은 뷰**(blocking은 T1·T2·room에만) | D-47 S:78 | `create.rs:213~219` · `crypto-map/src/targets.rs:54~64` AnchorRule::TouchedView | ✅(직접). 🟡 본문 생성 조건 ①(S:644)·OBS-04(S:364)·N1(S:858)이 옛 규칙 그대로 | 있음 `views_targets.rs`, `scenario_book.rs` N1(D-47 단언) |
+| **D-49 분 단위 장전**: 마감이 없어도 APPROACH/TOUCH가 있는 레인은 그 분에 카드 생성(직전 마감 PIT 맥락). 반대편으로 넘어간 접촉은 마감까지 대기 | D-49 S:80 | `driver/kernel_api.rs:164~200` · `kernel/symbol.rs:741~754` · `driver/step.rs:193~295` build_minute_parts | ✅(직접) 11일 재생에서 카드 35 → 1,108로 작동 확인 | ❌ **커널 시험 없음** |
 | 생성 조건 ①~⑧(활성 레벨·T1·여지·E/I 순서·READY·중복 키·rank·CORE5) | S:641~657 | `create.rs:70~80, 128~161, 298~394` | ✅ OK | 미검색 |
 | 중복 키 (symbol, level_id, side, branch). 열린 카드와 살아 있는 캠페인 모두 검사 | S:641 ⑥ | `create.rs:128~161`(부모 level_id 기준) | ✅ OK | 미검색 |
 | T1 = 앵커 너머 다음 blocking(앵커에 붙은 0.25·A_s 조각은 건너뜀), T2 = 다음 blocking, 없으면 BLUE_SKY | S:365~369 · D-51 NEXT_BLOCKING | `targets.rs:299~362, 403~495` | ✅ OK | 🟡 NEXT_BLOCKING 전용 시험 없음. 기존 시험은 NearestBlocking으로 고정했고, NextZone 시험만 있다 |
 | D-51 패키지 `target = NEXT_ZONE`: 2R 이상 떨어진 아무 뷰, 단 실제 장애물보다 멀지 않게 | D-51 S:82 | `targets.rs` NEXT_ZONE_MIN_REWARD 2.0 · STOP_BUFFER 0.25 · CONTIGUOUS_GAP 0.25(상수, config 밖) | ✅ OK. 🟡 상수가 하드코딩 | 있음 `views_targets_t1.rs`(NextZone) |
-| 여지 게이트 net_room_r = (target − cost)/u ≥ room_min_r[정렬] ∧ target ≥ 3·cost | S:775~788 D-17·D-24 | `room_gate.rs:103~151` · `risk_geometry.rs:202~344` | ✅ OK | 미검색 |
+| 여지 게이트 net_room_r = (target − cost)/u ≥ room_min_r[정렬] ∧ target ≥ 3·cost | S:775~788 D-17·D-24 | `room_gate.rs:103~151` · `risk_geometry.rs:202~344` | ✅(직접) | 미검색 |
 | 패키지 min_room_r(1.2)은 문턱을 조이기만 함 | 패키지 limits | 카드 생성 `create.rs:357~366` ✅ · intent `trigger.rs:422~433` ✅ · **사이징 재게이트 `entry/sizing.rs:170`은 정렬 문턱 0.8/1.0을 그대로 씀** | ⚠ 결함(직접 확인): 사다리 깊은 다리와 단계 재게이트가 패키지 바닥보다 낮은 문턱으로 통과한다 | 없음 |
 | TTL: 정책 15m 24 · 1H 24 · 4H 30봉, 패키지 min | S:681, 1899 | `create.rs:395` · `lifecycle.rs:54~84` | ✅ OK. 🟡 SHORT_* TTL 12의 단위가 M15 레인에서 "12 × 15분 = 3시간"이라는 것이 문서에 없다 | 미검색 |
 | 수명 CREATED → ARMED → TRIGGERED → CLOSED/INVALIDATED/EXPIRED, 짝 발화 + 미체결이면 INVALIDATED(PAIR) | S:669~686 | `lifecycle.rs:204~250` | ✅ OK | 미검색 |
@@ -207,7 +208,7 @@
 | CONFIRMATION = TRIGGERED(HELD ∨ 반대 BREAK_FAIL/ACCEPT) 1 sTF봉 | S:735~736 | `trigger/confirm.rs`(열지 않음, doc 근거) · `entry/trigger.rs:166~222` | 🟡 본문 미확인 | 미검색 |
 | CONVICTION = 새 k_trail(2) 스윙이 I 너머 ∧ build zone [hi, hi + 0.5·A_s] | S:737 | `trigger/mod.rs:16~17`(doc) | 🟡 본문 미확인 | 미검색 |
 | 단계마다 실제 지정가로 여지 게이트 재검사, 실패하면 SKIPPED | S:740 T67 | `intent.rs:346~366` | ✅ OK(위 사이징 문턱 결함 제외) | 미검색 |
-| 이벤트 창 CPI·NFP·PCE −5/+15분, FOMC −15/+30분에는 증가 0, 사건은 소비하지 않음 | D-30 S:836~838 | `entry/trigger.rs:358~367` · `effects/orders.rs:490~493` · `manage/facts.rs:137` | ✅ OK | 있음 `event_window_kernel.rs` |
+| 이벤트 창 CPI·NFP·PCE −5/+15분, FOMC −15/+30분에는 증가 0, 사건은 소비하지 않음 | D-30 S:836~838 | `entry/trigger.rs:358~367` · `effects/orders.rs:490~493` · `manage/facts.rs:137` | ✅(직접) | 있음 `event_window_kernel.rs` |
 | **P2 역추세 CHoCH 확인 트리거**("하락추세 지지 → 지켜보다 롱") | 정민님 10-13 I-8 · v60 §6-3 | 트리거 문법에 CHoCH 없음. 점수 특성(+0.4)으로만 존재 | ❌ 미구현(제안) | — |
 | **P3 이탈 후 되돌림 숏**("휩쏘 반등 때 숏") | I-8 | 없음 | ❌ 미구현(제안) | — |
 | **P5 돌파 = RVOL ≥ 1.5 ∧ CVD 동조** | I-8 "거래량 매우 중요" | RVOL은 점수 특성만(돌파 가중 +0.4). CVD 없음 | 🟡 부분(점수만) / ❌ 트리거 | — |
@@ -233,10 +234,10 @@
 | 규칙 | 명세 | 코드 | 상태 | 시험 |
 |---|---|---|---|---|
 | Equity_snapshot = init + Σ실현 − 수수료 + 펀딩 + min(0, Σ미실현) | S:1420~1424 | `campaign/mod.rs:69~110` | 🟡 미실현을 **마크가 아니라 마지막 1m 종가**로 계산(:91~95) | 미검색 |
-| R0_plan = 1% × Equity × m_align × m_rank(× 점수 등급), 캠페인 동안 불변 | S:1383 D-18 | `entry/sizing.rs:88~99` · `crypto-campaign/src/sizing/mod.rs:101~128` | ✅ OK(등급 포함). 🔶 Q3·Q6 | 미검색 |
+| R0_plan = 1% × Equity × m_align × m_rank(× 점수 등급), 캠페인 동안 불변 | S:1383 D-18 | `entry/sizing.rs:88~99` · `crypto-campaign/src/sizing/mod.rs:101~128` | ✅(직접, 등급 포함). 🔶 Q3·Q6 | 미검색 |
 | u(P) = \|P−E\| + slip + f_m·P + f_t·E, q = floor_step(R0 × s / u), R_filled ≤ R0 | S:1381~1385 | `sizing/mod.rs:342~401` | ✅ OK | 있음 `scout_ladder.rs::ladder_leg_risks_at_e_sum_to_the_scout_budget` |
 | 단계 배분 40/35/25, SECONDARY는 SCOUT 0(재배분 없음), 미체결 예산 이월 금지(T83) | S:1393 | 위 | ✅ OK | 미검색 |
-| **D-53 SCOUT 사다리 3다리 30/30/40**, 다리 2·3은 구간 안 무효화 쪽 고정 지정가, AGAINST는 1다리, TRIGGERED이면 남은 다리 취소 | D-53 | `entry/trigger.rs:546~580` · `intent/ladder.rs:51~169` · 기본 `ScoutLadder::INITIAL`(`cards/policy.rs:381`) | ✅ OK(v60에서 **켜져 있음**, 재생에서 다리 3개 게시 확인). 🟡 정책 주석(`policy.rs:262`)과 STRATEGY D-53 행·§0-3은 "v61 후보, v60 1다리"라고 적혀 있다 | 있음(크레이트 시험 10개). ❌ 커널 통합 시험 없음 |
+| **D-53 SCOUT 사다리 3다리 30/30/40**, 다리 2·3은 구간 안 무효화 쪽 고정 지정가, AGAINST는 1다리, TRIGGERED이면 남은 다리 취소 | D-53 | `entry/trigger.rs:546~580` · `intent/ladder.rs:51~169` · 기본 `ScoutLadder::INITIAL`(`cards/policy.rs:381`) | ✅(직접) v60에서 **켜져 있음**. AGAINST → SINGLE(`intent/ladder.rs:167`). 재생에서 다리 3개 게시를 확인했다. 🟡 정책 주석(`policy.rs:262`)과 STRATEGY D-53 행·§0-3은 "v61 후보, v60 1다리"라고 적혀 있다 | 있음(크레이트 시험 10개). ❌ 커널 통합 시험 없음 |
 | 최소수량·MIN_NOTIONAL 미달 다리는 폐기 | S:766 | `sizing/mod.rs` drop | ✅ OK | 미검색 |
 | 레버리지 L* = min(10, 청산가가 E_rt + stress_slip + 0.5·A_s 바깥에 남는 최고 정수), ISOLATED | S:829, 1416 | `crypto-campaign/src/feasibility/mod.rs:7~14, 428~447` · `entry/sizing.rs:214~238` | ✅ OK | 미검색 |
 | Σ증거금 + 수수료 ≤ Equity, 넘치면 CAPACITY_RANKED_OUT(admission key 탐욕) | S:827 | `approval/allocate.rs:159~217` | ✅ OK | 있음 `approval.rs` |
@@ -262,13 +263,13 @@
 | R0 회계 불일치 → PROTECT_ONLY | S:1136 | `manage/input.rs:130, 143`이 `accounting = Consistent`·`fingerprint = Identical`을 상수로 넘김 | ⚠ 발동 불가(죽은 행) | 없음 |
 | **R4 보호 미확인 ≥ 5분 → EXIT** | S:1136 R4 | `manage/input.rs:134~135` `unprotected_since = opened_at`(직접 확인) | ⚠ 결함: 오래된 캠페인이 DEGRADED가 되면 즉시 5분 초과로 판정돼 Emergency 청산된다(코드 추론, 실행 미확인) | 없음 |
 | R16 BUILD(CONVICTION 단계 구축) | S:1205 | `ManageInput.advance.build_stage`가 항상 None(doc 근거) | ⚠ 죽은 행(미확인) | 없음 |
-| MGMT-02 T1 매트릭스: 첫 체결 때 TACTICAL 몫(1 − runner = 0.4/0.6/1.0)을 T_near + 0.10·A에 resting, REJECT → 규칙 C, ACCEPT → S = T.lo − ε·REPLAN, BREAK_FAIL → WITH 50%·그 외 100% | S:1187~1198 D-25·26 | `manage/cells.rs:19~222` · `matrix.rs:64~265` | ✅ OK. 🟡 NearReject 가격은 `best_opposite = None`이라 늘 고정 floor, 다중 구역 ACCEPT는 미사용(`manage/input.rs:244, 246`) | 미검색 |
-| 보호 2선: S_close(sTF 종가) 래칫 = 새 k_trail 스윙 − ε, E_rt = S_close − max(0.1·A_pin, tick), no-retreat, 시간·R·MFE 래칫 없음 | D-2 · D-44 S:749, 1245~1253 | `ratchet/mod.rs:7~37` · `manage/mod.rs:387~437` | ✅ OK(코드 = D-44 0.1). 🟡 본문 여러 곳(S:885·902·919·936·1051·1246·3115)은 0.5 그대로 | 있음 `ratchet.rs` |
+| MGMT-02 T1 매트릭스: 첫 체결 때 TACTICAL 몫(1 − runner = 0.4/0.6/1.0)을 T_near + 0.10·A에 resting, REJECT → 규칙 C, ACCEPT → S = T.lo − ε·REPLAN, BREAK_FAIL → WITH 50%·그 외 100% | S:1187~1198 D-25·26 | `manage/cells.rs:19~222` · `matrix.rs:64~265` | ✅(직접 일부: BREAK_FAIL은 WITH면 절반, 그 외 전량, `cells.rs:200~211`). 🟡 NearReject 가격은 `best_opposite = None`이라 늘 고정 floor, 다중 구역 ACCEPT는 미사용(`manage/input.rs:244, 246`) | 미검색 |
+| 보호 2선: S_close(sTF 종가) 래칫 = 새 k_trail 스윙 − ε, E_rt = S_close − max(0.1·A_pin, tick), no-retreat, 시간·R·MFE 래칫 없음 | D-2 · D-44 S:749, 1245~1253 | `ratchet/mod.rs:7~37` · `manage/mod.rs:387~437` · `cards/policy.rs:357` emergency_m = 0.10 | ✅(직접) 코드 = D-44 0.1. 🟡 `ratchet/mod.rs:82` 필드 주석은 "(0.5)"로 남아 있다. 🟡 본문 여러 곳(S:885·902·919·936·1051·1246·3115)은 0.5 그대로 | 있음 `ratchet.rs` |
 | 청산 사유 표기 | MGMT-06 S:1272 | E_rt 체결은 이익 중 추적이어도 전부 `ExitReason::Emergency`로 기록(`kernel/protection.rs:556, 567`, 직접 확인) | ⚠ 결함(표기): 재생에서 EMERGENCY 54건에는 추적 이익 청산(+$108 등)이 섞여 있다. 사유 구분(예: `TRAIL_STOP`)이 필요하다 | 없음 |
 | BE 자동 이동 | D-25 규칙 C(BE는 절제 arm ⑦B) · v60 §7-2 "T1 뒤 평단+비용"(제안) | `ratchet/breakeven.rs:33` net_breakeven_line은 golden 시험에서만 호출 | ✅ OK(명세대로 자동 BE 없음). 🔶 Q14 | — |
-| PYRAMID 적격: (WITH ∨ 승격) ∧ 이익 ∧ ¬EXHAUSTED ∧ 보호됨 ∧ n < 2, 레이어 위험 ≤ 0.5·R_filled·0.5^(n−1) | S:1211~1218 | `reservation/pyramid_limit.rs:85~130` | ✅ OK | 있음 `kernel_pyramid.rs`, `pyramid.rs` |
+| PYRAMID 적격: (WITH ∨ 승격) ∧ 이익 ∧ ¬EXHAUSTED ∧ 보호됨 ∧ n < 2, 레이어 위험 ≤ 0.5·R_filled·0.5^(n−1) | S:1211~1218 | `reservation/pyramid_limit.rs:85~141` | ✅(직접) 적격 조건 전부와 레이어 상한 `add_risk_r × R_filled × decay^(n−1)` | 있음 `kernel_pyramid.rs`, `pyramid.rs` |
 | 승격 PROMOTE: T ACCEPT ∧ 진입 NEUTRAL → 지금 WITH ∧ 러너 > 0 | S:1261 | `manage/changes.rs`(열지 않음) | 🟡 미확인 | 미검색 |
-| **D-52 시간손절 없음**, 체크포인트 발동 = 비용 ≥ 0.25·R0 ∨ BREAK_VOID ∨ CRITICAL 텍스트 | D-52 | `checkpoint/mod.rs:278~371` `time_horizon = false` · `manage/checkpoint.rs:40~130` | ✅ OK. 🟡 MGMT-07 채택표 "타임스톱 채택"(S:1316)·§20-5 본문이 미개정. R8 SCOUT_UNCONFIRMED(TTL 기반 청산)는 남아 있다 | 있음 `checkpoint.rs::d52_default_policy_has_no_time_fired_checkpoint` |
+| **D-52 시간손절 없음**, 체크포인트 발동 = 비용 ≥ 0.25·R0 ∨ BREAK_VOID ∨ CRITICAL 텍스트 | D-52 | `checkpoint/mod.rs:278~371` `time_horizon = false`(:86, :292) · `manage/checkpoint.rs:40~130` | ✅(직접). 🟡 MGMT-07 채택표 "타임스톱 채택"(S:1316)·§20-5 본문이 미개정. R8 SCOUT_UNCONFIRMED(TTL 기반 청산)는 남아 있다 | 있음 `checkpoint.rs::d52_default_policy_has_no_time_fired_checkpoint` |
 | 증가 차단(degrade): RF3/RF4/RF6 CONFLICTING, 정렬 하향, room 재검 실패 → 증가 차단 + R18 HOLD | D-38 · MGMT | `manage/facts.rs:262~312` · `rows.rs:54~63, 438~443` | ✅ OK | 미검색 |
 | 진입 중 실시간 데이터를 관리에 사용(09-05 지시) | I-2 | 위 증가 차단만 있음. 청산·축소에는 미사용 | ❌ 미구현(제안) | — |
 
@@ -285,7 +286,7 @@
 
 | 규칙 | 명세 | 코드 | 상태 | 시험 |
 |---|---|---|---|---|
-| genesis = KILL_ENTRIES. 감축·보호는 허용, 해제는 정민님만 | D-28 · AGENTS §1 | `crypto-domain/src/authority.rs:30~32, 69~73` · `approval/gate.rs:140~148` | ✅ OK | 있음 |
+| genesis = KILL_ENTRIES. 감축·보호는 허용, 해제는 정민님만 | D-28 · AGENTS §1 | `crypto-domain/src/authority.rs:30~32, 69~73` · `approval/gate.rs:140~148` | ✅(직접) genesis = Entries, epoch 1 | 있음 |
 | Wallet = 초기 + 실현 − 수수료 + 서명 펀딩, Equity = Wallet + 미실현@mark | S:1638~1642 | `booking.rs:532~585`(종료 이전) · equity는 위 🟡 | 🟡 미실현 기준가 | 미검색 |
 | 펀딩 정산 00/08/16 UTC, 추정 없으면 0.01%/8h | S:3147 | `kernel/funding.rs`(열지 않음) | 🟡 미확인 | 미검색 |
 | 원장: append-only 해시 체인, 행 ≤ 16KB, 1GB 경보 | A:275, 678~694 | `kernel/mod.rs` ledger.submit | ✅ OK. 🟡 D-55 2차 뒤 하루 증가량 미측정 | — |
