@@ -107,6 +107,17 @@ fn h1_swing_next_to_a_d1_level_stays_its_own_view() -> TestResult {
     let merged = v59_set.views[0].compute_strength(read);
     assert_eq!((merged.top_tf, merged.d1, merged.h1), (Some(Tf::D1), 1, 1));
     assert_eq!((merged.parents, merged.parents_read), (2, 2));
+    // D-66: the facts a card pins at creation (top member TF, members, swing members).
+    let pinned = set.views[0].read_anchor_strength().ok_or("D1 view facts")?;
+    let pinned = (pinned.top_tf, pinned.members, pinned.swing_members);
+    assert_eq!(pinned, (Tf::D1, 1, 1));
+    let blob = v59_set.views[0]
+        .read_anchor_strength()
+        .ok_or("v59 view facts")?;
+    assert_eq!(
+        (blob.top_tf, blob.members, blob.swing_members),
+        (Tf::D1, 2, 2)
+    );
     Ok(())
 }
 

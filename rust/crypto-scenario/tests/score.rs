@@ -2,14 +2,15 @@
 //! deterministic feature readers (session_20261013_pro_pipeline_v60.md §8).
 use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
 use crypto_domain::num::{Px, Rate, Ts, Vol};
-use crypto_domain::scenario::{CardKind, CardVariant};
+use crypto_domain::scenario::{AnchorStrength, CardKind, CardVariant};
 use crypto_domain::symbol::{Side, Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Direction, MapBias};
 use crypto_domain::trigger::TriggerEventKind;
 use crypto_scenario::score::{
     DvolPolicy, ExternalReadings, Playbook, Regime, ScoreFeatures, ScoreInput, ScorePolicy,
-    SizeTier, classify_playbook, compute_scaled_weight, evaluate_regime, evaluate_score,
+    SizeTier, StrengthPolicy, ZoneStrength, classify_playbook, classify_strength,
+    compute_scaled_weight, evaluate_regime, evaluate_score,
 };
 use crypto_scenario::trigger::TriggerBar;
 
@@ -99,6 +100,8 @@ fn input<'a>(m15: &'a [TriggerBar], m5: &'a [TriggerBar], room: f64) -> ScoreInp
         episode_start: Ts(T0),
         external: ExternalReadings::default(),
         dvol_change_24h: None,
+        stf: Tf::H1,
+        anchor_strength: None,
     }
 }
 
@@ -552,4 +555,79 @@ fn d64_scaled_weights_round_half_away_from_zero() {
             "{weight} × {multiplier}"
         );
     }
+}
+
+fn anchor(top_tf: Tf, members: u32, swing_members: u32) -> Option<AnchorStrength> {
+    Some(AnchorStrength {
+        top_tf,
+        members,
+        swing_members,
+    })
+}
+
+/// D-66 classes: strong = top TF ≥ D1 or ≥ 3 swing members; weak = top TF ≤ sTF and ≤ 1 member;
+/// else medium.
+#[test]
+fn d66_strength_classification_table() -> TestResult {
+    let rule = StrengthPolicy::INITIAL;
+    for (top_tf, members, swings, stf, expected) in [
+        (Tf::D1, 1, 0, Tf::H1, ZoneStrength::Strong),
+        (Tf::W1, 2, 0, Tf::H4, ZoneStrength::Strong),
+        (Tf::H1, 3, 3, Tf::H1, ZoneStrength::Strong),
+        (Tf::H1, 1, 1, Tf::H1, ZoneStrength::Weak),
+        (Tf::H1, 1, 0, Tf::H4, ZoneStrength::Weak),
+        (Tf::M15, 1, 1, Tf::M15, ZoneStrength::Weak),
+        (Tf::H1, 2, 2, Tf::H1, ZoneStrength::Medium),
+        (Tf::H4, 1, 1, Tf::H1, ZoneStrength::Medium),
+        (Tf::H4, 2, 2, Tf::H4, ZoneStrength::Medium),
+    ] {
+        let facts = anchor(top_tf, members, swings).ok_or("facts")?;
+        assert_eq!(
+            classify_strength(&facts, stf, &rule),
+            expected,
+            "{top_tf:?} m{members} s{swings} on {stf:?}"
+        );
+    }
+    Ok(())
+}
+
+/// D-66 feature: rejection playbooks strong +1 · weak −1; Breakout inverts (breaking a strong zone
+/// −1, a weak one +1); medium, missing facts and the V60 arm read 0; V61 weights 10/10/10/15.
+#[test]
+fn d66_strength_feature_inverts_for_breakouts() -> TestResult {
+    let m15 = flat_m15(6, 100, 100.0)?;
+    let strong = anchor(Tf::D1, 4, 3);
+    let weak = anchor(Tf::H1, 1, 1);
+    let medium = anchor(Tf::H4, 2, 1);
+    for (playbook, side) in [
+        (Playbook::TrendPullback, Side::Long),
+        (Playbook::CounterTrend, Side::Short),
+        (Playbook::FailedBreak, Side::Long),
+        (Playbook::Breakout, Side::Long),
+        (Playbook::Breakout, Side::Short),
+    ] {
+        let sign = if playbook == Playbook::Breakout { -1 } else { 1 };
+        for (facts, expected) in [(strong, sign), (weak, -sign), (medium, 0), (None, 0)] {
+            let mut setup = input(&m15, &[], 1.5);
+            shape(&mut setup, playbook, side);
+            setup.anchor_strength = facts;
+            assert_eq!(
+                read_v61(&setup, playbook).strength,
+                expected,
+                "{playbook:?} {side:?} {facts:?}"
+            );
+            assert_eq!(evaluate_score(&setup, &ScorePolicy::V60).features.strength, 0);
+        }
+    }
+    let weights = ScorePolicy::V61;
+    assert_eq!(
+        (
+            weights.trend_pullback.strength,
+            weights.counter_trend.strength,
+            weights.failed_break.strength,
+            weights.breakout.strength
+        ),
+        (10, 10, 10, 15)
+    );
+    Ok(())
 }

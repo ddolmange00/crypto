@@ -135,9 +135,9 @@ pub(super) fn apply_external_features(
 ) {
     features.oi = read_oi(readings, side, playbook, thresholds);
     features.funding = read_funding(readings, side, thresholds);
-    features.cvd = readings
-        .cvd_ratio_1h
-        .map_or(0, |ratio| read_band(signed(side, ratio.0), thresholds.cvd_ratio));
+    features.cvd = readings.cvd_ratio_1h.map_or(0, |ratio| {
+        read_band(signed(side, ratio.0), thresholds.cvd_ratio)
+    });
     features.crowd = read_crowd(readings, side, thresholds);
     features.rs = match (symbol, readings.rs_24h) {
         (Symbol::BTC, _) | (_, None) => 0,

@@ -74,6 +74,7 @@ pub const UNIT_MULTIPLIERS: PlaybookWeights = PlaybookWeights {
     cvd: 100,
     crowd: 100,
     rs: 100,
+    strength: 100,
 };
 
 /// D-64 Trend: trend ×1.5 · overextended ×0.5 · crowd ×0.5 (every playbook).

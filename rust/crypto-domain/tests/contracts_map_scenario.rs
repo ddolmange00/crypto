@@ -258,6 +258,7 @@ fn card_fields(kind: CardKind, variant: CardVariant, side: Side) -> ScenarioCard
             hi: Px(7_747_740_000_000),
         },
         pinned_geometry: None,
+        anchor_strength: None,
         stages: vec![
             EntryStage::Scout,
             EntryStage::Confirmation,

@@ -9,9 +9,9 @@ use crypto_domain::ids::{
 use crypto_domain::level::{EpisodeGeom, EpisodeGeomFields, StructuralRole};
 use crypto_domain::num::{Px, Rate, Ts};
 use crypto_domain::scenario::{
-    CardKind, CardPin, CardTag, CardVariant, EntryStage, EvidenceItem, EvidenceSource,
-    EvidenceStance, FirstTargetRef, ScenarioCard, ScenarioCardFields, ScenarioLifecycle,
-    SecondTarget, Targets, ZoneBand,
+    AnchorStrength, CardKind, CardPin, CardTag, CardVariant, EntryStage, EvidenceItem,
+    EvidenceSource, EvidenceStance, FirstTargetRef, ScenarioCard, ScenarioCardFields,
+    ScenarioLifecycle, SecondTarget, Targets, ZoneBand,
 };
 use crypto_domain::snapshot::{EpisodeGeomSnapshot, ScenarioCardSnapshot, SnapshotLimits};
 use crypto_domain::strategy::{PackageKey, Primitive};
@@ -114,6 +114,11 @@ fn card(score: f64) -> Fallible<ScenarioCard> {
             hi: Px(120),
         },
         pinned_geometry: Some(geometry(f64::from_bits(1.0_f64.to_bits() + 1))?),
+        anchor_strength: Some(AnchorStrength {
+            top_tf: Tf::D1,
+            members: 3,
+            swing_members: 2,
+        }),
         stages: vec![EntryStage::Scout, EntryStage::Conviction],
         thesis_px: Px(95),
         emergency_px: Px(90),
@@ -337,5 +342,24 @@ fn checkpoint_decode_rejects_unknown_fields_malformed_bits_and_ids() -> Fallible
     let mut candidate = valid;
     candidate["pinned_geometry"]["unknown"] = serde_json::json!(1);
     assert!(serde_json::from_value::<ScenarioCardSnapshot>(candidate).is_err());
+    Ok(())
+}
+
+/// D-66: a card snapshot written before engine v61 (no `anchor_strength`) decodes as `None`, and
+/// a `None` field is not serialized, so earlier checkpoint bytes are unchanged.
+#[test]
+fn anchor_strength_is_optional_in_card_snapshots() -> Fallible<()> {
+    let original = card(1.5)?;
+    let snapshot = ScenarioCardSnapshot::capture(&original);
+    let mut json = serde_json::to_value(&snapshot)?;
+    assert_eq!(json["anchor_strength"]["top_tf"], serde_json::json!("D1"));
+    json.as_object_mut()
+        .ok_or("snapshot object")?
+        .remove("anchor_strength");
+    let older: ScenarioCardSnapshot = serde_json::from_value(json)?;
+    let restored = older.restore_checked_with_limits(LIMITS)?;
+    assert_eq!(restored.anchor_strength, None);
+    let rewritten = serde_json::to_value(ScenarioCardSnapshot::capture(&restored))?;
+    assert!(rewritten.get("anchor_strength").is_none());
     Ok(())
 }

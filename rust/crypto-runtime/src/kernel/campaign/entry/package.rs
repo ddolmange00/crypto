@@ -303,6 +303,8 @@ impl StepCampaign<'_> {
                     episode_start: candidate.ctx.episode_start,
                     external,
                     dvol_change_24h,
+                    stf: card.scenario_tf,
+                    anchor_strength: card.anchor_strength,
                 };
                 let reading = crypto_scenario::score::evaluate_score(
                     &input,

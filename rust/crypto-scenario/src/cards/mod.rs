@@ -29,8 +29,8 @@ use crypto_domain::ids::{TouchId, ViewId};
 use crypto_domain::level::{EpisodeGeom, StructuralRole};
 use crypto_domain::num::{NumError, Px, Rate, Ts};
 use crypto_domain::scenario::{
-    CardKind, CardPin, CardTag, CardVariant, EntryStage, EvidenceItem, FirstTargetRef,
-    ScenarioCard, ScenarioCardFields, ScenarioLifecycle, Targets, ZoneBand,
+    AnchorStrength, CardKind, CardPin, CardTag, CardVariant, EntryStage, EvidenceItem,
+    FirstTargetRef, ScenarioCard, ScenarioCardFields, ScenarioLifecycle, Targets, ZoneBand,
 };
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::time::Tf;
@@ -204,6 +204,8 @@ pub struct CardSeed<'a> {
     pub map_bias_source: MapBiasSource,
     pub rank: Rank,
     pub anchor: AnchorGeometry,
+    /// D-66 anchor-view strength facts at creation (`card.anchor_strength`).
+    pub anchor_strength: Option<AnchorStrength>,
     pub targets: &'a TargetGeometry,
     pub sweep: Option<Px>,
     pub terms: CostTerms,
@@ -319,6 +321,7 @@ pub fn build_card(seed: &CardSeed<'_>, policy: &ScenarioPolicy) -> Result<CardBu
             hi: seed.anchor.hi,
         },
         pinned_geometry: seed.touch.map(|(_, geom)| geom),
+        anchor_strength: seed.anchor_strength,
         stages: plan_stages(seed.scout, conviction),
         thesis_px: gate.thesis_px,
         emergency_px: gate.emergency_px,

@@ -170,6 +170,20 @@ pub struct ZoneBand {
     pub hi: Px,
 }
 
+/// D-66 (engine v61) strength facts of the card's anchor view, pinned at creation like
+/// `anchor_zone` (D-60: never re-looked up in the current views): the highest member TF and the
+/// member counts. Display and score only (D-48), never a gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnchorStrength {
+    /// Highest member TF of the view.
+    pub top_tf: Tf,
+    /// Members of the view (every producer).
+    pub members: u32,
+    /// Confirmed swing-pivot members (OBS-03 #1).
+    pub swing_members: u32,
+}
+
 /// `T2 | BLUE_SKY` (SC-CORE 생성 조건 ②).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -326,6 +340,11 @@ pub struct ScenarioCardFields {
     pub anchor_zone: ZoneBand,
     /// Episode geometry frozen at TOUCH (OBS-05); `None` while the level is not yet touched.
     pub pinned_geometry: Option<EpisodeGeom>,
+    /// D-66 anchor-view strength at creation; `None` for cards created before engine v61, with
+    /// `card.anchor_strength` off, or when the view was not in the set. Not serialized when
+    /// `None`, so earlier records keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_strength: Option<AnchorStrength>,
     pub stages: Vec<EntryStage>,
     /// Thesis line I.
     pub thesis_px: Px,
@@ -395,6 +414,13 @@ fn check_scenario_card(fields: &ScenarioCardFields) -> Result<(), ContractError>
             .is_none_or(|probability| (0..=E8).contains(&probability.0)),
         OBJECT,
         "calibrated_probability in [0, 1]",
+    )?;
+    ensure(
+        fields
+            .anchor_strength
+            .is_none_or(|s| s.members > 0 && s.swing_members <= s.members),
+        OBJECT,
+        "anchor strength: at least one member, swing members within the members (D-66)",
     )?;
     ensure(
         fields.pinned_geometry.is_some() == fields.touch_id.is_some(),

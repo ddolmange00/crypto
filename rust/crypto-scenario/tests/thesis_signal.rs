@@ -166,6 +166,7 @@ fn card(kind: CardKind, pinned: Option<EpisodeGeom>) -> Fallible<ScenarioCard> {
             hi: px(10_100),
         },
         pinned_geometry: pinned,
+        anchor_strength: None,
         stages: vec![EntryStage::Confirmation],
         thesis_px,
         emergency_px,

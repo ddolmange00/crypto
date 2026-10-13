@@ -56,7 +56,11 @@ fn price_change_reads_closed_bars_only_within_tolerance() -> TestResult {
     // The bar opening at T0 + 4h closes at T0 + 4h15m (close 116); 4 h before, close 100.
     let at = Ts(T0 + 4 * HOUR + 15 * MIN);
     let change = compute_price_change(&bars, at, POLICY.change_window, POLICY.price_tolerance);
-    assert_eq!(change, Some(Rate(16_000_000)), "+16 % at the exact close (edge included)");
+    assert_eq!(
+        change,
+        Some(Rate(16_000_000)),
+        "+16 % at the exact close (edge included)"
+    );
     // One µs earlier the 116 bar is not closed: the newest closed is 115, the reference 99 is
     // before the first bar → the start end is missing.
     let early = Ts(at.0 - 1);
@@ -98,7 +102,11 @@ fn funding_ignores_unadmitted_rows_and_reads_none_when_stale() {
     // More than two intervals after the newest settlement: stale.
     let stale = Ts(T0 + 8 * HOUR + 16 * HOUR + 1);
     assert_eq!(read_funding_rate(view, stale, &POLICY), None);
-    assert_eq!(read_funding_rate(view, Ts(T0), &POLICY), None, "nothing admitted yet");
+    assert_eq!(
+        read_funding_rate(view, Ts(T0), &POLICY),
+        None,
+        "nothing admitted yet"
+    );
 }
 
 #[test]
@@ -147,7 +155,10 @@ fn oi_change_reads_admitted_snapshots_within_tolerance() {
         "(1030 − 1000) / 1000, the unadmitted 2000 ignored"
     );
     // The start end only has a snapshot 20 min before its target: outside the 15 min tolerance.
-    let sparse = vec![oi(T0 - 20 * MIN, T0 - 15 * MIN, 1_000), oi(at - 5 * MIN, at, 1_030)];
+    let sparse = vec![
+        oi(T0 - 20 * MIN, T0 - 15 * MIN, 1_000),
+        oi(at - 5 * MIN, at, 1_030),
+    ];
     assert_eq!(compute_oi_change(&sparse, &tail, Ts(at), &POLICY), None);
     assert_eq!(compute_oi_change(&[], &tail, Ts(at), &POLICY), None);
 }
@@ -232,7 +243,10 @@ fn cvd_ignores_minutes_not_yet_admitted() -> TestResult {
         Some(Rate(0)),
         "the two all-buy minutes not yet admitted are not read"
     );
-    assert_eq!(compute_kline_cvd(&late(10), &tail, window, at, &POLICY), None);
+    assert_eq!(
+        compute_kline_cvd(&late(10), &tail, window, at, &POLICY),
+        None
+    );
     let trades = ContextSeries {
         trades: (0..60)
             .map(|i| {
@@ -253,11 +267,17 @@ fn cvd_ignores_minutes_not_yet_admitted() -> TestResult {
     Ok(())
 }
 
-fn dvol_rows(hours: impl Iterator<Item = i64>) -> Vec<crypto_scenario::options_ctx::DvolObservation> {
+fn dvol_rows(
+    hours: impl Iterator<Item = i64>,
+) -> Vec<crypto_scenario::options_ctx::DvolObservation> {
     hours
         .map(|k| crypto_scenario::options_ctx::DvolObservation {
             at: Ts(T0 + k * HOUR),
-            close_e8: if k == 24 { 56 * 100_000_000 } else { 50 * 100_000_000 },
+            close_e8: if k == 24 {
+                56 * 100_000_000
+            } else {
+                50 * 100_000_000
+            },
             available_at: Ts(T0 + k * HOUR),
         })
         .collect()

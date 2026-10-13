@@ -1,11 +1,13 @@
 //! View strength summary for readers (STRATEGY D-48 "강도 노출", engine v60): which timeframes and
 //! producers hold a view and how often its first-layer zones were touched and reacted. A function
-//! of the view's members and the zones the caller supplies; never an input to grade, blocking or
-//! any trading decision.
+//! of the view's members and the zones the caller supplies; never an input to grade or blocking.
+//! D-66 (engine v61): a card pins [`ViewEntry::read_anchor_strength`] at creation and the entry
+//! score reads it as a small feature — display and score only, never a gate (D-48).
 use std::collections::BTreeSet;
 
 use crypto_domain::ids::LevelId;
 use crypto_domain::level::LevelZone;
+use crypto_domain::scenario::AnchorStrength;
 use crypto_domain::time::Tf;
 
 use super::ViewEntry;
@@ -53,6 +55,17 @@ fn count_u32(count: usize) -> u32 {
 }
 
 impl ViewEntry {
+    /// D-66 (engine v61): the facts a card pins at creation — highest member TF, members and
+    /// swing-pivot members; `None` for a view without members.
+    pub fn read_anchor_strength(&self) -> Option<AnchorStrength> {
+        let strength = self.compute_strength(|_| None);
+        Some(AnchorStrength {
+            top_tf: strength.top_tf?,
+            members: count_u32(self.members.len()),
+            swing_members: strength.swing_pivots,
+        })
+    }
+
     /// [`ViewStrength`] of this view. `read_parent` returns the first-layer zone in force for a
     /// member's parent id (e.g. `PitFacts::zone(id)` → `revision_at(T)` for whole-history touches
     /// and reactions, or the card-scoped parents a build used), `None` when the caller has none —

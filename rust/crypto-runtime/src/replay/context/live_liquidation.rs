@@ -165,7 +165,7 @@ impl LiquidationTail {
             return None;
         }
         self.rows
-            .range((1, from)..=(1, through))
+            .range((1u8, from)..=(1u8, through))
             .rev()
             .find_map(|(_, row)| match row.body {
                 EventPayload::Liquidation(LiquidationFact::OpenInterest {
@@ -187,7 +187,7 @@ impl LiquidationTail {
             return Vec::new();
         }
         self.rows
-            .range((0, from)..(0, to))
+            .range((0u8, from)..(0u8, to))
             .filter_map(|(_, row)| match row.body {
                 EventPayload::Liquidation(LiquidationFact::Minute {
                     open_time,

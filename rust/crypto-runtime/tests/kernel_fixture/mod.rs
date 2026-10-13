@@ -167,6 +167,8 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     // set explicitly so a later score arm cannot turn them on silently).
     policies.entry.score.external = false;
     policies.entry.score.regime = false;
+    policies.entry.score.strength = false;
+    policies.scenario.anchor_strength = false;
 }
 
 /// The synthetic kernel's config (BTC spec from the MMR table, no recipes; one-leg SCOUT arm).
@@ -256,6 +258,7 @@ pub fn synthetic_card(spec: &LongCampaign, geometry: EpisodeGeom) -> Fallible<Sc
             hi: geometry.hi,
         },
         pinned_geometry: Some(geometry),
+        anchor_strength: None,
         stages: vec![EntryStage::Confirmation],
         // I = E + max(m·A_pin, tick) (SC-CORE: E lies beyond I by the emergency buffer).
         thesis_px: px(spec.e_rt + 0.5),

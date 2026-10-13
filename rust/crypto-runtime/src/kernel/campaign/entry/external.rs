@@ -262,12 +262,16 @@ pub(crate) fn read_external_readings(
     let context = lane.context();
     let empty_oi: &[LiqOiPoint] = &[];
     let empty_minutes: &[LiqMinute] = &[];
-    let (oi_seed, minute_seed) = context
-        .liquidation
-        .as_ref()
-        .map_or((empty_oi, empty_minutes), |series| {
-            (series.inputs.oi.as_slice(), series.inputs.minutes.as_slice())
-        });
+    let (oi_seed, minute_seed) =
+        context
+            .liquidation
+            .as_ref()
+            .map_or((empty_oi, empty_minutes), |series| {
+                (
+                    series.inputs.oi.as_slice(),
+                    series.inputs.minutes.as_slice(),
+                )
+            });
     let tail = lane.read_live_liquidation();
     let bars = lane.feed.m15.bars.as_slice();
     let cvd = read_cvd_window(at, policy).and_then(|window| {

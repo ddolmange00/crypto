@@ -56,6 +56,7 @@ fn scenario_card(geometry: EpisodeGeom) -> Fallible<ScenarioCard> {
             hi: p("101"),
         },
         pinned_geometry: Some(geometry),
+        anchor_strength: None,
         stages: vec![
             EntryStage::Scout,
             EntryStage::Confirmation,

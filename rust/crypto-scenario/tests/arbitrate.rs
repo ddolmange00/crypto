@@ -83,6 +83,7 @@ fn card(spec: &Spec) -> Fallible<ScenarioCard> {
             hi: px(1050),
         },
         pinned_geometry: None,
+        anchor_strength: None,
         stages: vec![EntryStage::Confirmation],
         thesis_px: thesis,
         emergency_px: emergency,

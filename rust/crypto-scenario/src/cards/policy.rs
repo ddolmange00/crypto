@@ -276,6 +276,12 @@ pub struct ScenarioPolicy {
     /// build_scout_ladder`) and its per-leg sizing; left out of the config hash at its default.
     #[serde(skip_serializing_if = "ScoutLadder::is_default")]
     pub scout_ladder: ScoutLadder,
+    /// `card.anchor_strength` (D-66, `# unverified initial`): a new card pins its anchor view's
+    /// strength facts (`ScenarioCard::anchor_strength`: top member TF, members, swing members)
+    /// for display and the entry score's `strength` feature; never a gate (D-48). `false` = the
+    /// v59/v60 arm (not pinned, the feature reads 0). Left out of the config hash at its default.
+    #[serde(skip_serializing_if = "is_anchor_strength_default")]
+    pub anchor_strength: bool,
 }
 
 /// Default-off ablation switches (② ⑱) are left out of the config hash at their default
@@ -297,6 +303,10 @@ fn is_trail_emergency_m_default(rate: &Rate) -> bool {
 }
 
 fn is_trail_stop_reason_default(on: &bool) -> bool {
+    *on
+}
+
+fn is_anchor_strength_default(on: &bool) -> bool {
     *on
 }
 
@@ -404,6 +414,7 @@ impl ScenarioPolicy {
             entry_price: EntryPriceRule::ZoneCap,
             anchor_rule: AnchorRule::TouchedView,
             scout_ladder: ScoutLadder::INITIAL,
+            anchor_strength: true,
         }
     }
 

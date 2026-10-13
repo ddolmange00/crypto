@@ -15,8 +15,9 @@
 use serde::Serialize;
 
 use crypto_domain::num::{Px, Rate, Ts};
-use crypto_domain::scenario::{CardKind, CardVariant};
+use crypto_domain::scenario::{AnchorStrength, CardKind, CardVariant};
 use crypto_domain::symbol::{Side, Symbol};
+use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Direction, MapBias};
 use crypto_domain::trigger::TriggerEventKind;
 
@@ -24,11 +25,13 @@ use crate::trigger::TriggerBar;
 
 mod external;
 mod regime;
+mod strength;
 pub use external::{ExternalAgePolicy, ExternalReadings, ExternalThresholds};
 pub use regime::{
     DvolPolicy, PlaybookMultipliers, Regime, RegimeMultipliers, UNIT_MULTIPLIERS,
     compute_scaled_weight, evaluate_regime,
 };
+pub use strength::{StrengthPolicy, ZoneStrength, classify_strength};
 
 const DAY_US: i64 = 86_400_000_000;
 const HOUR_US: i64 = 3_600_000_000;
@@ -70,6 +73,8 @@ pub struct PlaybookWeights {
     pub crowd: i32,
     /// D-65 ⑤ 24 h return relative to BTC (alts).
     pub rs: i32,
+    /// D-66 anchor-zone strength (rejection: strong +, weak −; Breakout mirrored).
+    pub strength: i32,
 }
 
 /// `entry.score` (D-54). All values `# unverified initial` unless a source is cited (§8 table).
@@ -119,6 +124,11 @@ pub struct ScorePolicy {
     pub regime_multipliers: RegimeMultipliers,
     /// D-64 DVOL arm of HighVol (BTC / ETH) and the windows the caller resolves it with.
     pub dvol: DvolPolicy,
+    /// `entry.score_strength` (D-66, `# unverified initial`): the `strength` feature reads the
+    /// card's pinned anchor-view facts; `false` = the v59/v60 arm (it reads 0). Never a gate.
+    pub strength: bool,
+    /// D-66 class boundaries.
+    pub strength_rule: StrengthPolicy,
 }
 
 const fn hundredths(value: i64) -> Rate {
@@ -161,6 +171,7 @@ impl ScorePolicy {
             cvd: 0,
             crowd: 0,
             rs: 0,
+            strength: 0,
         },
         counter_trend: PlaybookWeights {
             trend: 20,
@@ -177,6 +188,7 @@ impl ScorePolicy {
             cvd: 0,
             crowd: 0,
             rs: 0,
+            strength: 0,
         },
         failed_break: PlaybookWeights {
             trend: 0,
@@ -193,6 +205,7 @@ impl ScorePolicy {
             cvd: 0,
             crowd: 0,
             rs: 0,
+            strength: 0,
         },
         breakout: PlaybookWeights {
             trend: 30,
@@ -209,6 +222,7 @@ impl ScorePolicy {
             cvd: 0,
             crowd: 0,
             rs: 0,
+            strength: 0,
         },
         external: false,
         external_thresholds: ExternalThresholds::INITIAL,
@@ -216,6 +230,8 @@ impl ScorePolicy {
         regime: false,
         regime_multipliers: RegimeMultipliers::INITIAL,
         dvol: DvolPolicy::INITIAL,
+        strength: false,
+        strength_rule: StrengthPolicy::INITIAL,
     };
 
     /// D-63 (engine v61, `# unverified initial`): the V60 priors with the tiers low < 0.10R ×0.5 ·
@@ -228,6 +244,8 @@ impl ScorePolicy {
     /// after 50 fills, §7-1). The V60 priors are written out unchanged.
     ///
     /// D-64: the regime multipliers on ([`RegimeMultipliers::INITIAL`]).
+    ///
+    /// D-66: the `strength` feature on, weights 10/10/10/15.
     pub const V61: ScorePolicy = ScorePolicy {
         high_mult: hundredths(200),
         top_mult: hundredths(300),
@@ -246,6 +264,7 @@ impl ScorePolicy {
             cvd: 15,
             crowd: 10,
             rs: 15,
+            strength: 10,
         },
         counter_trend: PlaybookWeights {
             trend: 20,
@@ -262,6 +281,7 @@ impl ScorePolicy {
             cvd: 20,
             crowd: 20,
             rs: 0,
+            strength: 10,
         },
         failed_break: PlaybookWeights {
             trend: 0,
@@ -278,6 +298,7 @@ impl ScorePolicy {
             cvd: 20,
             crowd: 15,
             rs: 10,
+            strength: 10,
         },
         breakout: PlaybookWeights {
             trend: 30,
@@ -294,9 +315,11 @@ impl ScorePolicy {
             cvd: 30,
             crowd: 0,
             rs: 10,
+            strength: 15,
         },
         external: true,
         regime: true,
+        strength: true,
         ..ScorePolicy::V60
     };
 
@@ -371,6 +394,7 @@ pub struct ScoreFeatures {
     pub cvd: i8,
     pub crowd: i8,
     pub rs: i8,
+    pub strength: i8,
 }
 
 /// The score of one qualified entry.
@@ -392,7 +416,7 @@ pub struct ScoreReading {
 
 impl PlaybookWeights {
     /// Every weight in [`ScoreFeatures::read_named`] order (the tilt sum pairs them by index).
-    pub fn read_values(&self) -> [i32; 14] {
+    pub fn read_values(&self) -> [i32; 15] {
         [
             self.trend,
             self.overextended,
@@ -408,13 +432,14 @@ impl PlaybookWeights {
             self.cvd,
             self.crowd,
             self.rs,
+            self.strength,
         ]
     }
 }
 
 impl ScoreFeatures {
     /// Every reading with its record name, in a fixed order (judgment notes, funnel counts).
-    pub fn read_named(&self) -> [(&'static str, i8); 14] {
+    pub fn read_named(&self) -> [(&'static str, i8); 15] {
         [
             ("trend", self.trend),
             ("overextended", self.overextended),
@@ -430,6 +455,7 @@ impl ScoreFeatures {
             ("cvd", self.cvd),
             ("crowd", self.crowd),
             ("rs", self.rs),
+            ("strength", self.strength),
         ]
     }
 }
@@ -484,6 +510,10 @@ pub struct ScoreInput<'a> {
     /// D-64 DVOL 24 h change (BTC / ETH), PIT-resolved by the caller with [`DvolPolicy`];
     /// `None` = another symbol, stale or missing.
     pub dvol_change_24h: Option<Rate>,
+    /// The card's scenario TF (D-66 weak row: top member TF ≤ sTF).
+    pub stf: Tf,
+    /// D-66 anchor-view facts the card pinned at creation (`None` reads 0).
+    pub anchor_strength: Option<AnchorStrength>,
 }
 
 /// Which playbook a card belongs to (§6-3, D-59): SbS · RfU → FailedBreak and RB · SX →
@@ -550,6 +580,14 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
             input.symbol,
             playbook,
             &policy.external_thresholds,
+        );
+    }
+    if policy.strength {
+        features.strength = strength::read_strength(
+            input.anchor_strength,
+            input.stf,
+            playbook,
+            &policy.strength_rule,
         );
     }
     let regime = evaluate_regime(

@@ -493,6 +493,13 @@ impl ScenarioBook {
                 view_anchor(view, symbol.tick, ctx.lsm)?
             }
         };
+        // D-66: the anchor view's strength facts, pinned now (never re-looked up later).
+        let anchor_strength = if ctx.policy.anchor_strength {
+            let view = stf.views.read_view(state.view_id);
+            view.and_then(|view| view.read_anchor_strength())
+        } else {
+            None
+        };
         let flip = state.role_history.last();
         let rank = assessed.rank;
         let btc = ctx.input.btc;
@@ -533,6 +540,7 @@ impl ScenarioBook {
             map_bias_source: candidate.trend.map_bias_source,
             rank,
             anchor,
+            anchor_strength,
             targets,
             sweep: touch.and_then(|_| read_sweep(stf, event.track_id, kind.side())),
             terms: pricing.terms,
