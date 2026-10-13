@@ -12,6 +12,7 @@ pub mod liquidation;
 pub mod lsm;
 pub mod member;
 pub mod members;
+pub mod overlay;
 pub mod policy;
 pub mod producers;
 pub mod snapshot;

@@ -4,7 +4,7 @@ use super::{
     SymbolStep,
 };
 use crate::bundle::facts::{FactSnapshot, Observation};
-use crypto_domain::level::{LevelEvent, LsmPhase};
+use crypto_domain::level::{AnchorLine, LevelEvent, LsmPhase};
 use crypto_domain::num::Ts;
 use crypto_domain::scenario::{CardKind, CardVariant};
 use crypto_domain::trend::Alignment;
@@ -38,6 +38,14 @@ fn build_facts<'a>(
             .read_view(frame.event.view_id)
             .map(|view| Observation {
                 value: view.view.grade,
+                available_at: stf.views.decision_at,
+                valid_until: None,
+            }),
+        anchor_line: stf
+            .views
+            .read_view(frame.event.view_id)
+            .map(|view| Observation {
+                value: view.line.unwrap_or(AnchorLine::Structure),
                 available_at: stf.views.decision_at,
                 valid_until: None,
             }),

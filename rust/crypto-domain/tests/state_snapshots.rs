@@ -6,7 +6,7 @@ use crypto_domain::ids::{
     ArtifactId, CardId, Digest32, EpisodeId, LevelId, LevelTrackId, RecipeId, RecipeVersion,
     Revision, TouchId, ViewId, canonical_digest,
 };
-use crypto_domain::level::{EpisodeGeom, EpisodeGeomFields, StructuralRole};
+use crypto_domain::level::{AnchorLine, EpisodeGeom, EpisodeGeomFields, StructuralRole};
 use crypto_domain::num::{Px, Rate, Ts};
 use crypto_domain::scenario::{
     AnchorStrength, CardKind, CardPin, CardTag, CardVariant, EntryStage, EvidenceItem,
@@ -119,6 +119,7 @@ fn card(score: f64) -> Fallible<ScenarioCard> {
             members: 3,
             swing_members: 2,
         }),
+        anchor_line: Some(AnchorLine::Ema20),
         stages: vec![EntryStage::Scout, EntryStage::Conviction],
         thesis_px: Px(95),
         emergency_px: Px(90),

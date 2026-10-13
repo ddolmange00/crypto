@@ -80,6 +80,7 @@ pub(crate) fn producer_of(source: MemberSource) -> LevelProducer {
         }
         MemberSource::VolumeHvn | MemberSource::VolumePoc => LevelProducer::VolumeProfile,
         MemberSource::NakedPoc => LevelProducer::NakedPoc,
+        MemberSource::IndicatorLine => LevelProducer::IndicatorLine,
     }
 }
 
@@ -356,7 +357,7 @@ impl ZoneState {
                 .members
                 .iter()
                 .any(|member| member.observation.key.source == MemberSource::VolumeHvn),
-            LevelProducer::NakedPoc => false,
+            LevelProducer::NakedPoc | LevelProducer::IndicatorLine => false,
         }
     }
 }

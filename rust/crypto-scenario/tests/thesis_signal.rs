@@ -167,6 +167,7 @@ fn card(kind: CardKind, pinned: Option<EpisodeGeom>) -> Fallible<ScenarioCard> {
         },
         pinned_geometry: pinned,
         anchor_strength: None,
+        anchor_line: None,
         stages: vec![EntryStage::Confirmation],
         thesis_px,
         emergency_px,
@@ -390,6 +391,7 @@ fn moved_view(lo: i64, hi: i64) -> Fallible<ViewEntry> {
         members: vec![anchor_member],
         anchor_member,
         role_uncertain: false,
+        line: None,
     })
 }
 

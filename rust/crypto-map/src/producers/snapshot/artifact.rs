@@ -153,7 +153,8 @@ codes!(
     SwingPivot = 0,
     VolumeProfile = 1,
     PeriodLevel = 2,
-    NakedPoc = 3
+    NakedPoc = 3,
+    IndicatorLine = 4
 );
 codes!(StructuralRole, Support = 0, Resistance = 1);
 codes!(Grade, Major = 0, Minor = 1);

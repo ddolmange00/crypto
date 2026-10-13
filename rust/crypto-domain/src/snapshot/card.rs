@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::EpisodeGeomSnapshot;
 use crate::error::{ContractError, ensure};
 use crate::ids::{CardId, EpisodeId, LevelTrackId, RecipeId, Revision, TouchId, ViewId};
-use crate::level::StructuralRole;
+use crate::level::{AnchorLine, StructuralRole};
 use crate::num::{Px, Rate, Ts};
 use crate::scenario::{
     AnchorStrength, CardKind, CardPin, CardTag, CardVariant, EntryStage, EvidenceItem,
@@ -49,6 +49,9 @@ pub struct ScenarioCardSnapshot {
     /// D-66; absent in checkpoints written before engine v61 (decodes as `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_strength: Option<AnchorStrength>,
+    /// D-70; absent in checkpoints written before engine v62 (decodes as `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_line: Option<AnchorLine>,
     pub stages: Vec<EntryStage>,
     pub thesis_px: Px,
     pub emergency_px: Px,
@@ -95,6 +98,7 @@ impl ScenarioCardSnapshot {
                 .as_ref()
                 .map(EpisodeGeomSnapshot::capture),
             anchor_strength: card.anchor_strength,
+            anchor_line: card.anchor_line,
             stages: card.stages.clone(),
             thesis_px: card.thesis_px,
             emergency_px: card.emergency_px,
@@ -149,6 +153,7 @@ impl ScenarioCardSnapshot {
                 .map(EpisodeGeomSnapshot::restore_checked)
                 .transpose()?,
             anchor_strength: self.anchor_strength,
+            anchor_line: self.anchor_line,
             stages: self.stages,
             thesis_px: self.thesis_px,
             emergency_px: self.emergency_px,

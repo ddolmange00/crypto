@@ -9,9 +9,9 @@ use std::error::Error;
 
 use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
 use crypto_domain::ids::{EpisodeId, LevelId, LevelTrackId, ViewId};
+use crypto_domain::level::{AnchorLine, ZoneView, ZoneViewFields};
 use crypto_domain::level::{ApproachSide, EpisodeGeom, EpisodeGeomFields, Grade, LevelEvent};
 use crypto_domain::level::{LevelEventKind, LsmPhase, LsmRow, LsmState, RelativePosition};
-use crypto_domain::level::{ZoneView, ZoneViewFields};
 use crypto_domain::num::{E8, Px, Ts, Vol};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
@@ -150,6 +150,53 @@ pub fn entry(level: u64, lo: i64, hi: i64, position: RelativePosition) -> Fallib
         members: vec![anchor_member],
         anchor_member,
         role_uncertain: false,
+        line: None,
+    })
+}
+
+/// D-70: overlay view id of parent `level` (the overlay `sub_index` marker).
+pub fn overlay_id(level: u64) -> ViewId {
+    ViewId {
+        level_id: LevelId(level),
+        sub_index: ViewId::OVERLAY_SUB_INDEX,
+    }
+}
+
+/// D-70: a 1H EMA20 overlay view `[lo, hi]` of parent `level` (Minor, non-blocking).
+pub fn overlay_entry(
+    level: u64,
+    lo: i64,
+    hi: i64,
+    position: RelativePosition,
+) -> Fallible<ViewEntry> {
+    let mid = Px(px(lo).0 + (px(hi).0 - px(lo).0) / 2);
+    let anchor_member = MapMember {
+        parent: LevelId(level),
+        symbol: Symbol::BTC,
+        tf: Tf::H1,
+        source: MemberSource::IndicatorLine,
+        kind: AnchorKind::Center,
+        anchor: mid,
+        formed_at: hour(-1),
+        available_at: hour(-1),
+    };
+    let view = ZoneView::try_from(ZoneViewFields {
+        view_id: overlay_id(level),
+        stf: Tf::H1,
+        lo: px(lo),
+        hi: px(hi),
+        mid,
+        a_s_f64: A_S,
+        grade: Grade::Minor,
+        blocking: false,
+        relative_position: position,
+    })?;
+    Ok(ViewEntry {
+        view,
+        members: vec![anchor_member],
+        anchor_member,
+        role_uncertain: false,
+        line: Some(AnchorLine::Ema20),
     })
 }
 
@@ -159,6 +206,15 @@ pub fn zone_entry(position: RelativePosition) -> Fallible<ViewEntry> {
 }
 
 pub fn view_set(decision_at: Ts, views: Vec<ViewEntry>) -> Fallible<ViewSet> {
+    view_set_with(decision_at, views, Vec::new())
+}
+
+/// [`view_set`] with D-70 overlay views.
+pub fn view_set_with(
+    decision_at: Ts,
+    views: Vec<ViewEntry>,
+    overlays: Vec<ViewEntry>,
+) -> Fallible<ViewSet> {
     Ok(ViewSet {
         symbol: Symbol::BTC,
         stf: Tf::H1,
@@ -168,6 +224,7 @@ pub fn view_set(decision_at: Ts, views: Vec<ViewEntry>) -> Fallible<ViewSet> {
         mo1: Mo1Status::Ready,
         views,
         excluded: Vec::new(),
+        overlays,
     })
 }
 
@@ -236,6 +293,8 @@ pub fn rows_kinds(events: &[LevelEvent]) -> Vec<(LsmRow, LevelEventKind)> {
 pub struct Runner {
     pub book: LsmBook,
     pub views: Vec<ViewEntry>,
+    /// D-70 overlay views of the next view sets.
+    pub overlays: Vec<ViewEntry>,
     /// Hour whose bar is open.
     pub hour: i64,
 }
@@ -246,6 +305,7 @@ impl Runner {
         let mut runner = Runner {
             book: LsmBook::create(Symbol::BTC, Tf::H1)?,
             views,
+            overlays: Vec::new(),
             hour: 0,
         };
         let events = runner.close(Ohlc(close, close, close, close))?;
@@ -255,7 +315,7 @@ impl Runner {
     pub fn minute(&mut self, minute: i64, ohlc: Ohlc) -> Fallible<Vec<LevelEvent>> {
         let bar = m1(self.hour, minute, ohlc)?;
         let in_force = self.book.last_close.unwrap_or(hour(self.hour));
-        let views = view_set(in_force, self.views.clone())?;
+        let views = view_set_with(in_force, self.views.clone(), self.overlays.clone())?;
         let close = bar.close_time()?;
         Ok(self
             .book
@@ -274,7 +334,7 @@ impl Runner {
     pub fn close_step(&mut self, ohlc: Ohlc, range_source: RangeSource) -> Fallible<LsmCloseStep> {
         let bar = h1(self.hour, ohlc)?;
         let close = bar.close_time()?;
-        let views = view_set(close, self.views.clone())?;
+        let views = view_set_with(close, self.views.clone(), self.overlays.clone())?;
         let stf_close = StfClose::Closed {
             bar: &bar,
             range_source,

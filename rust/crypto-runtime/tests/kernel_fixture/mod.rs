@@ -134,7 +134,11 @@ pub fn bar_step(bar: &Bar) -> Fallible<TapeStep> {
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads, execution: None })
+    Ok(TapeStep {
+        batch,
+        payloads,
+        execution: None,
+    })
 }
 
 /// The §12 policies with the v59 strategy arms: one-leg SCOUT (D-53), nearest-blocking anchors
@@ -169,6 +173,8 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     policies.entry.score.external = false;
     policies.entry.score.regime = false;
     policies.entry.score.strength = false;
+    // engine v62 (D-70) indicator overlay views off.
+    policies.map.overlay = crypto_map::overlay::OverlayPolicy::OFF;
     policies.scenario.anchor_strength = false;
 }
 
@@ -260,6 +266,7 @@ pub fn synthetic_card(spec: &LongCampaign, geometry: EpisodeGeom) -> Fallible<Sc
         },
         pinned_geometry: Some(geometry),
         anchor_strength: None,
+        anchor_line: None,
         stages: vec![EntryStage::Confirmation],
         // I = E + max(m·A_pin, tick) (SC-CORE: E lies beyond I by the emergency buffer).
         thesis_px: px(spec.e_rt + 0.5),
@@ -587,7 +594,11 @@ pub fn bars_step(at: Ts, bars: &[crypto_domain::bar::Bar]) -> Fallible<TapeStep>
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep { batch, payloads, execution: None })
+    Ok(TapeStep {
+        batch,
+        payloads,
+        execution: None,
+    })
 }
 
 /// 2026-09-18T00:00:00Z (FX-0918 day).

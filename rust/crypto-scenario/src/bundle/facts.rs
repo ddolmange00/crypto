@@ -3,7 +3,7 @@ use super::expression::Fact;
 use super::program::{AtomReading, FactIssue};
 use crate::tags::SymbolCapabilities;
 use crypto_domain::capability::Capability;
-use crypto_domain::level::{Grade, LevelEventKind, LsmPhase};
+use crypto_domain::level::{AnchorLine, Grade, LevelEventKind, LsmPhase};
 use crypto_domain::num::Ts;
 use crypto_domain::scenario::CardVariant;
 use crypto_domain::time::Tf;
@@ -43,6 +43,8 @@ pub struct FactSnapshot<'a> {
     pub capabilities: Option<&'a SymbolCapabilities>,
     pub alignment: Option<Observation<Alignment>>,
     pub grade: Option<Observation<Grade>>,
+    /// D-71: STRUCTURE for a structure view, the line for an overlay view (D-70).
+    pub anchor_line: Option<Observation<AnchorLine>>,
     pub phase: Option<Observation<LsmPhase>>,
     pub event: Option<Observation<LevelEventKind>>,
     pub variant: Option<Observation<CardVariant>>,
@@ -114,6 +116,7 @@ impl FactSnapshot<'_> {
             }),
             Fact::Alignment(v) => compare(self.alignment, *v, at),
             Fact::Grade(v) => compare(self.grade, *v, at),
+            Fact::AnchorLine(v) => compare(self.anchor_line, *v, at),
             Fact::LevelPhase(v) => compare(self.phase, *v, at),
             Fact::LevelEvent(v) => compare(self.event, *v, at),
             Fact::Variant(v) => compare(self.variant, *v, at),

@@ -1,7 +1,7 @@
 //! Typed boolean expressions compiled to a postfix program. No string eval, IO or data reads.
 use crate::recipe::error::RecipeError;
 use crypto_domain::capability::{Capability, CapabilityState};
-use crypto_domain::level::{Grade, LevelEventKind, LsmPhase};
+use crypto_domain::level::{AnchorLine, Grade, LevelEventKind, LsmPhase};
 use crypto_domain::scenario::{CardVariant, EvidenceSource, EvidenceStance};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Direction, Health, Maturity};
@@ -63,6 +63,8 @@ pub enum Fact {
     Maturity(TrendFact<Maturity>),
     Alignment(Alignment),
     Grade(Grade),
+    /// D-71: the anchor view is a structure zone or an indicator overlay line (D-70).
+    AnchorLine(AnchorLine),
     LevelPhase(LsmPhase),
     LevelEvent(LevelEventKind),
     Variant(CardVariant),

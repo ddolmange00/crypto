@@ -7,6 +7,8 @@ use crypto_domain::num::Rate;
 use crypto_domain::time::Tf;
 use serde::Serialize;
 
+use crate::overlay::OverlayPolicy;
+
 /// `Rate` of `units` hundredths (`0.25` = `hundredths(25)`).
 const fn hundredths(units: i64) -> Rate {
     Rate(units * 1_000_000)
@@ -353,6 +355,10 @@ pub struct MapPolicy {
     pub held_break_closes: u32,
     /// VP HVN rule (OBS-03 #2 현행 부품).
     pub vp_nodes: VpNodeRule,
+    /// `map.overlay` indicator overlay views (D-70, engine v62); off = the earlier arms, left
+    /// out of the hash so their bytes stay.
+    #[serde(skip_serializing_if = "OverlayPolicy::is_off")]
+    pub overlay: OverlayPolicy,
 }
 
 impl MapPolicy {
@@ -427,6 +433,7 @@ impl MapPolicy {
                 min_structure_separation: Rate(100_000),
                 hvn_mean_factor: hundredths(100),
             },
+            overlay: OverlayPolicy::v3_initial(),
         }
     }
 }

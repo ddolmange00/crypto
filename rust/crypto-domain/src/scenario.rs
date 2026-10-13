@@ -11,7 +11,8 @@ use crate::ids::{
     ArtifactId, CampaignId, CardId, Digest32, EpisodeId, LevelTrackId, RecipeId, RecipeVersion,
     Revision, TouchId, ViewId,
 };
-use crate::level::{ApproachSide, EpisodeGeom, LevelEventKey, StructuralRole, is_scenario_tf};
+use crate::level::is_scenario_tf;
+use crate::level::{AnchorLine, ApproachSide, EpisodeGeom, LevelEventKey, StructuralRole};
 use crate::num::convert::stat_e8;
 use crate::num::{E8, Px, Rate, Ts};
 use crate::symbol::{Side, Symbol};
@@ -345,6 +346,10 @@ pub struct ScenarioCardFields {
     /// `None`, so earlier records keep their bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_strength: Option<AnchorStrength>,
+    /// D-70 indicator line of the anchor view at creation (`None` = a structure zone, and every
+    /// card before engine v62). Not serialized when `None`, so earlier records keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_line: Option<AnchorLine>,
     pub stages: Vec<EntryStage>,
     /// Thesis line I.
     pub thesis_px: Px,

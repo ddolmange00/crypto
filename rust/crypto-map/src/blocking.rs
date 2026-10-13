@@ -119,7 +119,7 @@ pub fn is_member_blocking(member: &MapMember, stf: Tf) -> bool {
         MemberSource::PeriodHigh | MemberSource::PeriodLow | MemberSource::PeriodClose => {
             member.tf >= Tf::D1
         }
-        MemberSource::VolumePoc | MemberSource::NakedPoc => false,
+        MemberSource::VolumePoc | MemberSource::NakedPoc | MemberSource::IndicatorLine => false,
     }
 }
 
@@ -130,7 +130,10 @@ pub fn evaluate_member_grade(member: &MapMember, parent: &LevelZone) -> Grade {
         | MemberSource::PeriodHigh
         | MemberSource::PeriodLow
         | MemberSource::PeriodClose => true,
-        MemberSource::VolumeHvn | MemberSource::VolumePoc | MemberSource::NakedPoc => false,
+        MemberSource::VolumeHvn
+        | MemberSource::VolumePoc
+        | MemberSource::NakedPoc
+        | MemberSource::IndicatorLine => false,
     };
     if (graded_by_tf && member.tf >= Tf::D1) || parent.grade == Grade::Major {
         Grade::Major

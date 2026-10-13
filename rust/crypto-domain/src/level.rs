@@ -48,6 +48,28 @@ pub enum Grade {
     Minor,
 }
 
+/// What a view's band stands for (STRATEGY D-70): a structure zone built from map members, or an
+/// indicator line of the overlay layer. The package fact `anchor_line` (D-71) reads it and a card
+/// pins the line of its anchor view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AnchorLine {
+    /// A structure zone of the map (swing pivots, volume profile, period levels).
+    Structure,
+    /// EMA20 of the scenario TF.
+    Ema20,
+    /// EMA50 of the scenario TF (1H · 4H).
+    Ema50,
+    /// VWAP of the UTC day (15m bars).
+    SessionVwap,
+    /// VWAP of the UTC week from Monday 00:00 (1H bars).
+    WeeklyVwap,
+    /// VWAP anchored at the last confirmed swing high of the anchor TFs (1H bars).
+    AvwapHigh,
+    /// VWAP anchored at the last confirmed swing low of the anchor TFs (1H bars).
+    AvwapLow,
+}
+
 /// Zone producers that create map members (OBS-03 rows 1~4: swing pivot cluster, volume profile
 /// HVN/LVN/POC, period levels, daily naked POC). Rows 5~7 (round numbers, near multi-touch,
 /// liquidation pressure) are context or correctors, not zone producers.
@@ -58,6 +80,8 @@ pub enum LevelProducer {
     VolumeProfile,
     PeriodLevel,
     NakedPoc,
+    /// Indicator line of an overlay view (STRATEGY D-70): never a first-layer zone producer.
+    IndicatorLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

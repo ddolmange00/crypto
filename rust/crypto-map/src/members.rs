@@ -166,6 +166,8 @@ fn is_card_member(
     match member.source {
         MemberSource::SwingPivot => within(member.tf),
         MemberSource::NakedPoc => Ok(card.naked_poc && within(Tf::D1)?),
+        // Overlay members are built beside the views (D-70), never collected from producers.
+        MemberSource::IndicatorLine => Ok(false),
         MemberSource::VolumeHvn => Ok(member.tf == card.window_tf || member.tf == card.session_tf),
         MemberSource::VolumePoc => Ok(false),
         MemberSource::PeriodHigh | MemberSource::PeriodLow | MemberSource::PeriodClose => {

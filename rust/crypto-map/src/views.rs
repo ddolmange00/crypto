@@ -65,7 +65,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crypto_domain::bar::Bar;
 use crypto_domain::error::ContractError;
 use crypto_domain::ids::{LevelId, ViewId, canonical_digest};
-use crypto_domain::level::{EpisodeGeom, EpisodeGeomFields, LevelZone, RelativePosition};
+use crypto_domain::level::RelativePosition;
+use crypto_domain::level::{AnchorLine, EpisodeGeom, EpisodeGeomFields, LevelZone};
 use crypto_domain::level::{ZoneView, ZoneViewFields, is_scenario_tf};
 use crypto_domain::num::{E8, NumError, Px, Rate, Rounding, Ts};
 use crypto_domain::symbol::Symbol;
@@ -195,6 +196,9 @@ pub struct ViewEntry {
     pub anchor_member: MapMember,
     /// LSM L21 flag passed through; never changes `blocking` (blocking table row "ACCEPT 없이").
     pub role_uncertain: bool,
+    /// D-70: the indicator line of an overlay view ([`ViewSet::overlays`]); `None` for a
+    /// structure view.
+    pub line: Option<AnchorLine>,
 }
 
 impl ViewEntry {
@@ -225,12 +229,18 @@ pub struct ViewSet {
     pub views: Vec<ViewEntry>,
     /// Visible members left out (steps 1–2, and under D-48 the step-6 view cap), in member order.
     pub excluded: Vec<ExcludedMember>,
+    /// D-70 indicator overlay views (`crate::overlay`), ascending by `lo`, never overlapping each
+    /// other; they may overlap no structure view. Minor, non-blocking, never a target, location
+    /// or defense view — the readers of those search `views` only. [`ViewSet::read_view`] and
+    /// the LSM read both lists.
+    pub overlays: Vec<ViewEntry>,
 }
 
 impl ViewSet {
     pub fn read_view(&self, view_id: ViewId) -> Option<&ViewEntry> {
         self.views
             .iter()
+            .chain(self.overlays.iter())
             .find(|entry| entry.view.view_id == view_id)
     }
 
@@ -258,6 +268,40 @@ impl ViewSet {
             });
             if misplaced {
                 return fail("members are visible at T (I1), TF >= sTF and inside their view");
+            }
+        }
+        if self
+            .views
+            .iter()
+            .any(|entry| entry.view.view_id.is_overlay() || entry.line.is_some())
+        {
+            return fail("structure views carry no overlay marker or line");
+        }
+        if self
+            .overlays
+            .windows(2)
+            .any(|pair| pair[0].view.hi > pair[1].view.lo)
+        {
+            return fail("overlay views ascend by lo and do not overlap");
+        }
+        for entry in &self.overlays {
+            let (lo, hi) = (entry.view.lo, entry.view.hi);
+            self.scales.validate_width(lo, hi, 0)?;
+            let marked = entry.view.view_id.is_overlay()
+                && entry.line.is_some_and(|line| line != AnchorLine::Structure)
+                && !entry.view.blocking
+                && entry.members.contains(&entry.anchor_member);
+            let inside = entry.members.iter().all(|member| {
+                member.source == MemberSource::IndicatorLine
+                    && member.parent == entry.view.view_id.level_id
+                    && member.is_visible_at(self.decision_at)
+                    && lo <= member.anchor
+                    && member.anchor <= hi
+            });
+            if !marked || !inside {
+                return fail(
+                    "overlay views are marked, non-blocking indicator lines inside their band",
+                );
             }
         }
         Ok(())
@@ -374,6 +418,7 @@ pub fn build_zone_views(input: &ViewInput<'_>, policy: &MapPolicy) -> Result<Vie
         mo1: input.mo1,
         views: build_view_entries(drafts, input, &parents, policy)?,
         excluded,
+        overlays: Vec::new(),
     };
     set.validate_invariants()?;
     Ok(set)
@@ -748,7 +793,13 @@ fn compute_sub_index(anchor: &MapMember, slot: bool) -> Result<u32, ContractErro
     let digest = canonical_digest(VIEW_SUB_TAG, &key)?;
     let mut head = [0u8; 4];
     head.copy_from_slice(&digest.0[..4]);
-    Ok(u32::from_be_bytes(head))
+    // D-70: `u32::MAX` marks an overlay view; a structure digest landing on it moves one down.
+    let sub_index = u32::from_be_bytes(head);
+    Ok(if sub_index == ViewId::OVERLAY_SUB_INDEX {
+        sub_index - 1
+    } else {
+        sub_index
+    })
 }
 
 fn build_view_entries(
@@ -809,6 +860,7 @@ fn build_view_entries(
             members,
             anchor_member,
             role_uncertain,
+            line: None,
         });
     }
     Ok(entries)

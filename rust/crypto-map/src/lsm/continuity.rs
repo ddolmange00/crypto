@@ -45,7 +45,9 @@ pub(super) fn apply_track_continuity(tracks: &mut [LevelTrack], views: &ViewSet)
         .collect();
     open.sort_by_key(|entry| entry.view.view_id);
     for track in tracks.iter_mut() {
-        if views.read_view(track.state.view_id).is_some() {
+        // D-70: a vanished overlay track is never re-keyed (its successor is a new IDLE track);
+        // a structure track re-keys among structure views only (`open`).
+        if views.read_view(track.state.view_id).is_some() || track.state.view_id.is_overlay() {
             continue;
         }
         let Some(band) = read_match_band(track) else {

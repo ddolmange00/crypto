@@ -42,6 +42,9 @@ pub enum MemberSource {
     VolumePoc,
     /// Unvisited daily-session POC (OBS-03 #4): CENTER, target candidate, never blocking.
     NakedPoc,
+    /// Indicator line of an overlay view (STRATEGY D-70, `crate::overlay`): CENTER, never
+    /// blocking, never graded by TF, never a producer member or a structure-strength count.
+    IndicatorLine,
 }
 
 /// One anchor of one producer at one timeframe (OBS-04 view step 1).

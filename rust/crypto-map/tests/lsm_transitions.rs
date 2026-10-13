@@ -1178,3 +1178,31 @@ fn reappearing_view_id_gets_a_new_track_with_distinct_keys() -> TestResult {
     assert_eq!(keys.len(), events.len());
     Ok(())
 }
+
+/// D-70: an overlay view gets its own track and the same rows as a structure view; when it
+/// vanishes its track is never re-keyed (not onto the next overlay, not onto an overlapping
+/// structure view): it expires and the new views start fresh IDLE tracks.
+#[test]
+fn overlay_views_get_tracks_and_a_vanished_overlay_track_never_rekeys() -> TestResult {
+    let (mut run, _) = Runner::start(vec![], 9700)?;
+    run.overlays = vec![overlay_entry(5, LO, HI, RelativePosition::Below)?];
+    assert!(run.close(Ohlc(9700, 9705, 9695, 9700))?.is_empty());
+    let approach = run.minute(1, Ohlc(9700, 9865, 9700, 9860))?;
+    assert_eq!(rows_kinds(&approach), [(LsmRow::L01, K::LevelApproach)]);
+    assert_eq!(approach[0].view_id, overlay_id(5));
+    run.overlays = vec![overlay_entry(6, 10010, 10110, RelativePosition::Below)?];
+    run.views = vec![entry(2, 10020, 10120, RelativePosition::Below)?];
+    let step = run.close_step(Ohlc(9860, 9875, 9855, 9870), RangeSource::Intrabar)?;
+    assert_eq!(rows_kinds(&step.events), [(LsmRow::L18, K::LevelExpire)]);
+    assert!(run.book.read_track(overlay_id(5)).is_none());
+    let overlay = run
+        .book
+        .read_track(overlay_id(6))
+        .ok_or("new overlay track")?;
+    let structure = run.book.read_track(view_id(2)).ok_or("structure track")?;
+    assert_eq!(overlay.state.phase, LsmPhase::Idle);
+    assert_eq!(structure.state.phase, LsmPhase::Idle);
+    assert_ne!(overlay.state.track_id, approach[0].track_id);
+    assert_ne!(structure.state.track_id, approach[0].track_id);
+    Ok(())
+}

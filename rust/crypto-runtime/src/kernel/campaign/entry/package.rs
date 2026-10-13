@@ -88,6 +88,13 @@ impl StepCampaign<'_> {
             trends: &trends,
             capabilities: Some(&caps),
             grade,
+            anchor_line: Some(Observation {
+                value: card
+                    .anchor_line
+                    .unwrap_or(crypto_domain::level::AnchorLine::Structure),
+                available_at: card.created_at,
+                valid_until: None,
+            }),
             alignment,
             phase: Some(Observation {
                 value: candidate.ctx.phase,

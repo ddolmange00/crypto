@@ -36,6 +36,7 @@ use crypto_map::member::{AnchorKind, MapMember, MemberSource};
 use crypto_map::members::{
     CardMap, CardViewInput, MemberError, build_card_views, compute_months_back,
 };
+use crypto_map::overlay::{OverlayInput, build_overlay_views};
 use crypto_map::policy::{ChurnRule, Lookback, LsmPolicy, MapPolicy};
 use crypto_map::producers::{ProducerError, ProducerInput};
 use crypto_map::targets::{ActiveLevels, select_active_levels};
@@ -214,6 +215,9 @@ pub enum MapCloseError {
     Contract(#[from] ContractError),
     #[error(transparent)]
     Num(#[from] NumError),
+    /// D-70 overlay view build.
+    #[error(transparent)]
+    Overlay(#[from] crypto_map::views::ViewError),
 }
 
 /// The map of one computed close.
@@ -335,7 +339,30 @@ pub fn compute_map_close(
         },
         role_uncertain: request.role_uncertain,
     };
-    let card = build_card_views(&facts, &card, policy)?;
+    let mut card = build_card_views(&facts, &card, policy)?;
+    // D-70: the indicator overlay views beside the structure views of this close.
+    if policy.overlay.enabled {
+        let m15_bars = if book.is_tracking_m15() {
+            book.read_closed(Tf::M15, history_start, decision_at)
+        } else {
+            None
+        };
+        let input = OverlayInput {
+            symbol,
+            stf,
+            decision_at,
+            a_s,
+            reference_px: stf_bar.close,
+            stf_bars,
+            m15_bars,
+            h1_bars: read(Tf::H1)?,
+            members: &card.members,
+            structure: &card.views.views,
+            max_width: card.views.scales.max_width,
+        };
+        card.views.overlays = build_overlay_views(&input, &policy.overlay)?;
+        card.views.validate_invariants()?;
+    }
     let active = select_active_levels(&card.views, stf_bar.close);
     Ok(MapClose { a_s, card, active })
 }

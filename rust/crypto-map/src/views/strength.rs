@@ -77,6 +77,11 @@ impl ViewEntry {
         let mut strength = ViewStrength::default();
         let mut parents = BTreeSet::new();
         for member in &self.members {
+            // D-70: an overlay member is an indicator line, not structure; an overlay view has
+            // no structure strength (its card pins none, D-66 `strength` reads 0).
+            if member.source == MemberSource::IndicatorLine {
+                continue;
+            }
             strength.top_tf = strength.top_tf.max(Some(member.tf));
             let slot = match member.tf {
                 Tf::MO1 => Some(&mut strength.mo1),
@@ -98,6 +103,7 @@ impl ViewEntry {
                 MemberSource::VolumeHvn | MemberSource::VolumePoc | MemberSource::NakedPoc => {
                     &mut strength.volume_nodes
                 }
+                MemberSource::IndicatorLine => continue,
             };
             *kind = kind.saturating_add(1);
             parents.insert(member.parent);

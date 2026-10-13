@@ -500,6 +500,11 @@ impl ScenarioBook {
         } else {
             None
         };
+        // D-70: the indicator line of an overlay anchor view, pinned now.
+        let anchor_line = stf
+            .views
+            .read_view(state.view_id)
+            .and_then(|view| view.line);
         let flip = state.role_history.last();
         let rank = assessed.rank;
         let btc = ctx.input.btc;
@@ -541,6 +546,7 @@ impl ScenarioBook {
             rank,
             anchor,
             anchor_strength,
+            anchor_line,
             targets,
             sweep: touch.and_then(|_| read_sweep(stf, event.track_id, kind.side())),
             terms: pricing.terms,

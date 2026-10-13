@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use crypto_domain::error::ContractError;
 use crypto_domain::ids::{CardId, Digest32, EpisodeId, LevelTrackId, RecipeVersion, Revision};
 use crypto_domain::ids::{TouchId, ViewId};
-use crypto_domain::level::{EpisodeGeom, StructuralRole};
+use crypto_domain::level::{AnchorLine, EpisodeGeom, StructuralRole};
 use crypto_domain::num::{NumError, Px, Rate, Ts};
 use crypto_domain::scenario::{
     AnchorStrength, CardKind, CardPin, CardTag, CardVariant, EntryStage, EvidenceItem,
@@ -206,6 +206,8 @@ pub struct CardSeed<'a> {
     pub anchor: AnchorGeometry,
     /// D-66 anchor-view strength facts at creation (`card.anchor_strength`).
     pub anchor_strength: Option<AnchorStrength>,
+    /// D-70 indicator line of the anchor view (`None` = structure zone).
+    pub anchor_line: Option<AnchorLine>,
     pub targets: &'a TargetGeometry,
     pub sweep: Option<Px>,
     pub terms: CostTerms,
@@ -322,6 +324,7 @@ pub fn build_card(seed: &CardSeed<'_>, policy: &ScenarioPolicy) -> Result<CardBu
         },
         pinned_geometry: seed.touch.map(|(_, geom)| geom),
         anchor_strength: seed.anchor_strength,
+        anchor_line: seed.anchor_line,
         stages: plan_stages(seed.scout, conviction),
         thesis_px: gate.thesis_px,
         emergency_px: gate.emergency_px,

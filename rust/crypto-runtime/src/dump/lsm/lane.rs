@@ -98,12 +98,14 @@ impl MapInjection {
                 members: vec![member],
                 anchor_member: member,
                 role_uncertain: false,
+                line: None,
             });
         }
         views.sort_by_key(|entry| entry.view.lo);
         Ok(ViewSet {
             views,
             excluded: Vec::new(),
+            overlays: Vec::new(),
             ..computed.clone()
         })
     }

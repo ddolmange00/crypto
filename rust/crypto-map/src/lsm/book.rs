@@ -194,7 +194,7 @@ impl LsmBook {
         }
         if let (StfClose::Closed { bar, .. }, Some(views)) = (close, views) {
             let known: BTreeSet<ViewId> = next.iter().map(|track| track.state.view_id).collect();
-            for entry in views.views.iter() {
+            for entry in views.views.iter().chain(views.overlays.iter()) {
                 if !known.contains(&entry.view.view_id) {
                     next.push(create_level_track(entry, bar)?);
                 }

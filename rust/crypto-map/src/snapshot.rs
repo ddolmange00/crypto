@@ -4,7 +4,8 @@ use crate::member::MapMember;
 use crate::views::{ViewEntry, ViewError, ViewScales, ViewSet, member_order_key};
 use crypto_domain::error::ContractError;
 use crypto_domain::ids::ViewId;
-use crypto_domain::level::{Grade, RelativePosition, ZoneView, ZoneViewFields, is_scenario_tf};
+use crypto_domain::level::is_scenario_tf;
+use crypto_domain::level::{AnchorLine, Grade, RelativePosition, ZoneView, ZoneViewFields};
 use crypto_domain::num::{Px, Ts};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
@@ -27,6 +28,9 @@ pub struct ViewEntrySnapshot {
     pub members: Vec<MapMember>,
     pub anchor_member: MapMember,
     pub role_uncertain: bool,
+    /// D-70 overlay line; absent for structure views (earlier snapshots keep their bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<AnchorLine>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +47,9 @@ pub struct ViewSetSnapshot {
     pub mo1: Mo1Status,
     pub views: Vec<ViewEntrySnapshot>,
     pub excluded: Vec<ExcludedMember>,
+    /// D-70 overlay views; absent when there are none (earlier snapshots keep their bytes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overlays: Vec<ViewEntrySnapshot>,
 }
 
 impl ViewEntrySnapshot {
@@ -61,6 +68,7 @@ impl ViewEntrySnapshot {
             members: e.members.clone(),
             anchor_member: e.anchor_member,
             role_uncertain: e.role_uncertain,
+            line: e.line,
         }
     }
     fn restore(self) -> Result<ViewEntry, ContractError> {
@@ -80,6 +88,7 @@ impl ViewEntrySnapshot {
             members: self.members,
             anchor_member: self.anchor_member,
             role_uncertain: self.role_uncertain,
+            line: self.line,
         })
     }
 }
@@ -97,6 +106,11 @@ impl ViewSet {
             mo1: self.mo1,
             views: self.views.iter().map(ViewEntrySnapshot::capture).collect(),
             excluded: self.excluded.clone(),
+            overlays: self
+                .overlays
+                .iter()
+                .map(ViewEntrySnapshot::capture)
+                .collect(),
         }
     }
     pub fn restore_snapshot_checked(
@@ -105,9 +119,10 @@ impl ViewSet {
         max_entries: usize,
     ) -> Result<Self, ViewError> {
         let fail = |rule| ViewError::Invariant { rule };
-        let count = [s.views.len(), s.excluded.len()]
+        let count = [s.views.len(), s.excluded.len(), s.overlays.len()]
             .into_iter()
             .chain(s.views.iter().map(|e| e.members.len()))
+            .chain(s.overlays.iter().map(|e| e.members.len()))
             .try_fold(0usize, |n, k| n.checked_add(k));
         let a = f64::from_bits(s.a_bits);
         if s.schema != "crypto.v3.ViewSetSnapshot.v1"
@@ -133,7 +148,9 @@ impl ViewSet {
         }
         let mut ids = BTreeSet::new();
         let mut views = Vec::with_capacity(s.views.len());
-        for snapshot in s.views {
+        let mut overlays = Vec::with_capacity(s.overlays.len());
+        let structure_count = s.views.len();
+        for (index, snapshot) in s.views.into_iter().chain(s.overlays).enumerate() {
             if snapshot.stf != s.stf
                 || snapshot.a_bits != s.a_bits
                 || !ids.insert(snapshot.view_id)
@@ -151,7 +168,11 @@ impl ViewSet {
             {
                 return Err(fail("view member/anchor/identity order differs"));
             }
-            views.push(snapshot.restore()?);
+            if index < structure_count {
+                views.push(snapshot.restore()?);
+            } else {
+                overlays.push(snapshot.restore()?);
+            }
         }
         if !s
             .excluded
@@ -174,6 +195,7 @@ impl ViewSet {
             mo1: s.mo1,
             views,
             excluded: s.excluded,
+            overlays,
         };
         set.validate_invariants()?;
         Ok(set)

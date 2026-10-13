@@ -119,6 +119,7 @@ pub fn view_on(
         members: vec![anchor_member],
         anchor_member,
         role_uncertain: false,
+        line: None,
     })
 }
 
@@ -137,6 +138,7 @@ pub fn view_set_on(stf: Tf, decision_at: Ts, mut views: Vec<ViewEntry>) -> Falli
         mo1: Mo1Status::Ready,
         views,
         excluded: Vec::new(),
+        overlays: Vec::new(),
     })
 }
 

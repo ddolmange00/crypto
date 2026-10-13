@@ -185,6 +185,17 @@ pub struct ViewId {
     pub sub_index: u32,
 }
 
+impl ViewId {
+    /// `sub_index` of an indicator overlay view (STRATEGY D-70); a structure view never takes it
+    /// (`crypto_map::views` maps a digest that lands on it to `u32::MAX − 1`).
+    pub const OVERLAY_SUB_INDEX: u32 = u32::MAX;
+
+    /// The view is an indicator overlay view (D-70).
+    pub const fn is_overlay(&self) -> bool {
+        self.sub_index == Self::OVERLAY_SUB_INDEX
+    }
+}
+
 /// Event identity in the Tape: a content digest (same event live and in replay).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
