@@ -22,6 +22,9 @@ use crypto_domain::trigger::TriggerEventKind;
 
 use crate::trigger::TriggerBar;
 
+mod external;
+pub use external::{ExternalAgePolicy, ExternalReadings, ExternalThresholds};
+
 const DAY_US: i64 = 86_400_000_000;
 const HOUR_US: i64 = 3_600_000_000;
 
@@ -52,6 +55,16 @@ pub struct PlaybookWeights {
     pub choch: i32,
     pub high_vol: i32,
     pub session: i32,
+    /// D-65 ① OI × price quadrant.
+    pub oi: i32,
+    /// D-65 ② settled funding (the crowd pays on the other side).
+    pub funding: i32,
+    /// D-65 ③ kline taker flow of the last hour.
+    pub cvd: i32,
+    /// D-65 ④ global account long/short ratio.
+    pub crowd: i32,
+    /// D-65 ⑤ 24 h return relative to BTC (alts).
+    pub rs: i32,
 }
 
 /// `entry.score` (D-54). All values `# unverified initial` unless a source is cited (§8 table).
@@ -86,6 +99,13 @@ pub struct ScorePolicy {
     pub counter_trend: PlaybookWeights,
     pub failed_break: PlaybookWeights,
     pub breakout: PlaybookWeights,
+    /// `entry.score_external` (D-65, `# unverified initial`): the five external-data features
+    /// read their PIT readings ([`ExternalReadings`]); `false` = the v59/v60 arm (they read 0).
+    pub external: bool,
+    /// D-65 feature thresholds.
+    pub external_thresholds: ExternalThresholds,
+    /// D-65 windows and per-source staleness the caller resolves the readings with.
+    pub external_age: ExternalAgePolicy,
 }
 
 const fn hundredths(value: i64) -> Rate {
@@ -123,6 +143,11 @@ impl ScorePolicy {
             choch: 10,
             high_vol: 0,
             session: 0,
+            oi: 0,
+            funding: 0,
+            cvd: 0,
+            crowd: 0,
+            rs: 0,
         },
         counter_trend: PlaybookWeights {
             trend: 20,
@@ -134,6 +159,11 @@ impl ScorePolicy {
             choch: 40,
             high_vol: -10,
             session: 0,
+            oi: 0,
+            funding: 0,
+            cvd: 0,
+            crowd: 0,
+            rs: 0,
         },
         failed_break: PlaybookWeights {
             trend: 0,
@@ -145,6 +175,11 @@ impl ScorePolicy {
             choch: 10,
             high_vol: 10,
             session: 0,
+            oi: 0,
+            funding: 0,
+            cvd: 0,
+            crowd: 0,
+            rs: 0,
         },
         breakout: PlaybookWeights {
             trend: 30,
@@ -156,15 +191,93 @@ impl ScorePolicy {
             choch: 0,
             high_vol: 10,
             session: 10,
+            oi: 0,
+            funding: 0,
+            cvd: 0,
+            crowd: 0,
+            rs: 0,
         },
+        external: false,
+        external_thresholds: ExternalThresholds::INITIAL,
+        external_age: ExternalAgePolicy::INITIAL,
     };
 
     /// D-63 (engine v61, `# unverified initial`): the V60 priors with the tiers low < 0.10R ×0.5 ·
     /// base ×1.0 · high ≥ 0.30R ×2.0 · top ≥ 0.60R ×3.0 (정민님 10-13 "점수 일정 수치 이상이면
     /// 진입하고 시드 분배"; validated per tier after 50 shadow fills, §7-1).
+    ///
+    /// D-65: the external-data features on, weights (TrendPullback / CounterTrend / FailedBreak /
+    /// Breakout) oi 15/15/10/30 · funding 10/20/15/0 · cvd 15/20/20/30 · crowd 10/20/15/0 · rs
+    /// 15/0/10/10 (`# unverified initial`; zeroed per playbook when the shadow sign is reversed
+    /// after 50 fills, §7-1). The V60 priors are written out unchanged.
     pub const V61: ScorePolicy = ScorePolicy {
         high_mult: hundredths(200),
         top_mult: hundredths(300),
+        trend_pullback: PlaybookWeights {
+            trend: 20,
+            overextended: 20,
+            support_long: 10,
+            round_number: 10,
+            sweep: 20,
+            rvol: 10,
+            choch: 10,
+            high_vol: 0,
+            session: 0,
+            oi: 15,
+            funding: 10,
+            cvd: 15,
+            crowd: 10,
+            rs: 15,
+        },
+        counter_trend: PlaybookWeights {
+            trend: 20,
+            overextended: 20,
+            support_long: 10,
+            round_number: 10,
+            sweep: 30,
+            rvol: 10,
+            choch: 40,
+            high_vol: -10,
+            session: 0,
+            oi: 15,
+            funding: 20,
+            cvd: 20,
+            crowd: 20,
+            rs: 0,
+        },
+        failed_break: PlaybookWeights {
+            trend: 0,
+            overextended: 20,
+            support_long: 0,
+            round_number: 10,
+            sweep: 30,
+            rvol: 10,
+            choch: 10,
+            high_vol: 10,
+            session: 0,
+            oi: 10,
+            funding: 15,
+            cvd: 20,
+            crowd: 15,
+            rs: 10,
+        },
+        breakout: PlaybookWeights {
+            trend: 30,
+            overextended: -20,
+            support_long: 0,
+            round_number: 10,
+            sweep: 0,
+            rvol: 40,
+            choch: 0,
+            high_vol: 10,
+            session: 10,
+            oi: 30,
+            funding: 0,
+            cvd: 30,
+            crowd: 0,
+            rs: 10,
+        },
+        external: true,
         ..ScorePolicy::V60
     };
 
@@ -234,6 +347,11 @@ pub struct ScoreFeatures {
     pub choch: i8,
     pub high_vol: i8,
     pub session: i8,
+    pub oi: i8,
+    pub funding: i8,
+    pub cvd: i8,
+    pub crowd: i8,
+    pub rs: i8,
 }
 
 /// The score of one qualified entry.
@@ -249,6 +367,47 @@ pub struct ScoreReading {
     pub expected_r_e8: i64,
     pub enter: bool,
     pub tier: SizeTier,
+}
+
+impl ScoreFeatures {
+    /// Every reading with its record name, in a fixed order (judgment notes, funnel counts).
+    pub fn read_named(&self) -> [(&'static str, i8); 14] {
+        [
+            ("trend", self.trend),
+            ("overextended", self.overextended),
+            ("support_long", self.support_long),
+            ("round_number", self.round_number),
+            ("sweep", self.sweep),
+            ("rvol", self.rvol),
+            ("choch", self.choch),
+            ("high_vol", self.high_vol),
+            ("session", self.session),
+            ("oi", self.oi),
+            ("funding", self.funding),
+            ("cvd", self.cvd),
+            ("crowd", self.crowd),
+            ("rs", self.rs),
+        ]
+    }
+}
+
+impl ScoreReading {
+    /// The features that fired as `name+` / `name-`, comma-joined in [`ScoreFeatures::read_named`]
+    /// order, `-` when none did. Bounded: one entry per feature (D-65 "which features fired").
+    pub fn build_feature_note(&self) -> String {
+        let fired: Vec<String> = self
+            .features
+            .read_named()
+            .iter()
+            .filter(|(_, x)| *x != 0)
+            .map(|(name, x)| format!("{name}{}", if *x > 0 { '+' } else { '-' }))
+            .collect();
+        if fired.is_empty() {
+            "-".to_string()
+        } else {
+            fired.join(",")
+        }
+    }
 }
 
 /// What the score reads at one decision.
@@ -277,6 +436,8 @@ pub struct ScoreInput<'a> {
     /// Closed 5m bars from the episode start, ascending.
     pub m5: &'a [TriggerBar],
     pub episode_start: Ts,
+    /// D-65 external readings, PIT-resolved by the caller (`None` fields read 0).
+    pub external: ExternalReadings,
 }
 
 /// Which playbook a card belongs to (§6-3, D-59): SbS · RfU → FailedBreak and RB · SX →
@@ -316,7 +477,7 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
         input.map_bias,
         input.flow,
     );
-    let features = ScoreFeatures {
+    let mut features = ScoreFeatures {
         trend: read_trend(input.side, input.map_bias),
         overextended: read_overextended(input, policy),
         support_long: i8::from(input.side == Side::Long && input.kind == CardKind::SB),
@@ -333,22 +494,19 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
         choch: read_choch(input),
         high_vol: read_high_vol(input, policy),
         session: i8::from(is_open_session(input.at)),
+        ..ScoreFeatures::default()
     };
-    let w = policy.read_weights(playbook);
-    let tilt = [
-        (w.trend, features.trend),
-        (w.overextended, features.overextended),
-        (w.support_long, features.support_long),
-        (w.round_number, features.round_number),
-        (w.sweep, features.sweep),
-        (w.rvol, features.rvol),
-        (w.choch, features.choch),
-        (w.high_vol, features.high_vol),
-        (w.session, features.session),
-    ]
-    .iter()
-    .map(|(weight, x)| weight * i32::from(*x))
-    .sum::<i32>();
+    if policy.external {
+        external::apply_external_features(
+            &mut features,
+            &input.external,
+            input.side,
+            input.symbol,
+            playbook,
+            &policy.external_thresholds,
+        );
+    }
+    let tilt = compute_tilt(policy.read_weights(playbook), &features);
     let room = (input.net_room_r.0 as f64 / 1e8).max(0.0);
     let base = 1.0 / (1.0 + room);
     let logit = (base / (1.0 - base)).ln() + f64::from(tilt) / 100.0;
@@ -365,6 +523,29 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
         enter: !policy.enabled || expected_r_e8 >= policy.min_expected_r.0,
         tier: if policy.enabled { tier } else { SizeTier::Base },
     }
+}
+
+/// Σ weight × feature (hundredths of a log-odds unit).
+fn compute_tilt(w: &PlaybookWeights, f: &ScoreFeatures) -> i32 {
+    [
+        (w.trend, f.trend),
+        (w.overextended, f.overextended),
+        (w.support_long, f.support_long),
+        (w.round_number, f.round_number),
+        (w.sweep, f.sweep),
+        (w.rvol, f.rvol),
+        (w.choch, f.choch),
+        (w.high_vol, f.high_vol),
+        (w.session, f.session),
+        (w.oi, f.oi),
+        (w.funding, f.funding),
+        (w.cvd, f.cvd),
+        (w.crowd, f.crowd),
+        (w.rs, f.rs),
+    ]
+    .iter()
+    .map(|(weight, x)| weight * i32::from(*x))
+    .sum::<i32>()
 }
 
 fn read_trend(side: Side, bias: Option<MapBias>) -> i8 {

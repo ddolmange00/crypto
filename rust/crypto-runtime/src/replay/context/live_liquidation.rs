@@ -158,6 +158,59 @@ impl LiquidationTail {
         self.rows.insert(key, row);
         Ok(())
     }
+    /// D-65 score (`kernel::campaign::entry::external`): the newest native OI snapshot taken in
+    /// `[from, through]` and consumed by `at` (`admitted_cut ≤ at`), without copying the inputs.
+    pub fn read_oi_point(&self, from: Ts, through: Ts, at: Ts) -> Option<LiqOiPoint> {
+        if from > through {
+            return None;
+        }
+        self.rows
+            .range((1, from)..=(1, through))
+            .rev()
+            .find_map(|(_, row)| match row.body {
+                EventPayload::Liquidation(LiquidationFact::OpenInterest {
+                    snapshot_at,
+                    open_interest,
+                    ..
+                }) if row.admitted_cut <= at => Some(LiqOiPoint {
+                    at: snapshot_at,
+                    open_interest,
+                    admitted_at: row.admitted_cut,
+                }),
+                _ => None,
+            })
+    }
+
+    /// D-65 score: the native kline minutes opening in `[from, to)` consumed by `at`.
+    pub fn read_minutes(&self, from: Ts, to: Ts, at: Ts) -> Vec<LiqMinute> {
+        if from >= to {
+            return Vec::new();
+        }
+        self.rows
+            .range((0, from)..(0, to))
+            .filter_map(|(_, row)| match row.body {
+                EventPayload::Liquidation(LiquidationFact::Minute {
+                    open_time,
+                    high,
+                    low,
+                    volume,
+                    quote_volume,
+                    taker_buy_quote,
+                    ..
+                }) if row.admitted_cut <= at => Some(LiqMinute {
+                    open_time,
+                    high,
+                    low,
+                    volume,
+                    quote_volume,
+                    taker_buy_quote,
+                    admitted_at: row.admitted_cut,
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn inputs(&self) -> LiqInputs {
         let mut inputs = LiqInputs::default();
         for row in self.rows.values() {

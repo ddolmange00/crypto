@@ -274,6 +274,8 @@ impl StepCampaign<'_> {
                 return Ok(None);
             }
             {
+                // D-65: the external readings, resolved PIT once per symbol and step.
+                let external = self.read_step_external(lane);
                 let trend = current
                     .and_then(|l| l.trend)
                     .and_then(|observed| observed.value);
@@ -297,19 +299,33 @@ impl StepCampaign<'_> {
                     m15: slice_series(&lane.feed.m15, six_days).bars,
                     m5: inputs.feed.m5.bars,
                     episode_start: candidate.ctx.episode_start,
+                    external,
                 };
                 let reading = crypto_scenario::score::evaluate_score(
                     &input,
                     &self.config.policies.entry.score,
                 );
+                if self.config.policies.entry.score.enabled {
+                    // D-65 "which features fired": one funnel count per fired feature and sign
+                    // (bounded by the feature set), for every scored stage.
+                    for (name, x) in reading.features.read_named() {
+                        if x != 0 {
+                            let sign = if x > 0 { '+' } else { '-' };
+                            self.bump_drop("score", &format!("FIRED:{name}{sign}"));
+                        }
+                    }
+                }
                 if !reading.enter {
                     let card_id = card.card_id;
                     self.bump_drop("trigger", "SCORE_EXPECTED_R_BELOW");
                     self.record_input_judgment(
                         card_id,
                         Judgment::refused(format!(
-                            "SCORE_EXPECTED_R_BELOW:{:?}:p_e8={}:er_e8={}",
-                            reading.playbook, reading.p_e8, reading.expected_r_e8
+                            "SCORE_EXPECTED_R_BELOW:{:?}:p_e8={}:er_e8={}:f={}",
+                            reading.playbook,
+                            reading.p_e8,
+                            reading.expected_r_e8,
+                            reading.build_feature_note()
                         )),
                     );
                     return Ok(None);

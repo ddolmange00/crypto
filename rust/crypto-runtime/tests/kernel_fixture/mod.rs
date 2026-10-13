@@ -163,6 +163,9 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     policies.entry.arbitration_gate = false;
     policies.scenario.trail_emergency_m = policies.scenario.emergency_m;
     policies.scenario.trail_stop_reason = false;
+    // engine v61 phase 2 (D-64 · D-65 · D-66) arms off (already off under `ScorePolicy::OFF`;
+    // set explicitly so a later score arm cannot turn them on silently).
+    policies.entry.score.external = false;
 }
 
 /// The synthetic kernel's config (BTC spec from the MMR table, no recipes; one-leg SCOUT arm).

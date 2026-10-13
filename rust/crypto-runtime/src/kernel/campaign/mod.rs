@@ -32,6 +32,11 @@ pub struct StepCampaign<'c> {
     pub(crate) pending_pyramids: Vec<entry::pyramid::PendingPyramid>,
     pub(crate) pending_scenario_changes: Vec<manage::changes::PendingScenarioChange>,
     pub(crate) readiness: BTreeMap<crypto_domain::ids::CardId, entry::readiness::ReadinessRecord>,
+    /// D-65 `rs`: BTC's close change over `entry.score.external_age.rs_window` at this step (BTC
+    /// lane's closed 15m bars), set once before the entries; `None` without a BTC lane or bars.
+    pub(crate) btc_return: Option<crypto_domain::num::Rate>,
+    /// D-65 external readings per symbol, resolved once per step (`entry::external`).
+    pub(crate) external: BTreeMap<Symbol, crypto_scenario::score::ExternalReadings>,
 }
 
 impl<'c> StepCampaign<'c> {
@@ -48,6 +53,8 @@ impl<'c> StepCampaign<'c> {
             pending_pyramids: Vec::new(),
             pending_scenario_changes: Vec::new(),
             readiness: BTreeMap::new(),
+            btc_return: None,
+            external: BTreeMap::new(),
         }
     }
 
@@ -152,6 +159,7 @@ impl<'c> StepCampaign<'c> {
             super::commitment::refresh(campaign)?;
         }
         let equity = self.compute_equity(state, lanes)?;
+        self.btc_return = self.compute_btc_return(lanes);
         let mut candidates = Vec::new();
         // D-61: the current campaign views the entry arbitration reads (`entry::arbitration`).
         let campaign_views = state.build_campaign_views();

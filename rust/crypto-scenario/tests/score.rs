@@ -8,7 +8,8 @@ use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Direction, MapBias};
 use crypto_domain::trigger::TriggerEventKind;
 use crypto_scenario::score::{
-    Playbook, ScoreInput, ScorePolicy, SizeTier, classify_playbook, evaluate_score,
+    ExternalReadings, Playbook, ScoreFeatures, ScoreInput, ScorePolicy, SizeTier,
+    classify_playbook, evaluate_score,
 };
 use crypto_scenario::trigger::TriggerBar;
 
@@ -96,6 +97,7 @@ fn input<'a>(m15: &'a [TriggerBar], m5: &'a [TriggerBar], room: f64) -> ScoreInp
         m15,
         m5,
         episode_start: Ts(T0),
+        external: ExternalReadings::default(),
     }
 }
 
@@ -279,5 +281,168 @@ fn choch_reads_the_first_opposite_structure_break() -> TestResult {
     assert_eq!(evaluate_score(&setup, &ScorePolicy::V60).features.choch, 1);
     setup.m5 = &m5[..5];
     assert_eq!(evaluate_score(&setup, &ScorePolicy::V60).features.choch, 0);
+    Ok(())
+}
+
+/// A fraction in percent as e8 (`pct(2.0)` = +2 %).
+fn pct(percent: f64) -> Option<Rate> {
+    Some(Rate((percent * 1e6).round() as i64))
+}
+
+/// A plain ratio as e8 (`ratio(2.0)` = 2.0).
+fn ratio(value: f64) -> Option<Rate> {
+    Some(Rate((value * 1e8).round() as i64))
+}
+
+/// Sets the card shape of a playbook on a neutral input (D-59 classification).
+fn shape(input: &mut ScoreInput<'_>, playbook: Playbook, side: Side) {
+    let (kind, variant, bias) = match (playbook, side) {
+        (Playbook::TrendPullback, Side::Long) => (CardKind::SB, CardVariant::SbR, MapBias::Up),
+        (Playbook::TrendPullback, Side::Short) => (CardKind::RF, CardVariant::RfR, MapBias::Down),
+        (Playbook::CounterTrend, Side::Long) => (CardKind::SB, CardVariant::SbR, MapBias::Down),
+        (Playbook::CounterTrend, Side::Short) => (CardKind::RF, CardVariant::RfR, MapBias::Up),
+        (Playbook::FailedBreak, Side::Long) => (CardKind::SB, CardVariant::SbS, MapBias::Neutral),
+        (Playbook::FailedBreak, Side::Short) => (CardKind::RF, CardVariant::RfU, MapBias::Neutral),
+        (Playbook::Breakout, Side::Long) => (CardKind::RB, CardVariant::RbR, MapBias::Neutral),
+        (Playbook::Breakout, Side::Short) => (CardKind::SX, CardVariant::SxA, MapBias::Neutral),
+    };
+    input.side = side;
+    input.kind = kind;
+    input.variant = variant;
+    input.map_bias = Some(bias);
+    input.flow = Some(Direction::Range);
+}
+
+fn read_v61(input: &ScoreInput<'_>, playbook: Playbook) -> ScoreFeatures {
+    let reading = evaluate_score(input, &ScorePolicy::V61);
+    assert_eq!(reading.playbook, playbook, "{reading:?}");
+    reading.features
+}
+
+/// D-65 ①: with the entry and OI building → TrendPullback / Breakout +1, unwinding −1; against
+/// the entry and OI unwinding (exhaustion) → CounterTrend / FailedBreak +1, building −1; the
+/// off-diagonals and a change inside ±2 % read 0.
+#[test]
+fn d65_oi_reads_the_price_oi_quadrant_per_playbook() -> TestResult {
+    use Playbook::*;
+    let m15 = flat_m15(6, 100, 100.0)?;
+    // (playbook, side, price 4h %, OI 4h %, expected)
+    let table = [
+        (TrendPullback, Side::Long, 1.0, 3.0, 1),
+        (TrendPullback, Side::Long, 1.0, -3.0, -1),
+        (TrendPullback, Side::Long, 1.0, 1.9, 0),
+        (TrendPullback, Side::Long, -1.0, 3.0, 0),
+        (TrendPullback, Side::Short, -1.0, 3.0, 1),
+        (TrendPullback, Side::Short, 1.0, 3.0, 0),
+        (Breakout, Side::Long, 1.0, 2.0, 1),
+        (Breakout, Side::Short, -1.0, -2.0, -1),
+        (Breakout, Side::Long, -1.0, -3.0, 0),
+        (CounterTrend, Side::Long, -1.0, -3.0, 1),
+        (CounterTrend, Side::Long, -1.0, 3.0, -1),
+        (CounterTrend, Side::Long, 1.0, -3.0, 0),
+        (CounterTrend, Side::Short, 1.0, -3.0, 1),
+        (FailedBreak, Side::Long, -1.0, -3.0, 1),
+        (FailedBreak, Side::Short, 1.0, 3.0, -1),
+        (FailedBreak, Side::Short, -1.0, -3.0, 0),
+    ];
+    for (playbook, side, price, oi, expected) in table {
+        let mut setup = input(&m15, &[], 1.5);
+        shape(&mut setup, playbook, side);
+        setup.external.price_change_4h = pct(price);
+        setup.external.oi_change_4h = pct(oi);
+        let f = read_v61(&setup, playbook);
+        assert_eq!(f.oi, expected, "{playbook:?} {side:?} price {price} oi {oi}");
+    }
+    let mut missing = input(&m15, &[], 1.5);
+    missing.external.oi_change_4h = pct(5.0);
+    assert_eq!(read_v61(&missing, TrendPullback).oi, 0, "no price change: 0");
+    Ok(())
+}
+
+/// D-65 ② ③ ④: funding (the crowd paying on the other side +1), the kline taker ratio and the
+/// global L/S ratio, long and short, with the ±threshold edges.
+#[test]
+fn d65_funding_cvd_and_crowd_sign_tables() -> TestResult {
+    let m15 = flat_m15(6, 100, 100.0)?;
+    let read = |side: Side, external: ExternalReadings| -> ScoreFeatures {
+        let mut setup = input(&m15, &[], 1.5);
+        shape(&mut setup, Playbook::CounterTrend, side);
+        setup.external = external;
+        read_v61(&setup, Playbook::CounterTrend)
+    };
+    let funding = |side, rate| {
+        read(side, ExternalReadings { funding_rate: rate, ..ExternalReadings::default() }).funding
+    };
+    assert_eq!(funding(Side::Long, ratio(-0.0006)), 1, "long, shorts pay");
+    assert_eq!(funding(Side::Long, ratio(0.0006)), -1, "long, longs pay");
+    assert_eq!(funding(Side::Short, ratio(0.0005)), 1, "short, longs pay (edge)");
+    assert_eq!(funding(Side::Short, ratio(-0.0006)), -1);
+    assert_eq!(funding(Side::Long, ratio(0.0004)), 0, "inside the RF4 threshold");
+    assert_eq!(funding(Side::Long, None), 0);
+    let cvd = |side, value| {
+        read(side, ExternalReadings { cvd_ratio_1h: value, ..ExternalReadings::default() }).cvd
+    };
+    assert_eq!(cvd(Side::Long, ratio(0.10)), 1);
+    assert_eq!(cvd(Side::Long, ratio(-0.12)), -1);
+    assert_eq!(cvd(Side::Short, ratio(0.12)), -1);
+    assert_eq!(cvd(Side::Short, ratio(-0.10)), 1);
+    assert_eq!(cvd(Side::Long, ratio(0.09)), 0);
+    let crowd = |side, value| {
+        read(side, ExternalReadings { crowd_ls: value, ..ExternalReadings::default() }).crowd
+    };
+    assert_eq!(crowd(Side::Long, ratio(2.0)), -1, "crowd long: long −1");
+    assert_eq!(crowd(Side::Short, ratio(2.1)), 1, "crowd long: short +1");
+    assert_eq!(crowd(Side::Long, ratio(0.7)), 1, "crowd short: long +1");
+    assert_eq!(crowd(Side::Short, ratio(0.6)), -1, "crowd short: short −1");
+    assert_eq!(crowd(Side::Long, ratio(1.2)), 0);
+    Ok(())
+}
+
+/// D-65 ⑤: alts only; ≥ +2 % relative strength = long +1 · short −1, ≤ −2 % the mirror; BTC 0.
+#[test]
+fn d65_rs_reads_relative_strength_for_alts_only() -> TestResult {
+    let m15 = flat_m15(6, 100, 100.0)?;
+    let rs = |symbol: Symbol, side: Side, value: Option<Rate>| -> i8 {
+        let mut setup = input(&m15, &[], 1.5);
+        shape(&mut setup, Playbook::TrendPullback, side);
+        setup.symbol = symbol;
+        setup.external.rs_24h = value;
+        read_v61(&setup, Playbook::TrendPullback).rs
+    };
+    assert_eq!(rs(Symbol::SOL, Side::Long, pct(2.0)), 1);
+    assert_eq!(rs(Symbol::SOL, Side::Short, pct(3.0)), -1);
+    assert_eq!(rs(Symbol::ETH, Side::Short, pct(-2.5)), 1);
+    assert_eq!(rs(Symbol::XRP, Side::Long, pct(-2.0)), -1);
+    assert_eq!(rs(Symbol::BNB, Side::Long, pct(1.9)), 0);
+    assert_eq!(rs(Symbol::BTC, Side::Long, pct(5.0)), 0, "BTC reads 0");
+    assert_eq!(rs(Symbol::SOL, Side::Long, None), 0);
+    Ok(())
+}
+
+/// D-65 weights move the tilt under V61 (TrendPullback long: oi 15 + funding 10 + cvd 15 + crowd
+/// 10 + rs 15 = 65); V60 and the OFF arm read the same readings as 0.
+#[test]
+fn d65_external_features_tilt_v61_only() -> TestResult {
+    let m15 = flat_m15(6, 100, 100.0)?;
+    let mut setup = input(&m15, &[], 1.5);
+    shape(&mut setup, Playbook::TrendPullback, Side::Long);
+    setup.symbol = Symbol::ETH; // no round number inside [99.4, 99.9]
+    setup.external = ExternalReadings {
+        oi_change_4h: pct(3.0),
+        price_change_4h: pct(1.0),
+        funding_rate: ratio(-0.001),
+        cvd_ratio_1h: ratio(0.2),
+        crowd_ls: ratio(0.5),
+        rs_24h: pct(4.0),
+    };
+    let v60 = evaluate_score(&setup, &ScorePolicy::V60);
+    let v61 = evaluate_score(&setup, &ScorePolicy::V61);
+    let external = |f: ScoreFeatures| (f.oi, f.funding, f.cvd, f.crowd, f.rs);
+    assert_eq!(external(v60.features), (0, 0, 0, 0, 0), "V60 keeps them off");
+    assert_eq!(external(v61.features), (1, 1, 1, 1, 1));
+    assert_eq!(v61.tilt - v60.tilt, 65, "{v60:?} {v61:?}");
+    let off = evaluate_score(&setup, &ScorePolicy::OFF);
+    assert_eq!(external(off.features), (0, 0, 0, 0, 0));
+    assert!(v61.build_feature_note().contains("oi+,funding+,cvd+,crowd+,rs+"));
     Ok(())
 }

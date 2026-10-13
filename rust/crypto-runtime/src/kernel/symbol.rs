@@ -315,6 +315,32 @@ impl<'a> SymbolLane<'a> {
         self.driver.context()
     }
 
+    /// D-65 score readings: settled funding over the seed and the bounded native tail (the view
+    /// the book step's cost gate reads, PIT-cut by the caller's `at`).
+    pub fn read_funding_view(&self) -> crate::replay::context::live_funding::FundingView<'_> {
+        self.driver.live_funding.view(self.driver.context())
+    }
+
+    /// D-65 score readings: positioning snapshots over the seed and the native tail.
+    pub fn read_positioning_view(
+        &self,
+    ) -> crate::replay::context::live_positioning::PositioningView<'_> {
+        self.driver.live_positioning.view(self.driver.context())
+    }
+
+    /// D-65 score readings: aggTrades minutes over the seed and the native tail.
+    pub fn read_trade_view(&self) -> crate::replay::context::live_trades::TradeView<'_> {
+        self.driver.live_trades.view(self.driver.context())
+    }
+
+    /// D-65 score readings: the native kline minutes and OI snapshots beside the seed's
+    /// liquidation inputs (bounded to the map's processed interval, `prepare`).
+    pub fn read_live_liquidation(
+        &self,
+    ) -> &crate::replay::context::live_liquidation::LiquidationTail {
+        &self.driver.live_liquidation
+    }
+
     pub fn management_providers(
         &self,
         stf: Tf,
