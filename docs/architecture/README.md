@@ -6,6 +6,7 @@
 
 | 파일 | 내용 |
 |---|---|
+| **trading_pipeline_v3.md** | **v3 매매 파이프라인 최종 설계 ↔ 코드 1:1 대조 (2026-10-13)** — 정민님 의도(원문·반복) · 목표 산술 · 단계별 규칙·코드 위치·시험·상태(✅/🟡/⚠/❌) · 데이터 지도 · 결함 목록 · 결정 Q1~Q15(현재 코드 동작 포함) · 캠페인 추적 · STRATEGY 본문 개정 목록. 권위 아님(정본 = STRATEGY·ARCHITECTURE). |
 | **trading_pipeline_diagram.html** | **V3 매매 시스템 상세 맵 (2026-07-25)** — 설계 철학 · 00–10 스파인 · **18 weapons 신호/설계 이유** · **포지션 관리 P0–P5 전체 표** · mutation · 계약. 권위 아님(시각 안내). SSOT 계획 = `PHASE.md` · `01_flow_V3/PLAN.md`. 동봉 사본 = `docs/research/2026-08-08-flow-v2-archive/flow_V2/PIPELINE_FLOW_MAP.html`. |
 | **desk_v3_mockup.html** | **v3 데스크 UI 화면 시안 v2 (2026-09-23)** — `plan/scenario_first_v3.md` §6 기능명세서를 그대로 옮긴 인터랙티브 시안(예시 데이터). 닫히는 아이콘 사이드바·시장 테이프·브리핑·관찰(차트+호가·레벨 사다리·카드·청산맵·옵션)·자동매매(포지션 팝업). 권위 아님 — 명세 정본은 plan §6. 브라우저로 파일을 바로 열면 된다 |
 | ARCHITECTURE_MAP_2026-06-17.md | 2026-06-17 계층 재배치 스냅샷(역사) |
