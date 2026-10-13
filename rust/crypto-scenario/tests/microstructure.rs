@@ -524,10 +524,20 @@ fn conviction_is_evaluated_normally_in_every_missing_case() -> TestResult {
             &inputs(at(480), feed),
         ))?;
         assert_eq!(hit.event.event, TriggerEventKind::NewSwingConfirmed);
-        let (peg, limit) = posted(routed_intent(&ctx, &hit, &route, "101.8")?)?;
+        // The zone-capped arm (v59/v60, `ConfirmationPricing::Zone`) keeps this test's meaning.
+        let zone = routed_intent_with(&ctx, &hit, &route, "101.8", &zone_policy())?;
+        let (peg, limit) = posted(zone)?;
         assert_eq!(peg, pegged);
         // Pegged: min(bid 101.2, 102, 101.8); fixed: min(build zone hi 102, p* 101.8).
         assert_eq!(limit, if pegged { p("101.2") } else { p("101.8") });
+        // D-57 ② (v61 default, Touch): with a book CONVICTION rests at the bid itself; without a
+        // book and without a last close there is no touch, so the intent is refused as input.
+        let touch = routed_intent(&ctx, &hit, &route, "101.8");
+        if pegged {
+            assert_eq!(posted(touch?)?, (true, p("101.2")));
+        } else {
+            assert!(touch.is_err());
+        }
     }
     Ok(())
 }

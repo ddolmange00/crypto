@@ -19,7 +19,8 @@ use crypto_scenario::micro::{
 };
 use crypto_scenario::tags::SymbolCapabilities;
 use crypto_scenario::trigger::{
-    CardContext, FeedSlice, FeedStatus, Qualification, TriggerBar, TriggerHit, TriggerLedger,
+    CardContext, EntryRules, FeedSlice, FeedStatus, Qualification, TriggerBar, TriggerHit,
+    TriggerLedger,
 };
 
 use crate::trigger_fixture::*;
@@ -269,6 +270,18 @@ pub fn routed_intent(
     route: &ScoutRoute,
     room: &str,
 ) -> Fallible<StageDecision> {
+    routed_intent_with(ctx, hit, route, room, &policy())
+}
+
+/// [`routed_intent`] under `rules` (e.g. `zone_policy()`, the v59/v60 CONFIRMATION · CONVICTION
+/// pricing arm).
+pub fn routed_intent_with(
+    ctx: &CardContext,
+    hit: &TriggerHit,
+    route: &ScoutRoute,
+    room: &str,
+    rules: &EntryRules<'_>,
+) -> Fallible<StageDecision> {
     let quote = Some(BestQuote {
         bid: p("101.2"),
         ask: p("101.21"),
@@ -287,7 +300,7 @@ pub fn routed_intent(
         &req,
         &mut TriggerLedger::default(),
         |_| true,
-        &policy(),
+        rules,
     )?)
 }
 
