@@ -96,6 +96,7 @@ mod retention;
 pub mod scenario_observation;
 pub mod snapshot;
 pub mod state;
+pub mod step_profile;
 pub mod symbol;
 pub mod takeover;
 pub mod terminal_source;
@@ -300,6 +301,7 @@ pub struct Kernel<'a> {
     btc_states: Vec<BtcZoneState>,
     last_decision_at: Option<Ts>,
     current_marks: BTreeMap<Symbol, (Px, Ts)>,
+    profile: step_profile::StepProfile,
 }
 
 /// The decision boundary and its explicitly selected package authority travel together.
@@ -366,11 +368,17 @@ impl<'a> Kernel<'a> {
             btc_states: Vec::new(),
             last_decision_at: None,
             current_marks: BTreeMap::new(),
+            profile: step_profile::StepProfile::default(),
         })
     }
 
     pub fn chain(&self) -> &HashChain {
         self.ledger.chain()
+    }
+
+    /// Wall-clock split of the steps so far (measurement only, `step_profile`).
+    pub fn step_profile(&self) -> &step_profile::StepProfile {
+        &self.profile
     }
 
     /// Positions a freshly created kernel at a given decision state, chain head and last barrier
@@ -514,14 +522,20 @@ impl<'a> Kernel<'a> {
         {
             return Err(KernelError::OutOfOrder { at, last });
         }
+        use step_profile::StepStage as Stage;
         self.ledger.validate_capacity()?;
+        let clock = std::time::Instant::now();
         let inputs = event::sort_step_events(batch, payloads)?;
         funding::apply_observations(&mut self.lanes, &inputs, at)?;
         let mut work = StepWork {
             run_key: Some(self.config.run_key),
             ..StepWork::default()
         };
+        self.profile.record(Stage::Inputs, clock);
+        let clock = std::time::Instant::now();
         let mut state = self.state.clone();
+        self.profile.record(Stage::StateClone, clock);
+        let clock = std::time::Instant::now();
         retention::apply_retention_audits(&mut state, &inputs.retention_audits, at, &mut work)?;
         authority::apply_authority(&mut state, &inputs, self.config, at, &mut work)?;
         authority::apply_capabilities(&mut state, &inputs.capabilities, at, &mut work)?;
@@ -546,6 +560,8 @@ impl<'a> Kernel<'a> {
         funding::release::apply_verified_releases(&mut state, at, &mut work)?;
         native_fills::record_pending_funding_holds(&mut state, at, &mut work)?;
         funding::apply_funding_settlements(&mut state, &self.lanes, self.config, at, &mut work)?;
+        self.profile.record(Stage::Inputs, clock);
+        let clock = std::time::Instant::now();
         protection::apply_minute_fills(
             &mut state,
             &mut self.lanes,
@@ -579,6 +595,8 @@ impl<'a> Kernel<'a> {
             self.apply_trade_reduce(&mut state, &mut work, *trade, at)?;
         }
         protection::evaluate_protection(&mut state, &self.lanes, self.config, at, &mut work)?;
+        self.profile.record(Stage::Protection, clock);
+        let clock = std::time::Instant::now();
         let views = self.state.build_campaign_views();
         let fills = state.pending_fill_facts.clone();
         let previous_registry = self.state.package_registry.clone();
@@ -591,8 +609,10 @@ impl<'a> Kernel<'a> {
             barrier: at,
             previous_barrier: self.last_decision_at.or(Some(self.config.genesis_at)),
         };
+        self.profile.record(Stage::BookInputs, clock);
         let symbol_out =
             self.apply_scenario_stages(&views, &fills, &inputs, at, &packages, &mut work)?;
+        let clock = std::time::Instant::now();
         for out in &symbol_out {
             if let (Some(symbol), true) = (out.symbol, out.book.is_some()) {
                 state.pending_fill_facts.remove(&symbol);
@@ -608,6 +628,8 @@ impl<'a> Kernel<'a> {
             &mut work,
         )?;
         funding::retain_inventory_histories(&mut state, self.config, at)?;
+        self.profile.record(Stage::Campaign, clock);
+        let clock = std::time::Instant::now();
         work.force_accounting = state.last_inbox_seq != self.state.last_inbox_seq
             || state.retention_audit != self.state.retention_audit;
         self.ledger
@@ -618,6 +640,7 @@ impl<'a> Kernel<'a> {
         self.funnel
             .record_step(&work.transitions, &symbol_out, &step_campaign.drops);
         let chained = self.ledger.submit(work.transitions)?;
+        self.profile.record(Stage::Ledger, clock);
         for out in symbol_out {
             for evaluation in out.scenario_evaluations {
                 scenario_observation::record_latest(&mut self.scenario_evaluations, evaluation);
@@ -643,7 +666,11 @@ impl<'a> Kernel<'a> {
         packages: &dyn crypto_scenario::book::CardPackageSelector,
         work: &mut StepWork,
     ) -> Result<Vec<SymbolStepOut>, KernelError> {
+        let clock = std::time::Instant::now();
         let mut outs = self.apply_bar_stages(views, fills, inputs, at, packages, work)?;
+        self.profile
+            .record(step_profile::StepStage::Bars, clock);
+        let clock = std::time::Instant::now();
         self.apply_book_stages(
             views,
             fills,
@@ -652,6 +679,8 @@ impl<'a> Kernel<'a> {
             &mut outs,
             work,
         )?;
+        self.profile
+            .record(step_profile::StepStage::Book, clock);
         for out in &outs {
             for transition in &out.transitions {
                 work.transitions.push(transition.clone());

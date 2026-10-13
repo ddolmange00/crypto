@@ -41,6 +41,8 @@ pub struct PerfReplayReport {
     pub run_ms: Distribution,
     /// `steps × 1000 / run_ms` of each measured run (integer steps per second).
     pub steps_per_s: Distribution,
+    /// Stage split of the last measured run (`kernel::step_profile`).
+    pub timing: Option<crate::replay::kernel_run::RunTiming>,
     pub rss: &'static str,
     pub ledger_commit: &'static str,
 }
@@ -51,6 +53,7 @@ pub fn execute_perf_replay(spec: &KernelRunSpec) -> Result<PerfReplayReport, Rep
     let (mut load_ms, mut run_ms, mut rate) = (Vec::new(), Vec::new(), Vec::new());
     let mut hashes = Vec::new();
     let mut shape = (0, 0);
+    let mut timing = None;
     for run in 0..WARM_UP_RUNS + MEASURED_RUNS {
         let started = Instant::now();
         let outcome = execute_kernel_run(spec, None)?;
@@ -65,6 +68,7 @@ pub fn execute_perf_replay(spec: &KernelRunSpec) -> Result<PerfReplayReport, Rep
         load_ms.push(outcome.load_ms);
         run_ms.push(elapsed);
         step_us.extend(outcome.step_us);
+        timing = Some(outcome.timing);
     }
     let deterministic = hashes.windows(2).all(|pair| pair[0] == pair[1]);
     Ok(PerfReplayReport {
@@ -83,6 +87,7 @@ pub fn execute_perf_replay(spec: &KernelRunSpec) -> Result<PerfReplayReport, Rep
         load_ms: Distribution::compute(load_ms),
         run_ms: Distribution::compute(run_ms),
         steps_per_s: Distribution::compute(rate),
+        timing,
         rss: "not measured (no process-memory reader without a new dependency)",
         ledger_commit: "not measured (replay chain in memory; ledger commit bound = C80-05)",
     })

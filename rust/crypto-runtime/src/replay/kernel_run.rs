@@ -195,6 +195,18 @@ pub struct KernelRunOutcome {
     pub step_us: Vec<u64>,
     #[serde(skip)]
     pub load_ms: u64,
+    /// Load time and the wall-clock split of the kernel steps by stage (measurement only;
+    /// `kernel::step_profile`). Not part of any identity.
+    pub timing: RunTiming,
+}
+
+/// [`KernelRunOutcome::timing`].
+#[derive(Debug, Clone, Serialize)]
+pub struct RunTiming {
+    pub load_ms: u64,
+    pub load_parts: Vec<(&'static str, u64)>,
+    pub steps_ms: u64,
+    pub stage_ms: Vec<(&'static str, u64)>,
 }
 
 /// One account read along the replay (fixed-point strings as in the economic report).
@@ -410,6 +422,8 @@ pub struct LoadedRun {
     pub history_starts: BTreeMap<Symbol, Ts>,
     pub last_close: Ts,
     pub load_ms: u64,
+    /// `(part, ms)` of the load in order (measurement only).
+    pub load_parts: Vec<(&'static str, u64)>,
 }
 
 impl LoadedRun {
@@ -541,12 +555,22 @@ fn load_kernel_run_with_registry(
     registry: Option<RegistrySetup>,
 ) -> Result<LoadedRun, ReplayError> {
     let started = Instant::now();
+    let mut parts = Vec::new();
+    let mut part = |name: &'static str, clock: &mut Instant| {
+        parts.push((name, u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX)));
+        *clock = Instant::now();
+    };
+    let mut clock = Instant::now();
     let ledger = HoldoutLedger::load(&spec.ledger)?;
     validate_kernel_evaluation(spec, &ledger)?;
     let captured = super::kernel_input_identity::build_source_hashes(spec)?;
+    part("ledger_identity", &mut clock);
     let lakes = open_lakes(spec, &ledger)?;
+    part("open_lakes", &mut clock);
     let sources = load_run_sources(spec, &ledger, &lakes)?;
+    part("history_sources", &mut clock);
     let tape = build_lake_tape(spec, &lakes)?;
+    part("tape", &mut clock);
     let tape = match transform {
         Some(transform) => {
             let steps = transform(tape).steps;
@@ -558,6 +582,7 @@ fn load_kernel_run_with_registry(
     let (config, fingerprint) =
         build_kernel_config_for_tape_hash_with_registry(spec, tape.tape_hash, registry)?;
     super::kernel_input_identity::validate_source_hashes(&fingerprint, &captured)?;
+    part("config_registry", &mut clock);
     Ok(LoadedRun {
         config,
         fingerprint,
@@ -567,6 +592,7 @@ fn load_kernel_run_with_registry(
         history_starts: sources.history_starts,
         last_close: sources.last_close,
         load_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        load_parts: parts,
     })
 }
 
@@ -661,7 +687,7 @@ fn execute_kernel_run_observed_with_registry_owner(
         sources,
         &loaded.tape,
         sink,
-        (loaded.fingerprint.clone(), loaded.load_ms),
+        (loaded.fingerprint.clone(), loaded.load_ms, loaded.load_parts.clone()),
         observer,
     )
 }
@@ -848,7 +874,7 @@ fn run_tape(
     sources: Vec<SymbolSource<'_>>,
     tape: &Tape,
     sink: Option<Box<dyn LedgerSink>>,
-    (fingerprint, load_ms): (SemanticFingerprint, u64),
+    (fingerprint, load_ms, load_parts): (SemanticFingerprint, u64, Vec<(&'static str, u64)>),
     observer: TransitionObserver<'_>,
 ) -> Result<KernelRunOutcome, ReplayError> {
     let mut kernel = Kernel::create(config, sources, sink).map_err(refuse)?;
@@ -908,6 +934,12 @@ fn run_tape(
         equity_curve,
         equity_curve_truncated,
         fingerprint: Some(fingerprint),
+        timing: RunTiming {
+            load_ms,
+            load_parts,
+            steps_ms: step_us.iter().sum::<u64>() / 1000,
+            stage_ms: kernel.step_profile().read_totals_ms(),
+        },
         step_us,
         load_ms,
     })
