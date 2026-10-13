@@ -168,9 +168,16 @@ fn false_and_unknown_first_programs_allow_the_next_declared_recipe_without_consu
                 .truth,
             expected
         );
-        assert_eq!(readings.len(), if expected == Truth::True { 1 } else { 2 });
+        // Every declared recipe of the stage is assessed (the kernel writes the later eligible
+        // ones as PACKAGE_RECIPE_RANKED_OUT); the winner is the first eligible one. This
+        // expectation predates v61 (known red since v57: the evaluator stopped short-circuiting).
+        assert_eq!(readings.len(), 3);
+        let winner = readings
+            .iter()
+            .find(|reading| reading.evaluation.as_ref().is_some_and(|e| e.eligible))
+            .ok_or("winner")?;
         assert_eq!(
-            readings.last().ok_or("winner")?.recipe.0,
+            winner.recipe.0,
             if expected == Truth::True {
                 "Z_FIRST"
             } else {
@@ -180,22 +187,14 @@ fn false_and_unknown_first_programs_allow_the_next_declared_recipe_without_consu
         let owner = crypto_scenario::bundle::binding::bind_entry_recipe(
             body.ir(),
             &versions,
-            &readings.last().ok_or("winner")?.recipe,
+            &winner.recipe,
         )?;
-        assert_eq!(owner.recipe_id, readings.last().ok_or("winner")?.recipe);
+        assert_eq!(owner.recipe_id, winner.recipe);
         let pin = management_pin(versions.clone(), Some(owner.clone()));
         let recipe = crypto_scenario::bundle::binding::read_management_recipe(body.ir(), &pin)?;
         assert_eq!(recipe.package.id, owner.recipe_id.0);
         assert_eq!(recipe.package.version, owner.version);
-        assert!(
-            readings
-                .last()
-                .ok_or("winner")?
-                .evaluation
-                .as_ref()
-                .ok_or("evaluation")?
-                .eligible
-        );
+        assert!(winner.evaluation.as_ref().ok_or("evaluation")?.eligible);
         assert_eq!(ledger, TriggerLedger::default());
     }
     Ok(())
@@ -333,7 +332,8 @@ fn narrow_unqualified_candidate_does_not_hide_a_later_real_conviction_hit() -> T
         },
         |fact| facts(fact, at(480)),
     )?;
-    assert_eq!(readings.len(), 2);
+    // Every declared recipe is assessed (A_LAST too; pre-v61 expectation, see above).
+    assert_eq!(readings.len(), 3);
     assert_eq!(
         readings[0].reason.as_deref(),
         Some("NOT_QUALIFIED:NoQualifyingEvent")
