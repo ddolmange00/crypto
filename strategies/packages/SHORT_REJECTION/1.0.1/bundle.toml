@@ -1,0 +1,84 @@
+# Short-term (intraday) scenario package, D-51 (정민님 2026-10-12 "큰 구조 사이사이에서도 단타, 괜찮으면 장기로"); authored, economically unmeasured.
+schema = "crypto.v3.strategy_bundle.v1"
+id = "SHORT_REJECTION"
+version = "1.0.1"
+title = "단기 구간 반전 — 1H 구간 근처 장전, 닿고 5m 거부봉·1m 스윕 되찾기 진입, T1 다음 구간 일부 익절·러너는 다음 강한 구조(후보, 경제성 미측정)"
+lifecycle = "DRAFT"
+
+[compatibility]
+engine_versions = ["crypto-runtime.kernel.v61"]
+[compatibility.primitives]
+MAP = "map:v3_initial:crypto-runtime.kernel.v61"
+LSM = "lsm:v3_initial:crypto-runtime.kernel.v61"
+TREND = "trend:v3_initial:crypto-runtime.kernel.v61"
+SCENARIO = "scenario:v3_initial:crypto-runtime.kernel.v61"
+ENTRY = "entry:v3_initial:crypto-runtime.kernel.v61"
+MANAGEMENT = "campaign:v3_initial:crypto-runtime.kernel.v61"
+RECIPE_ADAPTER = "crypto.v3.recipe_adapter.v1"
+
+[scope]
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["M15", "H1"]
+variants = ["SB-R", "RF-R"]
+required_capabilities = ["OHLCV_1M"]
+optional_capabilities = ["BOOK_TICKER", "FUNDING", "OPEN_INTEREST", "TRADE"]
+
+[[recipes]]
+key = { id = "MJR_REJECTION", version = "1.0.1" }
+content_hash = "7a6fb0ad98c3f0b82d7fb505ad46ffa07972a7a7d8840a102f50bbbb1e150acc"
+
+[regime]
+# Alignment is a dial, not a gate (STRATEGY STATE-01/04, decision 2026-10-07): the common
+# alignment table sets room/size/runner; selected data axes stay record-only evidence.
+eligible_when = { fact = { always = true } }
+
+[scenario]
+# Any grade: short-term 1H levels between the strong structures (MINOR included).
+create_when = { fact = { always = true } }
+invalidate_when = { fact = { always = false } }
+ranking = "COMMON_TOTAL_ORDER"
+[scenario.limits]
+# unverified initial: retained reference bounds; net room includes trading costs.
+min_room_r = "1.2"
+# unverified initial: 12 1H bars = half the common 1H card TTL; a short-term setup is stale
+# after half a day. T1 = next zone of any grade (scalp partial), T2 = next blocking (runner).
+max_ttl_bars = 12
+target = "NEXT_ZONE"
+
+[entry]
+cancellation = "SC_CORE_STAGE_TABLE"
+expiry = "SC_CORE_STAGE_TABLE"
+reentry = "SC_CORE_REENTRY_TABLE"
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+[[entry.stages]]
+recipe_id = "MJR_REJECTION"
+stage = "SCOUT"
+when = { fact = { always = true } }
+[[entry.stages]]
+recipe_id = "MJR_REJECTION"
+stage = "CONFIRMATION"
+when = { fact = { always = true } }
+[[entry.stages]]
+recipe_id = "MJR_REJECTION"
+stage = "CONVICTION"
+when = { condition = { recipe_id = "MJR_REJECTION", condition_id = "swing_k_trail" } }
+
+[management]
+rule = "CAMPAIGN_COMMON_MATRIX"
+[[management.bindings]]
+recipe_id = "MJR_REJECTION"
+build_when = { fact = { always = true } }
+# Fresh confirmed pivots and directional resumption are additional requirements;
+# permission never replaces the shared profitable-inventory/risk/no-retreat gates.
+pyramid_when = { condition = { recipe_id = "MJR_REJECTION", condition_id = "proof_pullback_resume" } }
+promote_when = { fact = { alignment = "WITH" } }
+replan_when = { fact = { always = true } }
+
+[verification]
+economic_status = "UNMEASURED"
+evidence_refs = []
+experiment_refs = []
+input_manifest_refs = []
+policy_fingerprint_refs = []
+fixtures = ["rust/crypto-runtime/tests/major_structure.rs"]
+counterexamples = ["T01", "T12", "T13", "T19", "T38", "T50", "T53", "T54", "T127"]

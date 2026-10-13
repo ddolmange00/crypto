@@ -114,7 +114,12 @@ use crate::strategy_registry::bootstrap::RegistrySetup;
 // view is at most 1·A_s wide (D-48); a lane armed by an approach / touch creates its card in that
 // minute from the last close's context (D-49); M15 is an opt-in scenario TF (D-50); a package may
 // take T1 = the next zone of any grade (D-51); elapsed bars alone never fire the checkpoint (D-52).
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v60";
+// v61: SCOUT budget carry and CONFIRMATION/CONVICTION at the touch (D-57); one campaign per
+// (symbol, side) and the broken-level ban (D-58); CounterTrend by 4H flow (D-59); pinned score zone
+// (D-60); arbitration verdicts gate entries (D-61); TRAIL_STOP with a 0.25·A_pin trail (D-62); size
+// tiers 0.5/1/2/3 (D-63); regime weights (D-64); oi/funding/cvd/crowd/rs features (D-65); zone
+// strength (D-66).
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v61";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).
