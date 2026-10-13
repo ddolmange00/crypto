@@ -153,6 +153,7 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     policies.scenario.anchor_rule = crypto_map::targets::AnchorRule::NearestBlocking;
     policies.map.view_width = crypto_map::policy::ViewWidthRule::SharedStf;
     policies.entry.score = crypto_scenario::score::ScorePolicy::OFF;
+    policies.entry.quiet_idle_evidence = false;
     policies.checkpoint.time_horizon = true;
 }
 

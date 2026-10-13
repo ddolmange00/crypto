@@ -182,6 +182,11 @@ impl StepCampaign<'_> {
                             Judgment::refused(format!("PACKAGE_TRIGGER_INPUTS:{reason}")),
                         );
                     }
+                    if super::readiness::is_idle_refusal(&reason)
+                        && !self.is_evidence_heartbeat(card)
+                    {
+                        continue;
+                    }
                     work.push(
                         K::PackageEvaluated,
                         self.at,
