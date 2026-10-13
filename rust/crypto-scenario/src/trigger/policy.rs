@@ -45,8 +45,9 @@ pub struct EntryPolicy {
     pub scout_time_box_5m_bars: u32,
     /// `exec.time_box` CONFIRMATION / CONVICTION 1 sTF bar (PARAM-00).
     pub stage_time_box_stf_bars: u32,
-    /// `entry.score` (D-54): literature-prior entry score, expected-R gate and size tier
-    /// (`crate::score`). `ScorePolicy::OFF` = the v59 arm.
+    /// `entry.score` (D-54 · D-63): literature-prior entry score, expected-R gate and size tier
+    /// (`crate::score`), `ScorePolicy::V61` tiers ×0.5 · 1 · 2 · 3. `ScorePolicy::OFF` = the v59
+    /// arm (tier Base ×1.0).
     pub score: crate::score::ScorePolicy,
     /// `entry.quiet_idle_evidence` (D-55): refused package rows (readiness refusals, first-stage
     /// candidate rejections) are written only at the card's scenario-TF close; between closes a
@@ -88,7 +89,7 @@ impl EntryPolicy {
             k_trail: 2,
             scout_time_box_5m_bars: 3,
             stage_time_box_stf_bars: 1,
-            score: crate::score::ScorePolicy::V60,
+            score: crate::score::ScorePolicy::V61,
             quiet_idle_evidence: true,
             confirmation_pricing: ConfirmationPricing::Touch,
             scout_budget_carry: true,

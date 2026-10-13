@@ -223,6 +223,31 @@ fn aligned_sweep_reclaim_at_support_is_high_tier() -> TestResult {
     Ok(())
 }
 
+/// D-63: tiers low < 0.10R ×0.5 · base ×1.0 · high ≥ 0.30R ×2.0 · top ≥ 0.60R ×3.0 under V61;
+/// V60 keeps ×1.5 for high and top; the OFF arm reads every reading as Base ×1.0.
+#[test]
+fn d63_tiers_scale_r0_from_half_to_three() {
+    let v61 = ScorePolicy::V61;
+    let e8 = |r: f64| (r * 1e8).round() as i64;
+    let rate = |r: f64| Rate((r * 1e8).round() as i64);
+    for (er, tier, mult) in [
+        (-0.05, SizeTier::Low, 0.5),
+        (0.0999, SizeTier::Low, 0.5),
+        (0.10, SizeTier::Base, 1.0),
+        (0.2999, SizeTier::Base, 1.0),
+        (0.30, SizeTier::High, 2.0),
+        (0.5999, SizeTier::High, 2.0),
+        (0.60, SizeTier::Top, 3.0),
+        (1.50, SizeTier::Top, 3.0),
+    ] {
+        assert_eq!(v61.read_tier(e8(er)), tier, "{er}");
+        assert_eq!(tier.read_multiplier(&v61), rate(mult), "{er}");
+    }
+    assert_eq!(SizeTier::High.read_multiplier(&ScorePolicy::V60), rate(1.5));
+    assert_eq!(SizeTier::Top.read_multiplier(&ScorePolicy::V60), rate(1.5));
+    assert_eq!(SizeTier::Base.read_multiplier(&ScorePolicy::OFF), rate(1.0));
+}
+
 /// CHoCH (5m): after the episode low, a close above the high of the three bars before the low.
 #[test]
 fn choch_reads_the_first_opposite_structure_break() -> TestResult {

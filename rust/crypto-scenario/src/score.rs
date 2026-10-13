@@ -61,10 +61,19 @@ pub struct ScorePolicy {
     pub enabled: bool,
     /// Minimum expected R to enter (0.00: a neutral setup is allowed at the low tier).
     pub min_expected_r: Rate,
-    /// Expected R at or above which the size tier is high (×1.5).
+    /// Expected R at or above which the size tier is top (D-63: 0.60R).
+    pub top_tier_r: Rate,
+    /// Expected R at or above which the size tier is high (0.30R).
     pub high_tier_r: Rate,
-    /// Expected R below which the size tier is low (×0.5).
+    /// Expected R below which the size tier is low (0.10R).
     pub low_tier_r: Rate,
+    /// R0_plan multiplier per tier (D-63 RISK-00 1 amended: low ×0.5 · base ×1.0 · high ×2.0 ·
+    /// top ×3.0, so `risk.r_fraction` 1 % becomes 0.5~3 % per trade; applied once at the
+    /// campaign's opening stage).
+    pub low_mult: Rate,
+    pub base_mult: Rate,
+    pub high_mult: Rate,
+    pub top_mult: Rate,
     /// Short-term move (4 h) of at least this many ATR_1H counts as overextended.
     pub overextension_atr_1h: Rate,
     /// RVOL (trigger 15m volume / same-slot mean of prior days) at or above = +1.
@@ -92,8 +101,14 @@ impl ScorePolicy {
     pub const V60: ScorePolicy = ScorePolicy {
         enabled: true,
         min_expected_r: hundredths(0),
+        top_tier_r: hundredths(60),
         high_tier_r: hundredths(30),
         low_tier_r: hundredths(10),
+        // v60: three tiers ×0.5 · ×1.0 · ×1.5 (the top tier sizes as high).
+        low_mult: hundredths(50),
+        base_mult: hundredths(100),
+        high_mult: hundredths(150),
+        top_mult: hundredths(150),
         overextension_atr_1h: hundredths(100),
         rvol_high: hundredths(150),
         rvol_low: hundredths(67),
@@ -144,11 +159,34 @@ impl ScorePolicy {
         },
     };
 
-    /// The v59 arm: no score layer.
+    /// D-63 (engine v61, `# unverified initial`): the V60 priors with the tiers low < 0.10R ×0.5 ·
+    /// base ×1.0 · high ≥ 0.30R ×2.0 · top ≥ 0.60R ×3.0 (정민님 10-13 "점수 일정 수치 이상이면
+    /// 진입하고 시드 분배"; validated per tier after 50 shadow fills, §7-1).
+    pub const V61: ScorePolicy = ScorePolicy {
+        high_mult: hundredths(200),
+        top_mult: hundredths(300),
+        ..ScorePolicy::V60
+    };
+
+    /// The v59 arm: no score layer (every tier reads Base ×1.0).
     pub const OFF: ScorePolicy = ScorePolicy {
         enabled: false,
         ..ScorePolicy::V60
     };
+
+    /// Size tier of an expected R (e8): top ≥ `top_tier_r`, high ≥ `high_tier_r`, low <
+    /// `low_tier_r`, else base.
+    pub fn read_tier(&self, expected_r_e8: i64) -> SizeTier {
+        if expected_r_e8 >= self.top_tier_r.0 {
+            SizeTier::Top
+        } else if expected_r_e8 >= self.high_tier_r.0 {
+            SizeTier::High
+        } else if expected_r_e8 < self.low_tier_r.0 {
+            SizeTier::Low
+        } else {
+            SizeTier::Base
+        }
+    }
 
     fn read_weights(&self, playbook: Playbook) -> &PlaybookWeights {
         match playbook {
@@ -167,15 +205,19 @@ pub enum SizeTier {
     Low,
     Base,
     High,
+    /// D-63: expected R ≥ `top_tier_r`.
+    Top,
 }
 
 impl SizeTier {
-    /// Risk-budget multiplier in hundredths (0.5 · 1.0 · 1.5).
-    pub fn read_multiplier(self) -> Rate {
+    /// R0_plan multiplier of the tier, read from the policy (`ScorePolicy::{low,base,high,top}
+    /// _mult`; D-63 ×0.5 · 1 · 2 · 3).
+    pub fn read_multiplier(self, policy: &ScorePolicy) -> Rate {
         match self {
-            SizeTier::Low => hundredths(50),
-            SizeTier::Base => hundredths(100),
-            SizeTier::High => hundredths(150),
+            SizeTier::Low => policy.low_mult,
+            SizeTier::Base => policy.base_mult,
+            SizeTier::High => policy.high_mult,
+            SizeTier::Top => policy.top_mult,
         }
     }
 }
@@ -313,13 +355,7 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
     let p = 1.0 / (1.0 + (-logit).exp());
     let expected = p * room - (1.0 - p);
     let expected_r_e8 = (expected * 1e8).round() as i64;
-    let tier = if expected_r_e8 >= policy.high_tier_r.0 {
-        SizeTier::High
-    } else if expected_r_e8 < policy.low_tier_r.0 {
-        SizeTier::Low
-    } else {
-        SizeTier::Base
-    };
+    let tier = policy.read_tier(expected_r_e8);
     ScoreReading {
         playbook,
         features,

@@ -87,12 +87,13 @@ impl StepCampaign<'_> {
         let multipliers = build_multipliers(&policies.scenario, card.alignment, card.rank);
         let r0_plan = match state.campaigns.get(&campaign_id) {
             Some(campaign) => campaign.r0_plan,
-            // D-54: the opening stage's score tier scales the campaign risk once (×0.5 · 1 · 1.5);
-            // R0_plan stays fixed for every later stage, leg and PYRAMID check (T16).
+            // D-54 · D-63: the opening stage's score tier scales the campaign risk once (×0.5 ·
+            // 1 · 2 · 3, `entry.score`); R0_plan stays fixed for every later stage, leg and
+            // PYRAMID check (T16).
             None => compute_r0_plan(equity, policies.risk.r_fraction, multipliers)
                 .map_err(campaign_error)?
                 .mul_rate(
-                    posted.score_tier.read_multiplier(),
+                    posted.score_tier.read_multiplier(&policies.entry.score),
                     crypto_domain::num::Rounding::Floor,
                 )
                 .map_err(campaign_error)?,
