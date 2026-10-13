@@ -749,3 +749,47 @@ fn counterfactual_paths_split_execution_and_strategy_alpha_and_show_each_arm() -
     assert_eq!((tob.filled, tob.pnl), (qty(8), usdt_micros(7_356_000)));
     Ok(())
 }
+
+/// v61 review #4: after a partial fill a touch-pegged order stops re-pegging — the bid moves up,
+/// but the remainder keeps its price (one `u` per layer) and the read touch is that resting price.
+#[test]
+fn partly_filled_touch_order_keeps_its_price() -> TestResult {
+    let arms = all_arms();
+    let clear = authority(2, KillMode::Clear)?;
+    let depth = book(&[(10_000, 5), (9_999, 3)], &[(10_001, 4)]);
+    let touch = LimitPolicy {
+        touch_peg: true,
+        ..limit_policy(Side::Long, px(10_030), px(10_030), at(10))
+    };
+    let step = long_order(Some(touch))?.evaluate_tick(
+        &tick(at(0), QuoteBasis::Book(&depth), &clear, &arms),
+        never_replan,
+        &FillPolicy::INITIAL,
+    )?;
+    assert_eq!(step.action, LimitAction::Post { px: px(10_000) });
+    let trades = [
+        trade(1, 10_000, 4, true, 1),
+        trade(2, 10_000, 2, false, 2),
+        trade(3, 9_999, 4, true, 3),
+    ];
+    let bar_facts = BarFacts {
+        trades: Some(&trades),
+        ..facts(bar(0, [10_002, 10_003, 9_999, 10_000]), &arms)
+    };
+    let outcome = evaluate_order_bar(&step.order, &bar_facts, &FEES)?;
+    assert_eq!(outcome.booked.map(|fill| fill.qty), Some(qty(3)));
+    let partial = outcome.order;
+    let higher = book(&[(10_060, 5)], &[(10_061, 5)]);
+    assert_eq!(
+        partial.read_touch_px(QuoteBasis::Book(&higher), TICK)?,
+        Some(px(10_000))
+    );
+    let kept = partial.evaluate_tick(
+        &tick(at(1), QuoteBasis::Book(&higher), &clear, &arms),
+        never_replan,
+        &FillPolicy::INITIAL,
+    )?;
+    assert_eq!(kept.action, LimitAction::Keep);
+    assert_eq!(kept.order.resting_px(), Some(px(10_000)));
+    Ok(())
+}

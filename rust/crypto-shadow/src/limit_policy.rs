@@ -19,7 +19,8 @@
 //!    `min(cap, p*)` (EXEC-00 BOOK 결손). A price that would cross is a post-only rejection and the
 //!    order re-pegs on the next tick (EXEC-00 3 게시). A `touch_peg` order (D-57 ②) pegs to the
 //!    touch itself with no cap / p* bound ([`WorkingOrder::read_touch_px`]); the campaign re-runs
-//!    the room gate at that price before every tick and cancels the stage when it fails.
+//!    the room gate at that price before every tick and cancels the stage when it fails. Once it
+//!    has booked a fill it stops re-pegging and rests at its price until the time box ends.
 //!
 //! Decisions (canon silent):
 //! - Without a book the crossing test reads the last trade: a long post-only limit at or above
@@ -418,9 +419,14 @@ impl WorkingOrder {
     /// without a BOOK one tick inside the last trade (long `last − tick`, short `last + tick`),
     /// so the post-only order rests instead of being read as crossing (module doc decision).
     /// `None` for a zone-capped order. The caller gates this price before the tick.
+    /// v61 review #4: once the order has booked a fill its price is frozen (one `u` per layer) —
+    /// the touch is its resting price for the rest of the time box, `None` when it rests nowhere.
     pub fn read_touch_px(&self, quote: QuoteBasis<'_>, tick: Px) -> Result<Option<Px>, LimitError> {
         if !self.policy.touch_peg {
             return Ok(None);
+        }
+        if self.booked.0 > 0 {
+            return Ok(self.resting_px);
         }
         let px = match quote {
             QuoteBasis::Book(book) => {
@@ -440,6 +446,14 @@ impl WorkingOrder {
 
     fn compute_quote(&self, tick: &LimitTick<'_>) -> Result<Quote, LimitError> {
         let side = self.side();
+        if self.policy.touch_peg && self.booked.0 > 0 {
+            // v61 review #4: a partly filled touch order keeps its price (the remainder's `u` is
+            // the layer's); one that rests nowhere is never re-posted at another price.
+            return Ok(match self.resting_px {
+                Some(px) => Quote::Rest(px),
+                None => Quote::Crossing(self.policy.room_limit_px),
+            });
+        }
         if let Some(px) = self.read_touch_px(tick.quote, tick.tick)? {
             let crossing = match tick.quote {
                 QuoteBasis::Book(book) => {

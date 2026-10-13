@@ -519,7 +519,8 @@ impl StepCampaign<'_> {
         quote: QuoteBasis<'_>,
         venue_tick: Px,
     ) -> Option<UpstreamCancel> {
-        if !order.order.limit_policy().touch_peg {
+        if !order.order.limit_policy().touch_peg || order.order.booked().0 > 0 {
+            // v61 review #4: a partly filled order keeps the price its gate passed at.
             return None;
         }
         let passes = self.is_touch_gate_passed(state, lane, order, quote, venue_tick);
@@ -576,11 +577,13 @@ impl StepCampaign<'_> {
     /// (`crypto_campaign::sizing::size_touch_repeg`); a changed `(q, u)` is a quantity-only replace
     /// on the same reservation, certified at the original L* (`commitment::certify_touch_resize`),
     /// so its fills book `R_filled` at the new `u` and the loss at E of a fill is at most the
-    /// approved risk. Below the venue minimums → `STAGE_SKIPPED:TOUCH_SIZE_FLOOR`; a joint position
-    /// that would liquidate before E with this leg at the touch → `STAGE_SKIPPED:TOUCH_LIQ`. Once the order
-    /// has booked a fill its `u` is fixed (one `u` per layer): a re-peg to another price ends the
-    /// stage (`STAGE_SKIPPED:TOUCH_PARTIAL`, decision). An input that cannot be read or certified
-    /// ends the stage too. `Ok(None)` = rest unchanged; `Err` = the stage's cancel.
+    /// approved risk. Below the venue minimums → `STAGE_SKIPPED:TOUCH_SIZE_FLOOR`; a joint
+    /// position that would liquidate before E with this leg at the touch →
+    /// `STAGE_SKIPPED:TOUCH_LIQ`. Once the order has booked a fill its `u` is fixed (one `u` per
+    /// layer): it stops re-pegging and rests at its price until the time box ends (v61 review
+    /// #4); a partly filled order resting nowhere ends its remainder
+    /// (`STAGE_SKIPPED:TOUCH_PARTIAL_UNRESTED`). An input that cannot be read or certified ends the
+    /// stage too. `Ok(None)` = rest unchanged; `Err` = the stage's cancel.
     fn resize_touch_order(
         &mut self,
         state: &mut DecisionState,
@@ -598,12 +601,14 @@ impl StepCampaign<'_> {
             Ok(Err(UpstreamCancel::StageRecheckFailed))
         };
         let Ok(Some(px)) = order.order.read_touch_px(quote, venue_tick) else {
+            if order.order.booked().0 > 0 {
+                return skip(self, "STAGE_SKIPPED:TOUCH_PARTIAL_UNRESTED");
+            }
             return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
         };
         if order.order.booked().0 > 0 {
-            if order.order.resting_px().is_some_and(|resting| resting != px) {
-                return skip(self, "STAGE_SKIPPED:TOUCH_PARTIAL");
-            }
+            // v61 review #4: the remainder rests at its price (`read_touch_px` returns it); one
+            // that rests nowhere is cancelled rather than re-posted at a price with another `u`.
             return Ok(Ok(None));
         }
         let Some(source) = order.margin_source else {
