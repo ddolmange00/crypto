@@ -129,7 +129,10 @@ fn h1_h4_stream_snapshot_wire_is_unchanged_by_the_m15_section() -> TestResult {
     let m15 = series.pop().ok_or("15m entry")?;
     assert_eq!(m15["tf"], "M15");
     assert_eq!(m15["bars"].as_array().map(Vec::len), Some(0));
-    assert_eq!(serde_json::to_vec(&owning_value)?, plain_wire);
+    // `serde_json::Value` maps serialize their keys sorted, the struct in field order: compare the
+    // content (the key list above pins the field set and the series order).
+    let plain_value_again: serde_json::Value = serde_json::from_slice(&plain_wire)?;
+    assert_eq!(owning_value, plain_value_again);
 
     // Positional artifact `[1, [schema, cut, symbol, tick, policy, limits, series, ...]]`.
     let plain_artifact = serde_json::to_vec(&Artifact(&plain_snapshot))?;

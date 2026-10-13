@@ -349,6 +349,26 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "anchor_line"
+          ],
+          "properties": {
+            "anchor_line": {
+              "enum": [
+                "AVWAP_HIGH",
+                "AVWAP_LOW",
+                "EMA20",
+                "EMA50",
+                "SESSION_VWAP",
+                "STRUCTURE",
+                "WEEKLY_VWAP"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
             "level_phase"
           ],
           "properties": {

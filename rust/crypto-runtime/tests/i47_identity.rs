@@ -94,6 +94,13 @@ fn default_off_identity_matches_base_commit() -> TestResult {
         "6eb1757d447d75a4a393ec6634d141c81e3f25748aa510a35b76c8b6afbfff4a",
     );
     assert_eq!(historical.matches(v47_trend).count(), 1);
+    // v62 (D-70) serialises `map.overlay` (the indicator overlay views, on by default), the one
+    // intended change to the map policy hash.
+    let (v47_map, v62_map) = (
+        "a204061a8b415a33133a754b0fed309c318e3d8d06293d0ee1c07c568fc530ba",
+        "6b7b3e56be347677adcea0625868801fdaa8492cfe62230a97069a213ba8c4de",
+    );
+    assert_eq!(historical.matches(v47_map).count(), 1);
     assert_eq!(
         serde_json::to_string(&fingerprint)?,
         historical
@@ -103,6 +110,7 @@ fn default_off_identity_matches_base_commit() -> TestResult {
             )
             .replace(v47_scenario, v58_scenario)
             .replace(v47_trend, v59_trend)
+            .replace(v47_map, v62_map)
     );
     Ok(())
 }

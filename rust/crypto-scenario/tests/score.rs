@@ -112,61 +112,24 @@ fn input<'a>(m15: &'a [TriggerBar], m5: &'a [TriggerBar], room: f64) -> ScoreInp
 #[test]
 fn playbooks_follow_card_kind_variant_bias_and_4h_flow() {
     use Playbook::*;
-    let (up, down, neutral) = (
-        Some(MapBias::Up),
-        Some(MapBias::Down),
-        Some(MapBias::Neutral),
-    );
+    let (up, down, neutral) = (Some(MapBias::Up), Some(MapBias::Down), Some(MapBias::Neutral));
     let classify = classify_playbook;
     let (sb, sbr) = (CardKind::SB, CardVariant::SbR);
+    assert_eq!(classify(sb, sbr, Side::Long, up, Some(Direction::Up)), TrendPullback);
+    assert_eq!(classify(sb, sbr, Side::Long, up, Some(Direction::Range)), TrendPullback);
+    assert_eq!(classify(sb, sbr, Side::Long, down, Some(Direction::Up)), CounterTrend);
+    assert_eq!(classify(sb, sbr, Side::Long, up, Some(Direction::Down)), CounterTrend);
     assert_eq!(
-        classify(sb, sbr, Side::Long, up, Some(Direction::Up)),
-        TrendPullback
-    );
-    assert_eq!(
-        classify(sb, sbr, Side::Long, up, Some(Direction::Range)),
-        TrendPullback
-    );
-    assert_eq!(
-        classify(sb, sbr, Side::Long, down, Some(Direction::Up)),
-        CounterTrend
-    );
-    assert_eq!(
-        classify(sb, sbr, Side::Long, up, Some(Direction::Down)),
-        CounterTrend
-    );
-    assert_eq!(
-        classify(
-            CardKind::RF,
-            CardVariant::RfR,
-            Side::Short,
-            down,
-            Some(Direction::Up)
-        ),
+        classify(CardKind::RF, CardVariant::RfR, Side::Short, down, Some(Direction::Up)),
         CounterTrend,
         "D1 down, 4H bounce: the short waits for confirmation"
     );
-    assert_eq!(
-        classify(sb, sbr, Side::Long, neutral, Some(Direction::Down)),
-        TrendPullback
-    );
+    assert_eq!(classify(sb, sbr, Side::Long, neutral, Some(Direction::Down)), TrendPullback);
     assert_eq!(classify(sb, sbr, Side::Long, None, None), TrendPullback);
-    assert_eq!(
-        classify(sb, CardVariant::SbS, Side::Long, down, None),
-        FailedBreak
-    );
-    assert_eq!(
-        classify(CardKind::RF, CardVariant::RfU, Side::Short, up, None),
-        FailedBreak
-    );
-    assert_eq!(
-        classify(CardKind::SX, CardVariant::SxA, Side::Short, up, None),
-        Breakout
-    );
-    assert_eq!(
-        classify(CardKind::RB, CardVariant::RbR, Side::Long, down, None),
-        Breakout
-    );
+    assert_eq!(classify(sb, CardVariant::SbS, Side::Long, down, None), FailedBreak);
+    assert_eq!(classify(CardKind::RF, CardVariant::RfU, Side::Short, up, None), FailedBreak);
+    assert_eq!(classify(CardKind::SX, CardVariant::SxA, Side::Short, up, None), Breakout);
+    assert_eq!(classify(CardKind::RB, CardVariant::RbR, Side::Long, down, None), Breakout);
 }
 
 /// With every feature neutral, p = 1/(1 + R_T1) and the expected R is 0: allowed at the low tier.
@@ -394,18 +357,11 @@ fn d65_oi_reads_the_price_oi_quadrant_per_playbook() -> TestResult {
         setup.external.price_change_4h = pct(price);
         setup.external.oi_change_4h = pct(oi);
         let f = read_v61(&setup, playbook);
-        assert_eq!(
-            f.oi, expected,
-            "{playbook:?} {side:?} price {price} oi {oi}"
-        );
+        assert_eq!(f.oi, expected, "{playbook:?} {side:?} price {price} oi {oi}");
     }
     let mut missing = input(&m15, &[], 1.5);
     missing.external.oi_change_4h = pct(5.0);
-    assert_eq!(
-        read_v61(&missing, TrendPullback).oi,
-        0,
-        "no price change: 0"
-    );
+    assert_eq!(read_v61(&missing, TrendPullback).oi, 0, "no price change: 0");
     Ok(())
 }
 
@@ -421,38 +377,16 @@ fn d65_funding_cvd_and_crowd_sign_tables() -> TestResult {
         read_v61(&setup, Playbook::CounterTrend)
     };
     let funding = |side, rate| {
-        read(
-            side,
-            ExternalReadings {
-                funding_rate: rate,
-                ..ExternalReadings::default()
-            },
-        )
-        .funding
+        read(side, ExternalReadings { funding_rate: rate, ..ExternalReadings::default() }).funding
     };
     assert_eq!(funding(Side::Long, ratio(-0.0006)), 1, "long, shorts pay");
     assert_eq!(funding(Side::Long, ratio(0.0006)), -1, "long, longs pay");
-    assert_eq!(
-        funding(Side::Short, ratio(0.0005)),
-        1,
-        "short, longs pay (edge)"
-    );
+    assert_eq!(funding(Side::Short, ratio(0.0005)), 1, "short, longs pay (edge)");
     assert_eq!(funding(Side::Short, ratio(-0.0006)), -1);
-    assert_eq!(
-        funding(Side::Long, ratio(0.0004)),
-        0,
-        "inside the RF4 threshold"
-    );
+    assert_eq!(funding(Side::Long, ratio(0.0004)), 0, "inside the RF4 threshold");
     assert_eq!(funding(Side::Long, None), 0);
     let cvd = |side, value| {
-        read(
-            side,
-            ExternalReadings {
-                cvd_ratio_1h: value,
-                ..ExternalReadings::default()
-            },
-        )
-        .cvd
+        read(side, ExternalReadings { cvd_ratio_1h: value, ..ExternalReadings::default() }).cvd
     };
     assert_eq!(cvd(Side::Long, ratio(0.10)), 1);
     assert_eq!(cvd(Side::Long, ratio(-0.12)), -1);
@@ -460,14 +394,7 @@ fn d65_funding_cvd_and_crowd_sign_tables() -> TestResult {
     assert_eq!(cvd(Side::Short, ratio(-0.10)), 1);
     assert_eq!(cvd(Side::Long, ratio(0.09)), 0);
     let crowd = |side, value| {
-        read(
-            side,
-            ExternalReadings {
-                crowd_ls: value,
-                ..ExternalReadings::default()
-            },
-        )
-        .crowd
+        read(side, ExternalReadings { crowd_ls: value, ..ExternalReadings::default() }).crowd
     };
     assert_eq!(crowd(Side::Long, ratio(2.0)), -1, "crowd long: long −1");
     assert_eq!(crowd(Side::Short, ratio(2.1)), 1, "crowd long: short +1");
@@ -520,19 +447,12 @@ fn d65_external_features_tilt_v61_only() -> TestResult {
     flat.regime = false;
     let v61 = evaluate_score(&setup, &flat);
     let external = |f: ScoreFeatures| (f.oi, f.funding, f.cvd, f.crowd, f.rs);
-    assert_eq!(
-        external(v60.features),
-        (0, 0, 0, 0, 0),
-        "V60 keeps them off"
-    );
+    assert_eq!(external(v60.features), (0, 0, 0, 0, 0), "V60 keeps them off");
     assert_eq!(external(v61.features), (1, 1, 1, 1, 1));
     assert_eq!(v61.tilt - v60.tilt, 65, "{v60:?} {v61:?}");
     let off = evaluate_score(&setup, &ScorePolicy::OFF);
     assert_eq!(external(off.features), (0, 0, 0, 0, 0));
-    assert!(
-        v61.build_feature_note()
-            .contains("oi+,funding+,cvd+,crowd+,rs+")
-    );
+    assert!(v61.build_feature_note().contains("oi+,funding+,cvd+,crowd+,rs+"));
     Ok(())
 }
 
@@ -553,10 +473,7 @@ fn d64_regime_decision_order() -> TestResult {
     let dvol = DvolPolicy::INITIAL;
     let (up, down) = (Some(MapBias::Up), Some(MapBias::Down));
     let (flow_up, flow_down) = (Some(Direction::Up), Some(Direction::Down));
-    assert_eq!(
-        evaluate_regime(true, None, up, flow_up, &dvol),
-        Regime::HighVol
-    );
+    assert_eq!(evaluate_regime(true, None, up, flow_up, &dvol), Regime::HighVol);
     assert_eq!(
         evaluate_regime(false, Some(Rate(10_000_000)), down, flow_down, &dvol),
         Regime::HighVol,
@@ -566,22 +483,13 @@ fn d64_regime_decision_order() -> TestResult {
         evaluate_regime(false, Some(Rate(9_999_999)), down, flow_down, &dvol),
         Regime::Trend
     );
-    assert_eq!(
-        evaluate_regime(false, None, up, flow_up, &dvol),
-        Regime::Trend
-    );
-    assert_eq!(
-        evaluate_regime(false, None, up, flow_down, &dvol),
-        Regime::Range
-    );
+    assert_eq!(evaluate_regime(false, None, up, flow_up, &dvol), Regime::Trend);
+    assert_eq!(evaluate_regime(false, None, up, flow_down, &dvol), Regime::Range);
     assert_eq!(
         evaluate_regime(false, None, Some(MapBias::Neutral), flow_up, &dvol),
         Regime::Range
     );
-    assert_eq!(
-        evaluate_regime(false, None, None, None, &dvol),
-        Regime::Range
-    );
+    assert_eq!(evaluate_regime(false, None, None, None, &dvol), Regime::Range);
     // Through the score: the high-volatility day with an Up bias and Up flow reads HighVol.
     let m15 = high_vol_m15()?;
     let mut setup = input(&m15, &[], 1.5);
@@ -603,10 +511,7 @@ fn d64_multipliers_scale_one_feature_per_regime() -> TestResult {
         let on = evaluate_score(setup, &ScorePolicy::V61);
         let off = evaluate_score(setup, &flat);
         assert_eq!(on.regime, regime, "{on:?}");
-        assert_eq!(
-            off.regime, regime,
-            "the regime is recorded with the multipliers off"
-        );
+        assert_eq!(off.regime, regime, "the regime is recorded with the multipliers off");
         assert_eq!(on.features, off.features);
         on.tilt - off.tilt
     };
@@ -703,11 +608,7 @@ fn d66_strength_feature_inverts_for_breakouts() -> TestResult {
         (Playbook::Breakout, Side::Long),
         (Playbook::Breakout, Side::Short),
     ] {
-        let sign = if playbook == Playbook::Breakout {
-            -1
-        } else {
-            1
-        };
+        let sign = if playbook == Playbook::Breakout { -1 } else { 1 };
         for (facts, expected) in [(strong, sign), (weak, -sign), (medium, 0), (None, 0)] {
             let mut setup = input(&m15, &[], 1.5);
             shape(&mut setup, playbook, side);
@@ -717,10 +618,7 @@ fn d66_strength_feature_inverts_for_breakouts() -> TestResult {
                 expected,
                 "{playbook:?} {side:?} {facts:?}"
             );
-            assert_eq!(
-                evaluate_score(&setup, &ScorePolicy::V60).features.strength,
-                0
-            );
+            assert_eq!(evaluate_score(&setup, &ScorePolicy::V60).features.strength, 0);
         }
     }
     let weights = ScorePolicy::V61;
@@ -754,16 +652,9 @@ fn fixed_point_logistic_matches_the_float_form() {
     for (room_e8, tilt, p_e8, er_e8) in references {
         let (p, er) = compute_logistic(Rate(room_e8), tilt);
         assert!((p - p_e8).abs() <= 1, "{room_e8} {tilt}: p {p} vs {p_e8}");
-        assert!(
-            (er - er_e8).abs() <= 1,
-            "{room_e8} {tilt}: R {er} vs {er_e8}"
-        );
+        assert!((er - er_e8).abs() <= 1, "{room_e8} {tilt}: R {er} vs {er_e8}");
     }
-    assert_eq!(
-        compute_logistic(Rate(0), 40),
-        (100_000_000, 0),
-        "no room: p 1, R 0"
-    );
+    assert_eq!(compute_logistic(Rate(0), 40), (100_000_000, 0), "no room: p 1, R 0");
 }
 
 /// D-72: the indicator features read from the card side; missing readings read 0.

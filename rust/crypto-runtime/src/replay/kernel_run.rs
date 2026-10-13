@@ -119,7 +119,11 @@ use crate::strategy_registry::bootstrap::RegistrySetup;
 // (D-60); arbitration verdicts gate entries (D-61); TRAIL_STOP with a 0.25·A_pin trail (D-62); size
 // tiers 0.5/1/2/3 (D-63); regime weights (D-64); oi/funding/cvd/crowd/rs features (D-65); zone
 // strength (D-66).
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v61";
+// v62: indicator overlay views — EMA20/50, session/weekly/anchored VWAP bands beside the structure
+// views (D-70); the IND_PULLBACK package and the `anchor_line` fact (D-71); donchian /
+// quarter-hour imbalance score features and recorded indicator features (D-72); counter-trend
+// cards enter at CONFIRMATION with the SCOUT budget (D-73); the score record on every entry (D-74).
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v62";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

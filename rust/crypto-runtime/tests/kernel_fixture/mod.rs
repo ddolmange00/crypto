@@ -134,11 +134,7 @@ pub fn bar_step(bar: &Bar) -> Fallible<TapeStep> {
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep {
-        batch,
-        payloads,
-        execution: None,
-    })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 
 /// The §12 policies with the v59 strategy arms: one-leg SCOUT (D-53), nearest-blocking anchors
@@ -596,11 +592,7 @@ pub fn bars_step(at: Ts, bars: &[crypto_domain::bar::Bar]) -> Fallible<TapeStep>
             closed_at: at,
         })?,
     })?;
-    Ok(TapeStep {
-        batch,
-        payloads,
-        execution: None,
-    })
+    Ok(TapeStep { batch, payloads, execution: None })
 }
 
 /// 2026-09-18T00:00:00Z (FX-0918 day).
