@@ -163,6 +163,22 @@ impl<'c> StepCampaign<'c> {
         let mut candidates = Vec::new();
         // D-61: the current campaign views the entry arbitration reads (`entry::arbitration`).
         let campaign_views = state.build_campaign_views();
+        // v61 review #2: a pending carry lives only while its card is open in a book.
+        state.pending_carry.retain(|card_id, _| {
+            lanes.iter().any(|lane| {
+                lane.book()
+                    .read_card(*card_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|book| {
+                        matches!(
+                            book.card.lifecycle,
+                            crypto_domain::scenario::ScenarioLifecycle::Armed
+                                | crypto_domain::scenario::ScenarioLifecycle::Triggered
+                        )
+                    })
+            })
+        });
         for (lane, out) in lanes.iter().zip(outs) {
             if state.has_terminal_source_pending(lane.symbol()) {
                 self.bump_drop("trigger", crate::kernel::takeover::PENDING_REASON);

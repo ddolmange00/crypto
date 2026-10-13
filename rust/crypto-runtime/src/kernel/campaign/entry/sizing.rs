@@ -85,12 +85,19 @@ impl StepCampaign<'_> {
         let card = &posted.card;
         let campaign_id = campaign_id_of(card.card_id);
         let multipliers = build_multipliers(&policies.scenario, card.alignment, card.rank);
-        let r0_plan = match state.campaigns.get(&campaign_id) {
-            Some(campaign) => campaign.r0_plan,
+        let pending = state
+            .pending_carry
+            .get(&card.card_id)
+            .filter(|_| posted.stage == crypto_domain::scenario::EntryStage::Confirmation);
+        let r0_plan = match (state.campaigns.get(&campaign_id), pending) {
+            (Some(campaign), _) => campaign.r0_plan,
+            // v61 review #2: the CONFIRMATION re-opening a campaign removed before any fill keeps
+            // that campaign's R0_plan (its score tier applied once, at the first opening).
+            (None, Some(pending)) => pending.r0_plan,
             // D-54 · D-63: the opening stage's score tier scales the campaign risk once (×0.5 ·
             // 1 · 2 · 3, `entry.score`); R0_plan stays fixed for every later stage, leg and
             // PYRAMID check (T16).
-            None => compute_r0_plan(equity, policies.risk.r_fraction, multipliers)
+            (None, None) => compute_r0_plan(equity, policies.risk.r_fraction, multipliers)
                 .map_err(campaign_error)?
                 .mul_rate(
                     posted.score_tier.read_multiplier(&policies.entry.score),
@@ -299,10 +306,15 @@ impl StepCampaign<'_> {
             return Ok(Err(LegDrop::Recorded));
         };
         // D-57 ①: the SCOUT budget TRIGGERED released unfilled sizes CONFIRMATION too.
-        let carry = state
-            .campaigns
-            .get(&campaign_id_of(posted.card.card_id))
-            .map_or(Money(0), |c| c.budget.stage_carry(posted.stage));
+        let carry = match state.campaigns.get(&campaign_id_of(posted.card.card_id)) {
+            Some(c) => c.budget.stage_carry(posted.stage),
+            // v61 review #2: the removed campaign's carry, re-seeded at reservation.
+            None if posted.stage == crypto_domain::scenario::EntryStage::Confirmation => state
+                .pending_carry
+                .get(&posted.card.card_id)
+                .map_or(Money(0), |pending| pending.carry),
+            None => Money(0),
+        };
         let (sized, grant, a_s) =
             match self.size_and_check(state, lane, &posted, &request, (r0_plan, carry))? {
                 Ok(sized) => sized,

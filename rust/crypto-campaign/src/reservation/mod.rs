@@ -461,6 +461,26 @@ impl CampaignBudget {
         self.carry.get(&stage).copied().unwrap_or(Money(0))
     }
 
+    /// v61 review #2: re-seeds the CONFIRMATION carry of a campaign whose earlier budget was
+    /// removed before any fill (the kernel keeps it per card meanwhile). Once, on a fresh budget
+    /// whose CONFIRMATION is planned and `Open`, and never above this budget's SCOUT budget
+    /// (`R0_plan × s_SCOUT`), so `R_filled + open + risk ≤ R0_plan` holds as for any carry.
+    pub fn seed_confirmation_carry(&mut self, amount: Money) -> Result<(), ReservationError> {
+        let confirmation = EntryStage::Confirmation;
+        if amount.0 <= 0
+            || !self.carry.is_empty()
+            || !self.open.is_empty()
+            || self.stages.get(&confirmation) != Some(&StageStatus::Open)
+            || amount > self.planned_stage_budget(EntryStage::Scout)?
+        {
+            return Err(ReservationError::InvalidPolicy(
+                "carry seed needs a fresh budget, an open CONFIRMATION and at most the SCOUT budget",
+            ));
+        }
+        self.carry.insert(confirmation, amount);
+        Ok(())
+    }
+
     /// D-57 ①: the open SCOUT grant `reservation_id` was cancelled by TRIGGERED; at its release the
     /// unfilled remainder of its leg share of the SCOUT budget carries to CONFIRMATION (module doc).
     /// Another kind of grant, or a grant already released, is ignored (nothing left to carry).

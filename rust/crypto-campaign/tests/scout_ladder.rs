@@ -594,3 +594,29 @@ fn touch_repeg_halves_q_when_u_doubles_and_keeps_the_approved_risk() -> TestResu
     ));
     Ok(())
 }
+
+/// v61 review #2: no SCOUT leg filled, so the kernel removes the never-opened campaign; its
+/// carry (the whole 40 USDT SCOUT budget) is re-seeded once into the fresh budget the CONFIRMATION
+/// opens at the same R0_plan: the CONFIRMATION budget is 35 + 40 = 75 USDT. A second seed, a seed
+/// above the SCOUT budget or into a budget already holding a reservation is refused.
+#[test]
+fn removed_campaign_carry_is_seeded_into_the_reopened_confirmation_budget() -> TestResult {
+    let mut removed = budget_one_leg()?;
+    removed.mark_scout_carry(ReservationId(1));
+    removed.release(ReservationId(1), ReleaseReason::Cancelled)?;
+    let carry = removed.stage_carry(EntryStage::Confirmation);
+    assert_eq!(carry, usdt(40));
+    let confirmation = EntryStage::Confirmation;
+    let mut reopened = budget()?;
+    reopened.seed_confirmation_carry(carry)?;
+    assert_eq!(reopened.stage_budget(confirmation)?, Some(usdt(75)));
+    assert!(reopened.seed_confirmation_carry(carry).is_err());
+    assert!(budget()?.seed_confirmation_carry(usdt(41)).is_err());
+    assert!(budget_one_leg()?.seed_confirmation_carry(carry).is_err());
+    reopened.reserve_stage(confirmation, &request(2, CONFIRMATION)?, leg(4, 2, 75))?;
+    assert_eq!(
+        CampaignBudget::restore_snapshot_checked(reopened.capture_snapshot(), LIMITS)?,
+        reopened
+    );
+    Ok(())
+}

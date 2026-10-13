@@ -61,6 +61,11 @@ pub struct EntryPolicy {
     /// remainder of every SCOUT leg TRIGGERED cancels is added once to the same campaign's
     /// CONFIRMATION budget (`crypto_campaign::reservation`). `false` = the v59/v60 arm (dropped).
     pub scout_budget_carry: bool,
+    /// `entry.pending_carry_cap` 64 cards (v61 review #2, `# unverified initial`): carries of
+    /// campaigns removed before any fill, kept per card until its CONFIRMATION opens the campaign
+    /// again or the card leaves the book; the oldest is dropped beyond the cap (5 symbols × a few
+    /// open cards each, with room).
+    pub pending_carry_cap: u32,
     /// `entry.one_campaign_per_side` (D-58 ①, `# unverified initial`): a NEW campaign's increase
     /// is refused while a live (not closed) campaign holds the same `(symbol, side)`
     /// (`SYMBOL_SIDE_OPEN`); adds go through that campaign's stages, legs and PYRAMID. `false` =
@@ -93,6 +98,7 @@ impl EntryPolicy {
             quiet_idle_evidence: true,
             confirmation_pricing: ConfirmationPricing::Touch,
             scout_budget_carry: true,
+            pending_carry_cap: 64,
             one_campaign_per_side: true,
             broken_level_ban: true,
             level_ban_cap: 512,

@@ -154,6 +154,16 @@ pub struct PackageStfProof {
     pub pullback: Option<crypto_scenario::bundle::management_conditions::PullbackProof>,
 }
 
+/// v61 review #2: the D-57 ① CONFIRMATION carry of a campaign removed before any fill, with the
+/// `R0_plan` it was computed from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingCarry {
+    pub r0_plan: Money,
+    pub carry: Money,
+    pub recorded_at: Ts,
+}
+
 /// Per-step facts of a campaign (reset at step start).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CampaignStepFacts {
@@ -276,6 +286,9 @@ pub struct DecisionState {
     pub protection_takeovers: BTreeMap<CampaignId, super::takeover::ProtectionTakeover>,
     /// Opposite booked inventories await E/I44 reconciliation, even after net becomes zero.
     pub opposite_holds: BTreeSet<Symbol>,
+    /// v61 review #2: D-57 ① carries of campaigns removed before any fill, per card, until the
+    /// card's CONFIRMATION opens the campaign again or the card leaves the book.
+    pub pending_carry: BTreeMap<CardId, PendingCarry>,
     /// D-58 ② broken-level bans (`super::level_ban`; empty while `entry.broken_level_ban` is off).
     pub level_bans: super::level_ban::LevelBanBook,
     pub(crate) funding_releases:
@@ -309,6 +322,7 @@ impl DecisionState {
             terminal_pending: BTreeMap::new(),
             protection_takeovers: BTreeMap::new(),
             opposite_holds: BTreeSet::new(),
+            pending_carry: BTreeMap::new(),
             level_bans: super::level_ban::LevelBanBook::default(),
             funding_releases: BTreeMap::new(),
             last_decision_at: None,
@@ -387,6 +401,44 @@ impl DecisionState {
         }
     }
 
+    /// Removes a campaign that never filled (no inventory, no order, no takeover). A D-57 ①
+    /// CONFIRMATION carry it held is kept per card with its `R0_plan` (v61 review #2): the card's
+    /// CONFIRMATION opens the campaign again at the same `R0_plan` (the score tier applied once, at
+    /// the first opening) and re-seeds the carry. At most `cap` carries, the oldest dropped.
+    pub fn remove_unfilled_campaign(
+        &mut self,
+        campaign_id: CampaignId,
+        at: Ts,
+        cap: usize,
+    ) {
+        let Some(campaign) = self.campaigns.remove(&campaign_id) else {
+            return;
+        };
+        let carry = campaign.budget.stage_carry(EntryStage::Confirmation);
+        if carry.0 <= 0 {
+            return;
+        }
+        self.pending_carry.insert(
+            campaign.card_id,
+            PendingCarry {
+                r0_plan: campaign.r0_plan,
+                carry,
+                recorded_at: at,
+            },
+        );
+        while self.pending_carry.len() > cap {
+            let Some(oldest) = self
+                .pending_carry
+                .iter()
+                .min_by_key(|(card, pending)| (pending.recorded_at, **card))
+                .map(|(card, _)| *card)
+            else {
+                break;
+            };
+            self.pending_carry.remove(&oldest);
+        }
+    }
+
     /// Open campaign of `card_id`, if any.
     pub fn campaign_of_card(&self, card_id: CardId) -> Option<&CampaignState> {
         self.campaigns.get(&CampaignId(card_id.0))
@@ -439,6 +491,7 @@ impl DecisionState {
             terminal_pending: self.terminal_pending.clone(),
             protection_takeovers: self.protection_takeovers.clone(),
             opposite_holds: self.opposite_holds.clone(),
+            pending_carry: self.pending_carry.clone(),
             level_bans: self.level_bans.capture_snapshot(),
             funding_releases_digest: (!self.funding_releases.is_empty())
                 .then(|| debug_digest(&self.funding_releases)),
@@ -530,6 +583,9 @@ pub struct DecisionSummary {
     pub protection_takeovers: BTreeMap<CampaignId, super::takeover::ProtectionTakeover>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub opposite_holds: BTreeSet<Symbol>,
+    /// v61 review #2 pending carries; absent while empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pending_carry: BTreeMap<CardId, PendingCarry>,
     /// D-58 ② bans in key order; absent while empty (the v59/v60 arm writes none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level_bans: Vec<(super::level_ban::LevelBanKey, super::level_ban::LevelBan)>,

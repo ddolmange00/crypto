@@ -16,6 +16,7 @@ use crypto_domain::campaign::{CampaignPin, LayerKind};
 use crypto_domain::capital::{CapitalGrant, CapitalGrantFields, FeasibilityChecks};
 use crypto_domain::ids::{CampaignId, Digest32, ReservationId, Revision};
 use crypto_domain::num::{Money, Px};
+use crypto_domain::scenario::EntryStage;
 use crypto_domain::shadow::{OrderIntent, OrderIntentBody};
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::transition::DurableTransitionKind as K;
@@ -277,13 +278,25 @@ impl StepCampaign<'_> {
         let campaign_id = request.campaign_id;
         let mut budget = match state.campaigns.get(&campaign_id) {
             Some(campaign) => campaign.budget.clone(),
-            None => CampaignBudget::open(
-                campaign_id,
-                candidate.r0_plan,
-                &candidate.card.stages,
-                self.config.policies.reservation,
-            )
-            .map_err(campaign_error)?,
+            None => {
+                let mut budget = CampaignBudget::open(
+                    campaign_id,
+                    candidate.r0_plan,
+                    &candidate.card.stages,
+                    self.config.policies.reservation,
+                )
+                .map_err(campaign_error)?;
+                // v61 review #2: the carry of this card's removed, never-filled campaign.
+                if let Some(pending) = state.pending_carry.get(&candidate.card.card_id)
+                    && pending.r0_plan == candidate.r0_plan
+                    && candidate.kind == LayerKind::Build(EntryStage::Confirmation)
+                {
+                    budget
+                        .seed_confirmation_carry(pending.carry)
+                        .map_err(campaign_error)?;
+                }
+                budget
+            }
         };
         let reservation_id = ReservationId(
             state
@@ -562,6 +575,8 @@ impl StepCampaign<'_> {
             card: card.clone(),
         };
         commitment::refresh(&mut campaign)?;
+        // v61 review #2: a re-seeded carry is consumed with the new campaign.
+        state.pending_carry.remove(&card.card_id);
         state.campaigns.insert(campaign_id, campaign);
         Ok(())
     }

@@ -206,7 +206,9 @@ impl StepCampaign<'_> {
                     .values()
                     .any(|o| o.campaign_id == meta.campaign_id)
             {
-                state.campaigns.remove(&meta.campaign_id);
+                let cap = usize::try_from(self.config.policies.entry.pending_carry_cap)
+                    .unwrap_or(usize::MAX);
+                state.remove_unfilled_campaign(meta.campaign_id, self.at, cap);
             }
         }
         Ok(())
@@ -830,7 +832,9 @@ impl StepCampaign<'_> {
                 .values()
                 .any(|o| o.campaign_id == order.campaign_id);
         if orphan {
-            state.campaigns.remove(&order.campaign_id);
+            let cap =
+                usize::try_from(self.config.policies.entry.pending_carry_cap).unwrap_or(usize::MAX);
+            state.remove_unfilled_campaign(order.campaign_id, self.at, cap);
         }
         state.terminal_pending.remove(&order.order.intent_hash());
         Ok(())
