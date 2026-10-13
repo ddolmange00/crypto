@@ -661,6 +661,7 @@ fn record_backlog_eviction(
         minutes: evicted.minutes,
     });
     work.push(K::ProtectionMoved, at, &payload)?;
+    campaign.record_protection_status(next.status, at);
     campaign.protection = Some(next);
     Ok(())
 }

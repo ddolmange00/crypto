@@ -65,6 +65,7 @@ pub(super) fn build_orphan(
         },
         opened_at: None,
         protection: None,
+        unprotected_since: None,
         protection_book: None,
         pending_stop: None,
         thesis: None,

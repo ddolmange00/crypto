@@ -88,11 +88,15 @@ impl<'c> StepCampaign<'c> {
                     .checked_add(campaign.ledger.funding_paid().map_err(error)?)
                     .map_err(error)?;
             }
+            // ⚠-14: the mark (official, else the last 1m close at the barrier), else the lane's
+            // last 1m close.
             let mark = lanes
                 .iter()
                 .find(|lane| lane.symbol() == campaign.symbol)
-                .and_then(|lane| lane.feed.m1.bars.last())
-                .map(|bar| bar.bar.close);
+                .and_then(|lane| {
+                    lane.read_mark_close_at(self.at)
+                        .or_else(|| lane.feed.m1.bars.last().map(|bar| bar.bar.close))
+                });
             if let (Some(mark), true) = (mark, campaign.inventory().0 > 0)
                 && let Ok(value) = campaign.ledger.unrealized(mark)
             {

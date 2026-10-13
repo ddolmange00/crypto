@@ -541,6 +541,7 @@ impl StepCampaign<'_> {
             runner_fraction: policies.scenario.runner_fraction,
             opened_at: None,
             protection: None,
+            unprotected_since: None,
             protection_book: None,
             pending_stop: None,
             thesis: None,

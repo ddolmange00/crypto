@@ -68,6 +68,10 @@ pub struct CampaignState {
     /// `None` even with inventory; their separate takeover owner authorizes protection/reduction.
     pub opened_at: Option<Ts>,
     pub protection: Option<ProtectionState>,
+    /// ⚠-4 (MGMT-01 R4): the instant protection left PROTECTED (armed PENDING at the first fill,
+    /// or turned DEGRADED); `None` while PROTECTED. Set and cleared by
+    /// [`CampaignState::record_protection_status`].
+    pub unprotected_since: Option<Ts>,
     pub protection_book: Option<ProtectionBook>,
     pub pending_stop: Option<PendingRealtimeStop>,
     pub thesis: Option<PinnedThesis>,
@@ -169,6 +173,20 @@ impl CampaignState {
 
     pub fn is_open(&self) -> bool {
         self.closed.is_none()
+    }
+
+    /// ⚠-4: keeps [`CampaignState::unprotected_since`] in step with a protection status set at
+    /// `at` — cleared on PROTECTED, else the first instant it left PROTECTED is kept.
+    pub fn record_protection_status(
+        &mut self,
+        status: crypto_domain::shadow::ProtectionStatus,
+        at: Ts,
+    ) {
+        if status == crypto_domain::shadow::ProtectionStatus::Protected {
+            self.unprotected_since = None;
+        } else if self.unprotected_since.is_none() {
+            self.unprotected_since = Some(at);
+        }
     }
 }
 

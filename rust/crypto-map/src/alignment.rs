@@ -170,6 +170,19 @@ pub fn apply_btc_context(
     }
 }
 
+/// T69 input of the entry intent (⚠-3): the most recent BTC view on `stf` that is MAJOR, tested as
+/// support (`a = ABOVE`) and whose latest PIT state (`available_at ≤ decision_at`) is HELD.
+pub fn read_btc_support_held(
+    stf: Tf,
+    decision_at: Ts,
+    btc: &[BtcZoneState],
+) -> Option<BtcZoneState> {
+    select_btc_states(btc, stf, decision_at)
+        .into_iter()
+        .filter(|state| state.approach == ApproachSide::Above && state.phase == LsmPhase::Held)
+        .max_by_key(|state| (state.available_at, state.view_id))
+}
+
 /// T69: the only SECONDARY SCOUT exception — an alt SB card while BTC's same-sTF MAJOR support is
 /// HELD (PIT). `false` for PRIMARY cards (the exception concerns SECONDARY only), BTC and other
 /// card kinds.

@@ -386,6 +386,7 @@ fn arm_protection(
         at,
         &build_protection_payload(campaign, &protection),
     )?;
+    campaign.record_protection_status(protection.status, at);
     campaign.protection = Some(protection);
     Ok(())
 }

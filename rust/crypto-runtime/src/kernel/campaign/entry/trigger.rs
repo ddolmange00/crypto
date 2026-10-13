@@ -11,7 +11,8 @@ use crypto_scenario::book::CardContext as BookCardContext;
 use crypto_scenario::bundle::BundleIr;
 use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::intent::{
-    IntentRequest, OpenStageOrder, StageDecision, build_entry_intent, build_scout_ladder,
+    BtcSupportHeld, IntentRequest, OpenStageOrder, StageDecision, build_entry_intent,
+    build_scout_ladder,
 };
 use crypto_scenario::risk_geometry::{
     CostTerms, GateThresholds, RoomVerdict, SlipInputs, entry_price_limit, estimate_fund_rate,
@@ -437,7 +438,17 @@ impl StepCampaign<'_> {
             room_limit_px: room_limit,
             reference_px: lane.read_mark_close_at(self.at),
             open_orders: &open_orders,
-            btc_support_held: None,
+            // ⚠-3 (T69 · STATE-04): BTC's same-sTF MAJOR support HELD, PIT; the intent checks the
+            // card kind, rank, symbol and episode recency.
+            btc_support_held: crypto_map::alignment::read_btc_support_held(
+                card.scenario_tf,
+                self.at,
+                self.btc,
+            )
+            .map(|held| BtcSupportHeld {
+                stf: held.stf,
+                available_at: held.available_at,
+            }),
         };
         let gate = |px: Px| {
             room_gate(side, px, e, t1, &terms, thresholds)

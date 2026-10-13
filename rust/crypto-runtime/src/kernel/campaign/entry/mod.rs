@@ -30,7 +30,8 @@
 //!   the campaign inherits a unique id. Ids are 16-hex strings on the wire (lead decision
 //!   2026-09-27), so the full `u64` range digests without the former `>> 1` shift.
 //! - **Equity snapshot** = init + realized (closed and open campaigns) − fees − funding + min(0,
-//!   unrealized at the symbol's last 1m close) (`compute_equity_snapshot`), once per step.
+//!   unrealized at the symbol's mark, else its last 1m close; ⚠-14) (`compute_equity_snapshot`),
+//!   once per step.
 //! - **D-53 SCOUT ladder**: a posted SCOUT becomes up to `card.scout_ladder` legs
 //!   (`crypto_scenario::intent::build_scout_ladder`; AGAINST cards one leg). Every leg is its own
 //!   candidate — own `CapitalRequest` (same `s_stage`, intent hash with the leg index), own layer,

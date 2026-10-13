@@ -131,8 +131,10 @@ impl StepCampaign<'_> {
             kill: state.authority.mode,
             protection: ProtectionFacts {
                 status: protection.status,
+                // ⚠-4: when protection left PROTECTED (not the campaign's open); a state
+                // without the record falls back to the open, the pre-v61 reading.
                 unprotected_since: (protection.status != ProtectionStatus::Protected)
-                    .then(|| c.opened_at.unwrap_or(self.at)),
+                    .then(|| c.unprotected_since.or(c.opened_at).unwrap_or(self.at)),
                 realtime_stop_filled: c.step_facts.realtime_stop_filled,
                 close_stop: protection.close_stop.map(|line| line.px),
                 pinned_eps: c.geometry.eps,

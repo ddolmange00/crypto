@@ -470,6 +470,7 @@ pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallib
             runner_fraction: config.policies.scenario.runner_fraction,
             opened_at: Some(at),
             protection: Some(protection),
+            unprotected_since: None,
             protection_book: Some(ProtectionBook::open(
                 CAMPAIGN,
                 at,

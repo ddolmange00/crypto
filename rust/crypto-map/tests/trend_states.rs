@@ -12,6 +12,7 @@ use crypto_domain::trend::{Alignment, Direction, Hazard, Health, MapBias, MapBia
 use crypto_domain::trend::{Maturity, Rank};
 use crypto_map::alignment::{BtcZoneState, MapFrame, apply_btc_context, build_map_frame};
 use crypto_map::alignment::{compute_map_bias, evaluate_alignment, is_btc_scout_exception};
+use crypto_map::alignment::read_btc_support_held;
 use crypto_map::policy::{MapPolicy, TrendPolicy};
 use crypto_map::trend::health::RetracementClass;
 use crypto_map::trend::location::{LocationInput, compute_location};
@@ -536,4 +537,28 @@ fn w1_direction_needs_one_ema_period_not_three() -> TestResult {
         Direction::Unknown
     );
     Ok(())
+}
+
+/// ⚠-3: the intent's T69 input is the latest PIT state of a same-sTF MAJOR BTC support view in
+/// HELD — the most recent one when several hold; a view that left HELD, a resistance view, a
+/// MINOR view, another sTF or a future state gives none.
+#[test]
+fn btc_support_held_input_is_the_latest_pit_major_support_hold() {
+    let t = close_at(100);
+    let held = btc(3, ApproachSide::Above, LsmPhase::Held, close_at(98));
+    let later = btc(4, ApproachSide::Above, LsmPhase::Held, close_at(99));
+    assert_eq!(
+        read_btc_support_held(Tf::H1, t, &[held, later]),
+        Some(later)
+    );
+    assert_eq!(read_btc_support_held(Tf::H4, t, &[held]), None);
+    let broken = btc(3, ApproachSide::Above, LsmPhase::BrokenProv, close_at(99));
+    assert_eq!(read_btc_support_held(Tf::H1, t, &[held, broken]), None);
+    let resistance = btc(5, ApproachSide::Below, LsmPhase::Held, close_at(99));
+    assert_eq!(read_btc_support_held(Tf::H1, t, &[resistance]), None);
+    let mut minor = held;
+    minor.grade = Grade::Minor;
+    assert_eq!(read_btc_support_held(Tf::H1, t, &[minor]), None);
+    let future = btc(3, ApproachSide::Above, LsmPhase::Held, close_at(101));
+    assert_eq!(read_btc_support_held(Tf::H1, t, &[future]), None);
 }

@@ -346,6 +346,7 @@ pub(crate) fn restore_stage_order(
             runner_fraction: config.policies.scenario.runner_fraction,
             opened_at: None,
             protection: None,
+            unprotected_since: None,
             protection_book: None,
             pending_stop: None,
             thesis: None,

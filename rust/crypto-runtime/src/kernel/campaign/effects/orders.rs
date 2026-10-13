@@ -57,6 +57,7 @@ impl StepCampaign<'_> {
                 self.at,
                 &build_protection_payload(c, &next),
             )?;
+            c.record_protection_status(next.status, self.at);
             c.protection = Some(next);
         }
         Ok(())

@@ -98,6 +98,9 @@ pub struct CampaignStateSnapshot {
     pub runner_fraction: [crypto_domain::num::Rate; 3],
     pub opened_at: Option<Ts>,
     pub protection: Option<ProtectionState>,
+    /// ⚠-4: absent while PROTECTED.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unprotected_since: Option<Ts>,
     pub protection_book: Option<ProtectionBookSnapshot>,
     pub pending_stop: Option<PendingStopSnapshot>,
     pub thesis: Option<PinnedThesisSnapshot>,
@@ -158,6 +161,7 @@ impl CampaignState {
             ],
             opened_at: self.opened_at,
             protection: self.protection,
+            unprotected_since: self.unprotected_since,
             protection_book,
             pending_stop: self.pending_stop.map(|s| PendingStopSnapshot {
                 px: s.px,
@@ -280,6 +284,7 @@ impl CampaignState {
             },
             opened_at: s.opened_at,
             protection: s.protection,
+            unprotected_since: s.unprotected_since,
             protection_book,
             pending_stop: s.pending_stop.map(|s| PendingRealtimeStop {
                 px: s.px,
