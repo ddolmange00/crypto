@@ -18,7 +18,7 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
         <div class="regime" id="regime" style="margin-top:10px"></div>
       </div>
       <div class="pn"><div class="pn-h"><h2>주요 심볼</h2><span class="meta">행을 누르면 오른쪽 서랍</span></div>
-        <div class="tbl-wrap"><table class="t" id="symTable"><thead><tr><th>심볼</th><th>현재가</th><th>24h</th><th>7일</th><th>24h 거래대금</th><th>4H 흐름(30일)</th><th>가까운 지지 · 저항 구간</th><th>위치</th><th>OI 7일</th><th>펀딩</th><th>롱숏비</th></tr></thead><tbody></tbody></table></div>
+        <div class="tbl-wrap"><table class="t" id="symTable"><thead><tr><th>심볼</th><th>현재가</th><th>24h</th><th>7일</th><th>24h 거래대금</th><th>4H 흐름(30일)</th><th>가까운 차단 구간(엔진)</th><th>위치</th><th>OI 7일</th><th>펀딩</th><th>롱숏비</th></tr></thead><tbody></tbody></table></div>
       </div>
       <div class="pn"><div class="pn-h"><h2>상대강도</h2><span class="meta">30일 1시간봉 수익률(시작 = 0%) · 기준선 위 = 시장보다 강함 <span class="real">실제</span></span></div><svg class="svgbox" id="rsChart" viewBox="0 0 900 210"></svg></div>
       <div class="pn"><div class="pn-h"><h2>알트 시즌 신호</h2><span class="meta">도미넌스 · ETH/BTC · 알트 바스켓/BTC · 메이저 초과수익 <span class="real">실제</span></span></div><div id="altBox"></div></div>
@@ -56,7 +56,7 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
       </div>
       <div class="ovs" id="ovs" role="group" aria-label="차트 겹쳐 보기"></div>
       <div class="chartbox" id="mainChart"><span class="sublabel" id="mainLabel"></span><span class="patlabel" id="patLabel" hidden></span>
-        <span class="sublabel" id="paneVol" hidden></span><span class="sublabel" id="paneOi" hidden></span><span class="sublabel" id="paneFund" hidden></span></div>
+        <span class="sublabel" id="paneVol" hidden></span><span class="sublabel" id="paneOi" hidden></span><span class="sublabel" id="paneFund" hidden></span><div class="ztip" id="zoneTip" hidden></div></div>
       <p class="faint" style="font-size:12px" id="dataNote"></p>
     </div>
     <aside class="col" style="gap:14px">
@@ -68,7 +68,7 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
   </div>
   <div class="pn" style="margin-top:18px"><div class="pn-h"><h2>현재 엔진 시나리오</h2><span class="meta">실제 카드 · 진입 기준가와 가까운 순으로 표시 · 비용 반영 여유 R · 상태·패키지 검토는 최종 진입 승인과 구분</span></div><div class="scen" id="scenGrid"></div></div>
   <div class="row2" style="margin-top:18px;grid-template-columns:minmax(0,440px) minmax(0,1fr)" id="obsLower">
-    <div class="pn"><div class="pn-h"><h2>구조 사다리</h2><span class="meta">±15% · 왼쪽 = 제안 구조 · 오른쪽 = 엔진 지도(현재)</span></div><svg class="ladder" id="ladder" viewBox="0 0 360 420" style="max-height:520px"></svg></div>
+    <div class="pn"><div class="pn-h"><h2>구조 사다리</h2><span class="meta">±15% · 엔진 지도 · 왼쪽 4H · 오른쪽 1H · 막대에 마우스 = 구간 정보</span></div><svg class="ladder" id="ladder" viewBox="0 0 360 420" style="max-height:520px"></svg></div>
     <div class="pn"><div class="pn-h"><h2>파생</h2><span class="meta">바이낸스 USDⓈ-M · 미니 차트 7일 <span class="real">실제</span></span></div><div id="derivBox" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px 28px"></div></div>
   </div>
   <div class="pn" id="optSection" style="margin-top:18px"><div class="pn-h"><h2>BTC 옵션</h2><span class="meta">데리비트 공개 호가 요약 944종목으로 계산 · 딜러 = 콜 매수·풋 매도 가정 <span class="real">실제</span></span></div>

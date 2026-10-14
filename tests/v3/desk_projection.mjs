@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { axis, readDecisionBundle, refreshLive, engineLevels, engineTrend, SYMS } from '../../ui/desk/src/lib/data.js';
-import { readScenarioCards, readScenarioState, readScenarioEvaluations } from '../../ui/desk/src/lib/scenario-projection.js';
+import { axis, readDecisionBundle, refreshLive, engineLevels, engineTrend, viewStrength, SYMS } from '../../ui/desk/src/lib/data.js';
+import { readScenarioCards, readScenarioState, readScenarioEvaluations, readEngineMarks, cardState } from '../../ui/desk/src/lib/scenario-projection.js';
 
 const page = (url, total = 0, changes = {}) => {
   const u = new URL(url, 'http://fixture');
@@ -56,7 +56,8 @@ test('same level in H1 and H4 preserves two view geometries, phase and blocking 
   ];
   const levels = engineLevels(rows, 'BTC');
   assert.equal(levels.length, 2);
-  assert.deepEqual(levels.find(z => z.tf === 'H1'), { key: 'h1', view_id: rows[0].view_id, tf: 'H1', lo: 1, hi: 2, phase: 'Held', blocking: false, grade: 'Minor', relative_position: null, source_ref: undefined });
+  const noStrength = { topTf: null, members: null, pivots: null, periodLevels: null, volumeNodes: null };
+  assert.deepEqual(levels.find(z => z.tf === 'H1'), { key: 'h1', view_id: rows[0].view_id, levelId: 'same', tf: 'H1', lo: 1, hi: 2, phase: 'Held', blocking: false, grade: 'Minor', relative_position: null, source_ref: undefined, strength: noStrength });
   assert.equal(engineLevels([{ ...rows[0], blocking: undefined }], 'BTC')[0].blocking, null);
 });
 
@@ -124,4 +125,48 @@ test('zero cards retain actual earlier evaluation and distinguish common refusal
   rm.whynot.error = 'offline';
   assert.equal(readScenarioEvaluations(rm, 'BTC')[0].stale, true);
   assert.match(readScenarioState(rm, 'BTC'), /조회 실패/);
+});
+
+test('v60 view strength (map.v1 columns 27~35): member counts per TF highest first, zero TFs dropped; pre-v60 rows stay null', () => {
+  const row = { key: 'v', symbol: 'BTC', view_id: '{"level_id":"abc","sub_index":7}', tf: 'H1', lo_e8: '100000000', hi_e8: '200000000', kind: 'VIEW',
+    top_tf: 'D1', members_mo1: 0, members_w1: 0, members_d1: 2, members_h4: 1, members_h1: 3, swing_pivots: 4, period_levels: 0, volume_nodes: 2 };
+  const [z] = engineLevels([row], 'BTC');
+  assert.equal(z.levelId, 'abc');
+  assert.deepEqual(z.strength, { topTf: 'D1', members: [['D1', 2], ['H4', 1], ['H1', 3]], pivots: 4, periodLevels: 0, volumeNodes: 2 });
+  // TREND rows and pre-v60 views carry null strength columns
+  assert.deepEqual(viewStrength({ top_tf: null, members_d1: null, swing_pivots: null }), { topTf: null, members: null, pivots: null, periodLevels: null, volumeNodes: null });
+  assert.equal(viewStrength({ swing_pivots: 'x' }).pivots, null);
+  assert.equal(engineLevels([{ ...row, view_id: 'not json' }], 'BTC')[0].levelId, null);
+});
+
+test('card state: a filled stage is an entry, otherwise the native lifecycle; variant code, order limit and creation time', () => {
+  assert.equal(cardState('Armed', [{ filled: false }]), 'ARMED');
+  assert.equal(cardState('Armed', [{ filled: false }, { filled: true }]), 'ENTERED');
+  assert.equal(cardState('Triggered', []), 'TRIGGERED');
+  assert.equal(cardState('Created', []), 'CREATED');
+  assert.equal(cardState('Watching', []), 'WATCHING');
+  const row = { key: 'c', kind: 'SUMMARY', symbol: 'BTC', card_id: 'c', side: 'Long', tf: 'H1', variant: 'RfU', status: 'Armed', order_limit_e8: '9900000000', lo_e8: '9800000000', hi_e8: '10000000000', created_at_us: 5 };
+  const stage = { key: 'c:stage:0', kind: 'STAGE', card_id: 'c', symbol: 'BTC', ordinal: 0, stage: 'Scout', filled: true };
+  const rm = { cardbook: { rows: [row, stage] }, whynot: { rows: [] } };
+  const [card] = readScenarioCards(rm, 'BTC', 100);
+  assert.deepEqual([card.code, card.limit, card.state, card.createdAt, card.zone.lo, card.zone.hi], ['RF-U', 99, 'ENTERED', 5, 98, 100]);
+  rm.cardbook.rows = [row];
+  assert.equal(readScenarioCards(rm, 'BTC', 100)[0].state, 'ARMED');
+});
+
+test('engine marks: entry orders and fills joined to their order (reduce-only = exit); other symbols and card rows excluded; oldest first', () => {
+  const rm = {
+    cardbook: { rows: [{ key: 'c', kind: 'SUMMARY', symbol: 'BTC', card_id: 'c', side: 'Long', tf: 'H1', created_at_us: 1 }] },
+    orders: { rows: [
+      { key: 'a', kind: 'ORDER', intent_hash: 'a', symbol: 'BTC', side: 'Long', reduce_only: false, created_at_us: 1e6, limit_e8: '9900000000', card_id: 'c' },
+      { key: 'a:fill:0', kind: 'FILL', intent_hash: 'a', symbol: 'BTC', filled_at_us: 4e6, fill_price_e8: '9900000000', qty_e8: '100000000' },
+      { key: 'b', kind: 'ORDER', intent_hash: 'b', symbol: 'BTC', side: 'Short', reduce_only: true, created_at_us: 5e6 },
+      { key: 'b:fill:0', kind: 'FILL', intent_hash: 'b', symbol: 'BTC', filled_at_us: 6e6, fill_price_e8: '10100000000' },
+      { key: 'z', kind: 'ORDER', intent_hash: 'z', symbol: 'ETH', side: 'Long', reduce_only: false, created_at_us: 1e6 }] },
+  };
+  const marks = readEngineMarks(rm, 'BTC');
+  assert.deepEqual(marks.map(m => [m.kind, m.at]), [['ORDER', 1], ['FILL', 4], ['EXIT_FILL', 6]]);
+  assert.deepEqual([marks[0].side, marks[0].price, marks[0].card], ['long', 99, 'c']);
+  assert.deepEqual([marks[1].price, marks[1].qty, marks[1].side, marks[1].card], [99, 1, 'long', 'c']);
+  assert.deepEqual(readEngineMarks({ cardbook: { rows: [] } }, 'BTC'), []);
 });

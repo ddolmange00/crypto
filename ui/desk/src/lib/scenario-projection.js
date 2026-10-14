@@ -3,6 +3,12 @@ const e8 = v => v == null ? null : Number(v) / 1e8;
 const NAMES = { SbR: '지지 반등 롱', SbS: '지지 회복 롱', SbF: '지지 반전 롱',
   SxA: '지지 붕괴 숏', SxC: '지지 이탈 숏', RbR: '저항 회복 롱', RbC: '저항 돌파 롱',
   RfR: '저항 반락 숏', RfU: '저항 돌파 실패 숏', RfF: '저항 반전 숏' };
+// Rust Debug variant (SbR) → canon code (SB-R); family = SB·SX·RB·RF.
+const variantCode = v => /^(Sb|Sx|Rb|Rf)[A-Z]$/.test(v || '') ? `${v.slice(0, 2).toUpperCase()}-${v[2]}` : (v || '—');
+// Display state: a filled stage = ENTERED; otherwise the native lifecycle (Created · Armed · Triggered · …).
+export const cardState = (status, stages) => stages.some(t => t.filled) ? 'ENTERED'
+  : ({ Created: 'CREATED', Armed: 'ARMED', Triggered: 'TRIGGERED' })[status] || String(status || 'UNKNOWN').toUpperCase();
+const sideOf = v => /^(SHORT|SELL)$/i.test(String(v || '')) ? 'short' : /^(LONG|BUY)$/i.test(String(v || '')) ? 'long' : null;
 
 export function readScenarioCards(rm, symbol, price) {
   const axis = rm.cardbook;
@@ -19,10 +25,11 @@ export function readScenarioCards(rm, symbol, price) {
       const stages = (stageRows.get(row.card_id) || [])
         .sort((a, b) => a.ordinal - b.ordinal);
       const reasons = reasonRows.get(row.card_id) || [];
-      return { key: row.card_id, native: row, name: NAMES[row.variant] || row.variant,
-        layer: row.tf, side: String(row.side).toLowerCase(), entry,
+      return { key: row.card_id, native: row, name: NAMES[row.variant] || row.variant, code: variantCode(row.variant),
+        layer: row.tf, side: String(row.side).toLowerCase(), entry, limit: e8(row.order_limit_e8),
         stop: e8(row.thesis_e8), emerg: e8(row.emergency_e8), t1: e8(row.t1_e8), t2: e8(row.t2_e8),
         r: e8(row.net_room_e8), zone: { lo: e8(row.lo_e8), hi: e8(row.hi_e8), tf: row.tf },
+        state: cardState(row.status, stages), createdAt: row.created_at_us ?? null, ttl: row.ttl_deadline_us ?? null,
         status: row.status, revision: row.card_revision, package: `${row.package_id || '—'} ${row.package_version || ''}`.trim(),
         align: row.alignment, rank: row.rank, stages, reasons,
         trig: row.trigger_source || '확정 발화 기록 없음', entryAllowed: row.entry_allowed,
@@ -60,6 +67,22 @@ export function readScenarioEvaluations(rm, symbol) {
           ...candidate, atoms: rows.filter(r => r.kind === 'CREATION_ATOM' && r.candidate_ref === candidate.candidate_ref),
         })),
     }));
+}
+
+// Chart marks of what the engine did, oldest first: entry orders (created_at) and fills. Fill direction
+// comes from its order; exits are reduce-only orders. Stage trigger hits are not projected yet (the
+// trigger ledger keeps digests only; crypto-8c 10-13), so the desk does not draw them.
+export function readEngineMarks(rm, symbol) {
+  const out = [], rows = rm.orders?.rows || [], orders = new Map(rows.filter(r => r.kind === 'ORDER').map(r => [r.intent_hash, r]));
+  for (const o of orders.values())
+    if (o.symbol === symbol && !o.reduce_only && o.created_at_us != null)
+      out.push({ kind: 'ORDER', at: o.created_at_us / 1e6, side: sideOf(o.side), price: e8(o.limit_e8), state: o.state ?? null, card: o.card_id ?? null });
+  for (const f of rows)
+    if (f.kind === 'FILL' && f.symbol === symbol && f.filled_at_us != null) {
+      const o = orders.get(f.intent_hash);
+      out.push({ kind: o?.reduce_only ? 'EXIT_FILL' : 'FILL', at: f.filled_at_us / 1e6, side: sideOf(o?.side), price: e8(f.fill_price_e8), qty: e8(f.qty_e8), card: o?.card_id ?? null });
+    }
+  return out.sort((a, b) => a.at - b.at || a.kind.localeCompare(b.kind));
 }
 
 const REASONS = {

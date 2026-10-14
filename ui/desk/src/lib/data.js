@@ -65,13 +65,26 @@ async function loadFeed(D) {
   });
 }
 
+// View strength (engine v60 D-48, map.v1 columns 27~35): the highest member TF, member counts per TF
+// (MO1·W1·D1·H4·H1, highest first) and per producer (swing pivots · period levels · volume nodes).
+// Generations before v60 have no strength columns: every field is null and `members` is null.
+const count = v => v == null || !Number.isFinite(Number(v)) ? null : Number(v);
+const MEMBER_TFS = [['MO1', 'members_mo1'], ['W1', 'members_w1'], ['D1', 'members_d1'], ['H4', 'members_h4'], ['H1', 'members_h1']];
+export function viewStrength(r) {
+  const known = MEMBER_TFS.filter(([, k]) => count(r[k]) != null);
+  return { topTf: r.top_tf ?? null, members: known.length ? known.map(([tf, k]) => [tf, count(r[k])]).filter(([, n]) => n > 0) : null,
+    pivots: count(r.swing_pivots), periodLevels: count(r.period_levels), volumeNodes: count(r.volume_nodes) };
+}
+const levelIdOf = viewId => { try { return JSON.parse(viewId).level_id ?? null; } catch { return null; } };
+
 // TF-specific views carry distinct geometry and lifecycle even when their level_id matches.
 // Map rows without `kind` come from generations before the trend rows: they are views.
+// `level_id` is the identity expected to survive map revisions (`sub_index` may change).
 export function engineLevels(rows, s) {
   return rows.filter(r => r.symbol === s && (r.kind ?? 'VIEW') === 'VIEW' && r.lo_e8 != null && r.hi_e8 != null)
-    .map(r => ({ key: r.key, view_id: r.view_id, tf: r.tf, lo: e8(r.lo_e8), hi: e8(r.hi_e8),
-      grade: r.grade ?? null, blocking: r.blocking ?? null, phase: r.phase,
-      relative_position: r.relative_position ?? null, source_ref: r.source_ref }))
+    .map(r => ({ key: r.key, view_id: r.view_id, levelId: levelIdOf(r.view_id), tf: r.tf, lo: e8(r.lo_e8), hi: e8(r.hi_e8),
+      grade: r.grade ?? null, blocking: r.blocking ?? null, phase: r.phase ?? null,
+      relative_position: r.relative_position ?? null, source_ref: r.source_ref, strength: viewStrength(r) }))
     .sort((a, b) => a.lo - b.lo || a.key.localeCompare(b.key));
 }
 

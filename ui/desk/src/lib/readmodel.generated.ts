@@ -392,6 +392,15 @@ export interface MapRow {
   valid_until_us?: number | null
   status?: string | null
   reason?: string | null
+  top_tf?: string | null
+  members_mo1?: number | null
+  members_w1?: number | null
+  members_d1?: number | null
+  members_h4?: number | null
+  members_h1?: number | null
+  swing_pivots?: number | null
+  period_levels?: number | null
+  volume_nodes?: number | null
 }
 
 export interface OrdersRow {

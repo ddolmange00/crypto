@@ -132,6 +132,9 @@ table.t { border-collapse: collapse; width: 100%; font-size: 13.5px; }
 .sublabel { position: absolute; left: 8px; top: 4px; z-index: 3; font-size: 11.5px; color: var(--ink3); pointer-events: none; }
 .patlabel { position: absolute; left: 50%; transform: translateX(-50%); top: 6px; z-index: 3; font-size: 12px; pointer-events: none; padding: 3px 8px; border-radius: 5px; background: rgb(17 17 19 / 0.85); border: 1px solid color-mix(in srgb, var(--vio) 45%, transparent); color: var(--ink); white-space: nowrap; }
 .patlabel[hidden] { display: none; }
+.ztip { position: absolute; z-index: 4; pointer-events: none; max-width: 470px; padding: 7px 10px; border-radius: 6px; background: rgb(17 17 19 / 0.93); border: 1px solid var(--line2); font-size: 12px; line-height: 1.45; color: var(--ink2); display: grid; gap: 7px; }
+.ztip[hidden] { display: none; }
+.ztip .zt { display: grid; gap: 1px; } .ztip .zt b { font-weight: 600; }
 .ob { display: grid; font-size: 12.5px; font-family: var(--f-mono); font-variant-numeric: tabular-nums; }
 .ob .r { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding: 2px 6px; position: relative; }
 .ob .r span { position: relative; z-index: 1; text-align: right; } .ob .r span:first-child { text-align: left; }
