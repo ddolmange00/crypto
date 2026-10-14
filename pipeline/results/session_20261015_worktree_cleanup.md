@@ -8,10 +8,10 @@
 
 ## 결과
 
-- 본 트리 `git status` = 비어 있음. `git worktree list` = 본 트리 + `C:/pt/wt_hier`(승인 대기, 아래).
+- 본 트리 `git status` = 비어 있음. `git worktree list` = 본 트리 + `C:/pt/wt_hier`(컴파일 끝까지 유지, 승인).
 - 로컬 브랜치 35 → 3(`backtest-v2-5s-checkpoint` · `main` · `v3/v61-pipeline`). 원격(origin) 브랜치는 건드리지 않았다.
 - 새 커밋 8개(`8efd9381`~`c111cf45`, 병합 1 포함) + 병합으로 들어온 `4ec3e04a`. 로컬 `main`·wt_hier도 같은 커밋으로 빨리 감기(푸시 안 함).
-- C: 여유 공간 실측: 정리 전 46GB(df -h 반올림) → 정리 뒤 53.4GB(56,017,152KB). 약 7.4GB 확보(같은 시간대 다른 세션의 디스크 사용 포함).
+- C: 여유 공간 실측: 정리 전 46GB(df -h 반올림) → worktree·산출물 정리 뒤 53.4GB(56,017,152KB, 약 7.4GB) → .git 정리·Kraken 이동 뒤 71.1GB(74,575,516KB). 중간에 다른 세션 작업으로 약 13GB가 따로 늘어 있었으므로(53.4 → 67.0GB, gc 전 실측) 이번 정리 몫은 worktree·산출물 약 7.4GB + .git 약 4.1GB + Kraken 7.9GB(Drive 업로드 뒤 캐시 해제 시 확정)이다.
 
 ## 커밋한 것
 
@@ -41,14 +41,14 @@
 ## 손대지 않은 것
 
 - 실행 중 프로세스: 데스크 `crypto-surface.exe`(debug) · `crypto_book_relay.py` 2개(2중 실행은 배포 때 정리, 프로세스 조작은 승인 사항).
-- origin 원격 브랜치, `C:/pt/target_wt`(33GB, wt_hier 경로에 묶인 증분 빌드 캐시), `C:/pt`의 다른 임시 폴더(stockbot과 공유, 이번 범위 밖).
-- 승인 대기 3건(아래).
+- origin 원격 브랜치, `C:/pt/target_wt`(33GB, wt_hier 경로에 묶인 증분 빌드 캐시), `C:/pt`의 다른 임시 폴더(stockbot과 공유, 이번 범위 밖), `G:\내 드라이브\crypto_coldrchive`(09-25 기존 보관물).
+- 승인 3건은 아래 「승인 결과와 처리」.
 
-## 승인 대기
+## 승인 결과와 처리 (정민님 10-15 00:5x 답)
 
-1. **wt_hier 유지 여부**: 본 트리와 같은 커밋·미커밋 0. `C:/pt/target_wt` 33GB 증분 빌드가 이 경로에 묶여 있어, 지우면 컴파일 단계에서 작업 공간 전체를 다시 빌드한다(공용 호스트 -j1). 권고 = 컴파일·재생 단계까지 유지 후 삭제.
-2. **`research/lab/Kraken_OHLCVT.zip` 7.9GB**(무시 규칙에 들어가 git에는 안 보임): 09-23 비대 분석이 처분을 정민님 결정으로 남김. 추적 시험 `test_kraken_integrity.py`가 원본 보존을 확인한다. 선택지 = data/ 아래로 이동(같은 디스크, 즉시) · 삭제(Kraken 공개 다운로드로 복구 가능) · 그대로.
-3. **.git 정리**: Codex turn-diff 체크포인트 ref 1개 + 오래된 임시 객체(320MB) + 이번에 지운 브랜치의 도달 불가 객체. ref 삭제 + `git gc --prune=now`로 약 3.7GB(09-23 추정) 회수. 실행하면 지운 브랜치는 bundle·origin 외에는 되살릴 수 없다.
+1. **wt_hier = 컴파일 끝까지 유지**(권고안 승인). 본 트리와 같은 커밋(`b7a718f7` 이후 빨리 감기), 미커밋 0. `C:/pt/target_wt` 33GB 증분 빌드 캐시를 컴파일·시험·재생 단계에서 재사용하고, 그 단계가 끝나면 worktree와 캐시를 함께 지운다.
+2. **Kraken_OHLCVT.zip = 클라우드 콜드 보관**(정민님 선택: `G:\내 드라이브\crypto_cold\`). 원본 SHA256 `e6ab4a3d…cabb758d` = 추적 manifest(`research/lab/strategy_campaign_bt/data/kraken/manifest.json` `archive_sha256`)와 일치 → 복사(19초) → 사본 SHA256 대조 일치 → 로컬 삭제. 옆에 `Kraken_OHLCVT.zip.README.txt`(해시·출처·복원법). Google Drive 업로드는 백그라운드로 진행되고, 끝날 때까지 Drive 캐시가 C:에 남는다. LAB Kraken 무결성 시험은 이 파일을 `research/lab/Kraken_OHLCVT.zip`으로 되돌려 놓아야 돈다.
+3. **.git 정리 실행**(권고안 승인): Codex turn-diff 체크포인트 ref 1개 삭제 → `git gc --prune=now`(압축 스레드 1·창 메모리 128MB, 3초). `.git` 4.2GB → 54MB(pack 3.86GiB → 51.5MiB, 임시 객체 320MB 정리). `git fsck --connectivity-only` 이상 없음, 백업 bundle 검증 통과, wt_hier 정상.
 
 ## 실행한 확인
 
