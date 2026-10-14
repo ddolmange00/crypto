@@ -316,16 +316,22 @@ impl StepCampaign<'_> {
             None if posted.stage == crypto_domain::scenario::EntryStage::Confirmation => {
                 match state.pending_carry.get(&posted.card.card_id) {
                     Some(pending) => pending.carry,
-                    // D-73: the SCOUT withheld from a counter-trend card joins its CONFIRMATION.
-                    None if posted.confirm_only_carry => r0_plan
-                        .mul_rate(
-                            self.config
-                                .policies
-                                .reservation
-                                .stage_share(crypto_domain::scenario::EntryStage::Scout),
-                            crypto_domain::num::Rounding::Floor,
-                        )
-                        .map_err(campaign_error)?,
+                    // D-73 · D-2 ⓐ: a CONFIRMATION that opens the campaign carries the SCOUT share
+                    // no SCOUT used (withheld from a counter-trend card, skipped by rank, not
+                    // planned or never reserved), once (`R_filled ≤ R0_plan` holds).
+                    None if posted.confirm_only_carry
+                        || self.config.policies.entry.scout_budget_carry =>
+                    {
+                        r0_plan
+                            .mul_rate(
+                                self.config
+                                    .policies
+                                    .reservation
+                                    .stage_share(crypto_domain::scenario::EntryStage::Scout),
+                                crypto_domain::num::Rounding::Floor,
+                            )
+                            .map_err(campaign_error)?
+                    }
                     None => Money(0),
                 }
             }
@@ -358,6 +364,7 @@ impl StepCampaign<'_> {
             target,
             geometry: posted.geometry,
             confirm_only_carry: posted.confirm_only_carry,
+            expected_r_e8: posted.expected_r_e8,
             card: posted.card,
             pyramid: None,
             ladder: posted.ladder,

@@ -243,6 +243,17 @@ impl StepCampaign<'_> {
         input.gates.package_add_blocked = axis_gates.is_some_and(|g| g.add_blocked);
         input.gates.package_unavailable =
             refusal.is_some() || axis_gates.is_some_and(|g| g.required_unknown);
+        // M-3: before the first card-sTF close after the fill the required axes cannot be known
+        // yet; that wait is counted apart from a real gap.
+        let first_close = c.opened_at.and_then(|opened| {
+            let interval = c.stf.fixed_interval()?;
+            Some(crypto_domain::num::Ts(
+                (opened.0.div_euclid(interval.0) + 1) * interval.0,
+            ))
+        });
+        input.gates.package_awaiting = refusal.is_none()
+            && axis_gates.is_some_and(|g| g.required_unknown)
+            && first_close.is_some_and(|close| self.at < close);
         if input.gates.package_add_blocked || input.gates.package_unavailable {
             input.permissions.build = false;
             input.permissions.pyramid_accept = false;

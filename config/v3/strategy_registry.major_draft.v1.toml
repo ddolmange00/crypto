@@ -11,6 +11,9 @@ max_active = 16
 max_command_receipts = 4096
 max_request_bytes = 65536
 
+# D-84 (정민님 2026-10-14): BNB is not traded — its history before 2026-03-28 is the FINAL
+# validation cell HF1-PERP-BNB, so its map is NOT_READY (< 365 D1) until ~2027-03-28. Collection
+# continues (config/v3/resident.toml); re-decide when the map is ready.
 [initial]
 generation = 0
 
@@ -19,7 +22,7 @@ key = { id = "MAJOR_REJECTION", version = "1.0.15" }
 content_hash = "7518669a81e7fb6d9097311e236753f0d7dc5aa726f5c6782a58b7995ce4a024"
 ir_hash = "b75cb428609842c4388480b68179a05e8e0012f817e596eef764d5c06e881c63"
 priority = 5
-symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["H1", "H4"]
 
 [[initial.active]]
@@ -27,7 +30,7 @@ key = { id = "MAJOR_ACCEPTANCE", version = "1.0.15" }
 content_hash = "99af4cb7d6924f843ec70fea6a8aa24bab04325d1d476919267a9fc39f67f2cf"
 ir_hash = "e86fa2db860917d53ea9e71c69214ccbfe23b8f1d4bd56cbc6eee6d01b3c8471"
 priority = 5
-symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["H1", "H4"]
 
 # D-50·D-51 short-term packages (engine v62; structure zones only, D-71): 15m and 1H scenarios, priority below MAJOR.
@@ -36,7 +39,7 @@ key = { id = "SHORT_REJECTION", version = "1.0.2" }
 content_hash = "9edf7893b5fffd4ba552162d1c23652490d4f943918b489859cfa732b63458f7"
 ir_hash = "190cf439ac302e9c6d49efdd25c49a3059611490ef50df2ddf8d1d891639e8bd"
 priority = 3
-symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["M15", "H1"]
 
 [[initial.active]]
@@ -44,7 +47,7 @@ key = { id = "SHORT_ACCEPTANCE", version = "1.0.2" }
 content_hash = "c95e272fbadbcbce557d587cd48b5c3f12e8192f903864a3813017cba2aaa85f"
 ir_hash = "60c969d046e8a4512f1409acc1fb8a52ea6806908e1759d070d4241c90b314d2"
 priority = 3
-symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["M15", "H1"]
 
 # D-71 indicator pullback between structure zones (engine v62): EMA20·50 / session·weekly·anchored
@@ -54,5 +57,5 @@ key = { id = "IND_PULLBACK", version = "1.0.0" }
 content_hash = "286682498863612aec16cc4877a533d8521e015f253e3b26997ac7751a49144c"
 ir_hash = "34ac36904b66aa9c0e02b0b4a5fb40338c62d3314c7195052741cb5b2b51c00b"
 priority = 2
-symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["M15", "H1", "H4"]

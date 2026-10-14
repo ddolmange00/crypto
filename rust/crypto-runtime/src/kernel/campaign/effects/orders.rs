@@ -309,6 +309,18 @@ impl StepCampaign<'_> {
                     )
                     .map_err(effect_error)?;
                 match step.action {
+                    LimitAction::Expire
+                        if order.kind == LayerKind::Build(EntryStage::Scout)
+                            && self.config.policies.entry.scout_budget_carry =>
+                    {
+                        // D-2 ⓐ (2026-10-14 pre-shadow review): a SCOUT leg whose time box ran
+                        // out carries its unfilled share to CONFIRMATION, as a TRIGGERED cancel
+                        // does (D-57 ①). Before, the share was dropped.
+                        self.bump_drop("fill", "ORDER_EXPIRE:SCOUT_CARRY");
+                        if let Some(campaign) = state.campaigns.get_mut(&order.campaign_id) {
+                            campaign.budget.mark_scout_carry(order.reservation_id);
+                        }
+                    }
                     LimitAction::Cancel(cause) => {
                         self.bump_drop("fill", &format!("ORDER_CANCEL:{cause:?}"));
                         if cause == CancelCause::Upstream(UpstreamCancel::Triggered)
@@ -643,7 +655,7 @@ impl StepCampaign<'_> {
             emergency_px: order.order.emergency_px(),
             terms,
             approved_risk: Money::notional(source.u_px, source.target_qty),
-            current_qty: order.order.target(),
+            cap_qty: source.target_qty,
             spec,
         });
         let (qty, u_px) = match repeg {
@@ -654,7 +666,7 @@ impl StepCampaign<'_> {
         if qty == order.order.target() && u_px == order.u_px {
             return Ok(Ok(None));
         }
-        let Ok(resized) = order.order.reduce_target(qty) else {
+        let Ok(resized) = order.order.resize_target(qty) else {
             return skip(self, "STAGE_SKIPPED:TOUCH_SIZE_FLOOR");
         };
         let replan = SweepReplan {
@@ -726,6 +738,20 @@ impl StepCampaign<'_> {
         }
         if order.pending_cancel {
             return Some(UpstreamCancel::Exit);
+        }
+        if crypto_shadow::effect_gate::has_opposite_inventory(
+            state
+                .campaigns
+                .values()
+                .map(|c| (c.symbol, c.side, c.inventory())),
+            order.symbol,
+            order.order.side(),
+        ) {
+            // SC-CORE 「위·아래 레벨 동시 ARMED」: the first fill occupied the symbol. Arbitration
+            // admits both sides only while neither holds a position, so the other side's resting
+            // increase leaves here. Left working, its fill would book opposite inventory and hold
+            // the symbol (`takeover::record_opposite_holds`).
+            return Some(UpstreamCancel::OppositeInventory);
         }
         if self.is_in_event_window() {
             // D-30: a window cancels the working increase orders (EXEC-00 취소 조건 `MacroWindow`).

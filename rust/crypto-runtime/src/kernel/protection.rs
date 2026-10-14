@@ -158,11 +158,45 @@ fn apply_order_bars(
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
     let arms = lane.fill_arms(at)?;
-    for key in select_live_orders(state, lane.symbol()) {
+    // M-1 (2026-10-14): when both sides rest on one symbol, the side the bar's path reaches first
+    // fills first and the opposite-inventory guard below holds the other off. OHLC path convention:
+    // a bar closing at or above its open went low first (buy limits first), else high first (sell
+    // limits first); one side keeps the key order. Before, the intent-hash order picked the side.
+    let buys_first = bar.close >= bar.open;
+    let mut keys = select_live_orders(state, lane.symbol());
+    keys.sort_by_key(|key| {
+        let buy = state
+            .orders
+            .get(key)
+            .is_some_and(|order| order.order.side() == Side::Long);
+        buy != buys_first
+    });
+    for key in keys {
         let Some(order) = state.orders.get(&key).cloned() else {
             continue;
         };
         if bar.open_time < order.order.intent().body.created_at || bar.late {
+            continue;
+        }
+        if order.order.state() != crypto_domain::shadow::OrderState::CancelPending
+            && crypto_shadow::effect_gate::has_opposite_inventory(
+                state
+                    .campaigns
+                    .values()
+                    .map(|c| (c.symbol, c.side, c.inventory())),
+                order.symbol,
+                order.order.side(),
+            )
+        {
+            // One-way account: a fill booked earlier (this minute included) occupied the symbol on
+            // the other side. This order does not fill against it; the order tick of this step
+            // cancels it (`UpstreamCancel::OppositeInventory`). A CANCEL_PENDING order is still
+            // evaluated: no bar opening at or after its cancel request can fill it, and that bar
+            // moves it to CANCELED.
+            *work
+                .drops
+                .entry(("fill".into(), "OPPOSITE_INVENTORY_NO_FILL".into()))
+                .or_default() += 1;
             continue;
         }
         let stop_line = state

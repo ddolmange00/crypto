@@ -181,18 +181,7 @@ pub fn build_origins(
 
 /// The last confirmed card-sTF leg (module docs).
 pub fn build_leg(card: &TfTrend) -> Option<ConfirmedLeg> {
-    let swings = &card.structure.swings;
-    let last = swings.last()?;
-    let start = swings
-        .iter()
-        .rev()
-        .skip(1)
-        .find(|swing| swing.high != last.high)?;
-    Some(ConfirmedLeg {
-        start_px: start.price,
-        end_px: last.price,
-        confirmed_at: last.available_at,
-    })
+    crypto_map::targets::read_confirmed_leg(card)
 }
 
 /// `sweep_low / high_since_TOUCH` per (sTF, track) (module docs).

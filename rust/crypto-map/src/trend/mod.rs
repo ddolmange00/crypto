@@ -214,6 +214,23 @@ fn select_confirmed_prefix(bars: &[Bar], tf: Tf, decision_at: Ts) -> Result<&[Ba
     Ok(bars)
 }
 
+/// D-1 ①: the side the EMA order and the slope of `readings` agree on; `None` when either is
+/// missing or flat, or they disagree (no lean).
+pub fn read_ema_slope_lean(
+    ema_fast: Option<f64>,
+    ema_slow: Option<f64>,
+    slope_atr_per_bar: Option<f64>,
+) -> Option<TrendSide> {
+    let (fast, slow, slope) = (ema_fast?, ema_slow?, slope_atr_per_bar?);
+    let side = |ordering: Ordering| match ordering {
+        Ordering::Greater => Some(TrendSide::Up),
+        Ordering::Less => Some(TrendSide::Down),
+        Ordering::Equal => None,
+    };
+    let order = side(fast.total_cmp(&slow))?;
+    (side(slope.total_cmp(&0.0))? == order).then_some(order)
+}
+
 /// Module-doc ① rule.
 pub fn evaluate_direction(readings: &DirectionReadings) -> Direction {
     let (Some(fast), Some(slow), Some(slope), Some(pattern)) = (

@@ -201,6 +201,11 @@ pub(super) fn campaign(c: &CampaignState, at: Ts) -> Result<(), CampaignSnapshot
             "invalid management target",
         )?;
     }
+    // L-3: a BLUE_SKY target replaces the pinned view; both at once would read two T's.
+    require(
+        c.target.is_none() || c.mgmt.blue_sky.is_none(),
+        "management target is a view pin or a BLUE_SKY target, not both",
+    )?;
     if let Some(pending) = c.pending_stop {
         // Historical residual re-arm can advance the current stop version after an earlier
         // ratchet. A stale expected version remains data and is refused by the normal CAS.

@@ -58,8 +58,11 @@ pub struct EntryPolicy {
     /// `Zone` = the v59/v60 arm.
     pub confirmation_pricing: ConfirmationPricing,
     /// `entry.scout_budget_carry` (D-57 ①, T83 amended, `# unverified initial`): the unfilled
-    /// remainder of every SCOUT leg TRIGGERED cancels is added once to the same campaign's
-    /// CONFIRMATION budget (`crypto_campaign::reservation`). `false` = the v59/v60 arm (dropped).
+    /// remainder of every SCOUT leg TRIGGERED cancels or whose time box runs out, and the SCOUT
+    /// share of a campaign that CONFIRMATION opens (no SCOUT reserved: skipped by rank, not
+    /// planned, withheld), is added once to the same campaign's CONFIRMATION budget
+    /// (`crypto_campaign::reservation`; D-2 ⓐ 2026-10-14 for the expiry and opening cases).
+    /// `false` = the v59/v60 arm (dropped).
     pub scout_budget_carry: bool,
     /// `entry.pending_carry_cap` 64 cards (v61 review #2, `# unverified initial`): carries of
     /// campaigns removed before any fill, kept per card until its CONFIRMATION opens the campaign
@@ -103,7 +106,7 @@ impl EntryPolicy {
             k_trail: 2,
             scout_time_box_5m_bars: 3,
             stage_time_box_stf_bars: 1,
-            score: crate::score::ScorePolicy::V62,
+            score: crate::score::ScorePolicy::V63,
             quiet_idle_evidence: true,
             confirmation_pricing: ConfirmationPricing::Touch,
             scout_budget_carry: true,

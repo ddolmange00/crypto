@@ -283,6 +283,11 @@ impl<'a> Kernel<'a> {
             .specs
             .get(&symbol)
             .ok_or_else(|| KernelError::Protection("trade instrument unavailable".into()))?;
+        // M-5: the replay exit slip, as the current-mark path.
+        let slip = match self.lanes.iter().find(|lane| lane.symbol() == symbol) {
+            Some(lane) => protection::compute_exit_slip(lane, self.config, at)?,
+            None => spec.tick,
+        };
         let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut state.exits)
             .into_iter()
             .partition(|exit| exit.symbol == symbol && exit.intent.body.created_at <= source_at);
@@ -310,7 +315,7 @@ impl<'a> Kernel<'a> {
                 qty,
                 price,
                 source_at,
-                spec.tick,
+                slip,
                 spec.tick,
                 &self.config.policies.fees,
             )
@@ -347,6 +352,13 @@ impl<'a> Kernel<'a> {
             self.config.specs.get(&symbol).ok_or_else(|| {
                 KernelError::Protection("current mark instrument unavailable".into())
             })?;
+        // M-5 (2026-10-14 pre-shadow review): live mark and trade fills take the replay exit slip
+        // (`exec.slip`, `protection::compute_exit_slip`) instead of one tick, so the shadow judges
+        // live and replayed exits with one cost model.
+        let slip = match self.lanes.iter().find(|lane| lane.symbol() == symbol) {
+            Some(lane) => protection::compute_exit_slip(lane, self.config, received_at)?,
+            None => spec.tick,
+        };
         protection::apply_pending_stops(state, received_at, work)?;
         let ids: Vec<_> = state
             .campaigns
@@ -387,6 +399,7 @@ impl<'a> Kernel<'a> {
                     received_at,
                     spec.step,
                     spec.tick,
+                    slip,
                     &self.config.policies.fees,
                     basis,
                 )

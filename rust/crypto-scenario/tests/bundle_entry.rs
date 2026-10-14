@@ -8,7 +8,9 @@ use crypto_domain::strategy::AvailablePrimitives;
 use crypto_domain::time::Tf;
 use crypto_domain::trigger::PriceBasis;
 use crypto_scenario::bundle::conditions::EntryConditionFrame;
-use crypto_scenario::bundle::entry::evaluate_entry_program;
+use crypto_scenario::bundle::entry::{
+    evaluate_entry_program, evaluate_entry_program_from_creation,
+};
 use crypto_scenario::bundle::expression::{Expression, Fact};
 use crypto_scenario::bundle::program::{FactIssue, Truth};
 use crypto_scenario::bundle::source::BundleDeclaration;
@@ -391,7 +393,11 @@ fn missing_setup_or_ambiguous_history_is_not_permission_under_negation() -> Test
     ctx.recipe_id = RecipeId("A".into());
     let hit = sb_scout_hit(&ctx)?;
     let ledger = TriggerLedger::default();
-    let history = [touch()?];
+    // A TOUCH proves the approach (E-2), so the setup goes missing through its phase instead:
+    // L03 opens BROKEN_PROV, outside A's APPROACHING · TESTING. The condition still sees a TOUCH.
+    let mut broken = touch()?.into_fields();
+    broken.lsm_row = LsmRow::L03;
+    let history = [LevelEvent::try_from(broken)?];
     let frame = EntryConditionFrame {
         card: &ctx,
         card_created_at: at(0),
@@ -437,5 +443,64 @@ fn missing_setup_or_ambiguous_history_is_not_permission_under_negation() -> Test
         Some(FactIssue::Ambiguous)
     );
     assert!(!result.eligible);
+    Ok(())
+}
+
+/// 2026-10-14 pre-shadow review E-2: the track's first card already left (TTL, close, pair
+/// invalidation) and a new card is created at the L16 retest TOUCH. Its lifetime holds no
+/// LEVEL_APPROACH and, before the fix, L16 mapped to no phase, so the setup stayed Unknown and the
+/// card could never enter. The TOUCH proves the approach and L16 opens a TESTING episode.
+#[test]
+fn retest_touch_card_has_its_setup_without_an_approach_of_its_own() -> TestResult {
+    let body = bundle(|_| {})?;
+    let mut ctx = card(CardVariant::SbR)?;
+    ctx.recipe_id = RecipeId("A".into());
+    let hit = sb_scout_hit(&ctx)?;
+    let ledger = TriggerLedger::default();
+    let mut retest = touch()?.into_fields();
+    retest.lsm_row = LsmRow::L16;
+    retest.retest = true;
+    let history = [LevelEvent::try_from(retest)?];
+    let created = history[0].available_at;
+    let frame = EntryConditionFrame {
+        card: &ctx,
+        card_created_at: created,
+        hit: &hit,
+        level_events: &history,
+        triggered_by: None,
+        decision_at: at(70),
+        ledger: &ledger,
+    };
+    let result = evaluate_entry_program_from_creation(
+        body.ir(),
+        &frame,
+        Some(history[0].idempotency_key()),
+        |_| crypto_scenario::bundle::program::AtomReading::known(true, at(70)),
+    )?;
+    assert_eq!(result.setup.reading.truth, Truth::True);
+    assert_eq!(result.setup.sequence, vec![history[0].idempotency_key()]);
+    assert_eq!(result.setup.phase, Some(history[0].idempotency_key()));
+    assert_eq!(result.recipe_truth, Truth::True);
+    // An approach inside the lifetime is still preferred as the setup evidence.
+    let with_approach = [history[0], {
+        let mut fields = approach()?.into_fields();
+        fields.episode_id = history[0].episode_id;
+        fields.available_at = created;
+        fields.bar_ref = history[0].bar_ref;
+        LevelEvent::try_from(fields)?
+    }];
+    let result = evaluate_entry_program_from_creation(
+        body.ir(),
+        &EntryConditionFrame {
+            level_events: &with_approach,
+            ..frame
+        },
+        Some(history[0].idempotency_key()),
+        |_| crypto_scenario::bundle::program::AtomReading::known(true, at(70)),
+    )?;
+    assert_eq!(
+        result.setup.sequence,
+        vec![with_approach[1].idempotency_key()]
+    );
     Ok(())
 }

@@ -3,8 +3,10 @@
 //! ([`crate::trend::assess_trend`]) and BTC LSM states; the rank function is `crypto-scenario::rank`.
 //!
 //! - `map_bias` = D1 direction; D1 ∈ {RANGE, UNKNOWN, TRANSITION} → W1; W1 also → NEUTRAL.
-//!   `map_bias_source` ∈ {D1, W1, RANGE, TRANSITION}, TRANSITION whenever D1 or W1 is TRANSITION
-//!   (T109 input: rank row 1 then makes all four cards SECONDARY).
+//!   `map_bias_source` ∈ {D1, W1, RANGE, TRANSITION, TURN}, TRANSITION whenever D1 or W1 is
+//!   TRANSITION (T109 input: rank row 1 then makes all four cards SECONDARY). TURN (D-1 ①,
+//!   [`compute_map_bias_leaning`]): the W1 fallback held NEUTRAL because D1's EMA order and slope
+//!   both lean against W1; rank reads it as TRANSITION.
 //! - `flow` = 4H direction (1H and 4H cards alike).
 //! - The tag is returned for every card: a 4H down flow never vetoes a long, it tags it (T09 v3).
 //!
@@ -71,6 +73,45 @@ pub fn compute_map_bias(d1: Direction, w1: Option<Direction>) -> (MapBias, MapBi
             source
         },
     )
+}
+
+/// STATE-03 `map_bias` with D-1 ① (2026-10-14 pre-shadow review L-7): when D1 has no direction
+/// and the bias falls back to a directional W1 while D1's EMA order and slope both lean against
+/// it (`d1_lean`, [`crate::trend::read_ema_slope_lean`]), the bias is NEUTRAL with source TURN —
+/// the turn's early part, where W1 still points back. A flat or split D1 (no lean) keeps the W1
+/// fallback (a real box). `d1_lean = None` is [`compute_map_bias`] exactly.
+pub fn compute_map_bias_leaning(
+    d1: Direction,
+    d1_lean: Option<crate::trend::TrendSide>,
+    w1: Option<Direction>,
+) -> (MapBias, MapBiasSource) {
+    use crate::trend::TrendSide;
+    let (bias, source) = compute_map_bias(d1, w1);
+    let fallback = directional(d1).is_none() && bias != MapBias::Neutral;
+    let against = matches!(
+        (bias, d1_lean),
+        (MapBias::Up, Some(TrendSide::Down)) | (MapBias::Down, Some(TrendSide::Up))
+    );
+    if fallback && against {
+        (MapBias::Neutral, MapBiasSource::Turn)
+    } else {
+        (bias, source)
+    }
+}
+
+/// [`build_map_frame`] with the D-1 ① lean of D1 ([`compute_map_bias_leaning`]).
+pub fn build_map_frame_leaning(
+    d1: Direction,
+    d1_lean: Option<crate::trend::TrendSide>,
+    w1: Option<Direction>,
+    h4: Direction,
+) -> MapFrame {
+    let (map_bias, map_bias_source) = compute_map_bias_leaning(d1, d1_lean, w1);
+    MapFrame {
+        map_bias,
+        map_bias_source,
+        flow: h4,
+    }
 }
 
 /// `map_bias` · source from D1 / W1 and `flow` from 4H.

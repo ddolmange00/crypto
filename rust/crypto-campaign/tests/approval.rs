@@ -451,6 +451,7 @@ fn candidate(symbol: Symbol, side: Side, margin_usdt: i128) -> Fallible<Allocati
             symbol_rank: symbol_rank(symbol),
             card_id: CardId(id),
         },
+        expected_r_e8: None,
         request: request_for(CampaignId(id), symbol, side, u8::try_from(id)?)?,
         qty: Qty(i64::try_from(id)? * E8),
         claim: MarginClaim {
@@ -510,6 +511,26 @@ fn t73_five_symbols_with_margin_for_three_admit_the_same_three_on_every_replay()
     for (row, original) in first.rows.iter().zip(&forward) {
         assert_eq!(row.candidate.qty, original.qty);
     }
+    Ok(())
+}
+
+/// D-8 ⓐ (engine v63, 2026-10-14 pre-shadow review S-6): with margin for one, the higher
+/// entry-score expected R is admitted first even behind on the admission key; equal (or absent)
+/// scores keep the admission-key order.
+#[test]
+fn d8_higher_expected_r_is_admitted_first() -> TestResult {
+    let btc = candidate(Symbol::BTC, Side::Long, 6_000)?.with_expected_r(Some(5_000_000));
+    let eth = candidate(Symbol::ETH, Side::Long, 6_000)?.with_expected_r(Some(40_000_000));
+    let allocation = allocate(vec![btc, eth], empty_book(), &always_feasible).unwrap();
+    let admitted: Vec<_> = allocation.admitted().map(|c| c.request.symbol).collect();
+    assert_eq!(admitted, vec![Symbol::ETH]);
+    let unscored = vec![
+        candidate(Symbol::BTC, Side::Long, 6_000)?,
+        candidate(Symbol::ETH, Side::Long, 6_000)?,
+    ];
+    let allocation = allocate(unscored, empty_book(), &always_feasible).unwrap();
+    let admitted: Vec<_> = allocation.admitted().map(|c| c.request.symbol).collect();
+    assert_eq!(admitted, vec![Symbol::BTC]);
     Ok(())
 }
 

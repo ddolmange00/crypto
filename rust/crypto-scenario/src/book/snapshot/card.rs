@@ -85,6 +85,9 @@ pub struct BookCardSnapshot {
     pub triggered_by: Option<LevelEventKey>,
     pub scout_unconfirmed: bool,
     pub management_changed_at: Option<Ts>,
+    /// D-6 ⓑ (engine v63); absent in older snapshots.
+    #[serde(default)]
+    pub first_fill_at: Option<Ts>,
 }
 
 impl BookCardSnapshot {
@@ -108,6 +111,7 @@ impl BookCardSnapshot {
             triggered_by: e.triggered_by,
             scout_unconfirmed: e.scout_unconfirmed,
             management_changed_at: e.management_changed_at,
+            first_fill_at: e.first_fill_at,
         }
     }
     pub(super) fn restore(self, at: Ts, limits: SnapshotLimits) -> Result<BookCard, BookError> {
@@ -116,6 +120,11 @@ impl BookCardSnapshot {
                 && self.stage_plan.len() <= limits.max_entries
                 && self.filled.windows(2).all(|w| w[0] < w[1]),
             "book card allocation/filled order",
+        )?;
+        require(
+            self.first_fill_at
+                .is_none_or(|first| first <= at && !self.filled.is_empty()),
+            "book card first fill",
         )?;
         let e = BookCard {
             card: self.card.restore_checked_with_limits(limits)?,
@@ -136,6 +145,7 @@ impl BookCardSnapshot {
             triggered_by: self.triggered_by,
             scout_unconfirmed: self.scout_unconfirmed,
             management_changed_at: self.management_changed_at,
+            first_fill_at: self.first_fill_at,
         };
         validate::card(&e, at, limits)?;
         Ok(e)

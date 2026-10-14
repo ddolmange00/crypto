@@ -825,3 +825,20 @@ fn touch_order_first_post_without_book_rests_at_the_intent_limit() -> TestResult
     );
     Ok(())
 }
+
+/// D-57 ② quantity replace (2026-10-14 pre-shadow review E-6): within the approved quantity, down
+/// and back up again; above it, or zero, is refused.
+#[test]
+fn touch_resize_stays_within_the_approved_quantity_both_ways() -> TestResult {
+    use crypto_domain::num::Qty;
+    let order = long_order(None)?;
+    let approved = order.target();
+    let half = Qty(approved.0 / 2);
+    let down = order.resize_target(half)?;
+    assert_eq!(down.target(), half);
+    let back = down.resize_target(approved)?;
+    assert_eq!(back.target(), approved);
+    assert!(down.resize_target(Qty(approved.0 + 1)).is_err());
+    assert!(down.resize_target(Qty(0)).is_err());
+    Ok(())
+}

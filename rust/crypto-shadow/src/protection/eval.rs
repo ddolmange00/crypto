@@ -180,6 +180,7 @@ impl ProtectionBook {
         at: Ts,
         qty_step: Qty,
         tick: Px,
+        slip: Px,
         fees: &ShadowFeeSchedule,
         basis: JudgeBasis,
     ) -> Result<Option<ProtectionFill>, ProtectionError> {
@@ -212,7 +213,9 @@ impl ProtectionBook {
         if qty.0 == 0 {
             return Ok(None);
         }
-        let px = apply_adverse_slip(mark, tick, TradeDirection::of(state.side, true), tick)?;
+        // M-5 (2026-10-14 pre-shadow review): the caller's exit slip (the replay `exec.slip`),
+        // not one tick.
+        let px = apply_adverse_slip(mark, slip, TradeDirection::of(state.side, true), tick)?;
         let fill = ShadowFill::try_from(ShadowFillFields {
             intent_hash: compute_protection_fill_key(self.campaign_id, stop.version)?,
             qty,

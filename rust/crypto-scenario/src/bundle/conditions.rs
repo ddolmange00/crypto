@@ -181,13 +181,28 @@ impl EntryConditionFrame<'_> {
         let mut refs = Vec::new();
         for predicate in required {
             let kind = sequence_kind(*predicate).ok_or(FactIssue::Unsupported)?;
+            let after =
+                |event: &&&LevelEvent| cursor.is_none_or(|previous| event.available_at > previous);
             let event = history
                 .iter()
                 .find(|event| {
                     event.kind == kind
-                        && cursor.is_none_or(|previous| event.available_at > previous)
+                        && after(event)
                         && (!matches!(predicate, Predicate::Trigger(TriggerEventKind::GapThrough))
                             || event.gapped)
+                })
+                .or_else(|| {
+                    // A card created at a TOUCH whose episode has no LEVEL_APPROACH of its own in the
+                    // card lifetime (L16 retest, L15 HELD → BEYOND, L03, or an L02 whose approach
+                    // came before this card) still reached the band: the TOUCH proves the approach.
+                    // Setup only; condition sequences keep their exact event kinds.
+                    (setup && kind == LevelEventKind::LevelApproach)
+                        .then(|| {
+                            history
+                                .iter()
+                                .find(|event| event.kind == LevelEventKind::Touch && after(event))
+                        })
+                        .flatten()
                 })
                 .ok_or(FactIssue::Missing)?;
             cursor = Some(event.available_at);
@@ -197,7 +212,9 @@ impl EntryConditionFrame<'_> {
     }
 
     /// Setup evidence must belong to this card lifetime and precede the qualifying hit.
-    /// Only phase transitions proven by existing LSM event contracts are admitted.
+    /// Only phase transitions proven by existing LSM event contracts are admitted. A TOUCH of the
+    /// card's episode stands for LEVEL_APPROACH when the episode has no approach of its own in
+    /// that lifetime (2026-10-14 pre-shadow review E-2: re-touch cards could never enter).
     pub fn evaluate_setup(&self, setup: &Setup) -> SetupEvaluation {
         let mut result = SetupEvaluation {
             reading: AtomReading::unknown(FactIssue::Missing),
@@ -232,7 +249,8 @@ impl EntryConditionFrame<'_> {
             .find(|event| {
                 let phase = match event.lsm_row {
                     LsmRow::L01 => Some(LsmPhase::Approaching),
-                    LsmRow::L02 => Some(LsmPhase::Testing),
+                    // L16: HELD → a retest TOUCH opens a new TESTING episode.
+                    LsmRow::L02 | LsmRow::L16 => Some(LsmPhase::Testing),
                     LsmRow::L03 | LsmRow::L05 | LsmRow::L15 => Some(LsmPhase::BrokenProv),
                     LsmRow::L06 => Some(LsmPhase::Held),
                     LsmRow::L10 | LsmRow::L11 => Some(LsmPhase::Idle),

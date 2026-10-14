@@ -6,6 +6,7 @@
 use crypto_domain::bar::Bar;
 use crypto_domain::level::{LevelEvent, LsmPhase};
 
+use super::work::is_branch_verdict;
 use super::{BoundBand, LevelTrack, LsmContext, LsmError, LsmOutput, StfClose, Work};
 use super::{create_level_track, lsm_on_stf_close, validate_step};
 use crate::policy::LsmPolicy;
@@ -68,7 +69,8 @@ pub(super) fn apply_track_close(
             replaced: Some(next),
         });
     }
-    if !is_live(next.state.phase) {
+    if !is_live(next.state.phase) || next.progress.expire_next_close {
+        // A verdict on the frozen band keeps the track one close (L19, G-1); a re-bind waits too.
         return Ok(TrackClose::kept((next, events)));
     }
     let frozen_band = frozen.map(|geom| BoundBand {
@@ -76,6 +78,14 @@ pub(super) fn apply_track_close(
         hi: geom.hi,
     });
     if frozen_band.is_some_and(|f| f.is_disjoint(&band)) {
+        if events.iter().any(|event| is_branch_verdict(event.kind)) {
+            // The verdict on the frozen band acts first; the re-bind and its LEVEL_EXPIRE wait one
+            // close (L19 · G-1, `LsmProgress::expire_next_close`). The disjoint view counts as a
+            // vanished zone for this track (L19), so the expiry is pending until then.
+            next.state.pending_expire = true;
+            next.progress.expire_next_close = true;
+            return Ok(TrackClose::kept((next, events)));
+        }
         return transition_to_rebound_track(&next, events, view, bar, (ctx, policy));
     }
     next.progress.bound = Some(band);

@@ -123,7 +123,16 @@ use crate::strategy_registry::bootstrap::RegistrySetup;
 // views (D-70); the IND_PULLBACK package and the `anchor_line` fact (D-71); donchian /
 // quarter-hour imbalance score features and recorded indicator features (D-72); counter-trend
 // cards enter at CONFIRMATION with the SCOUT budget (D-73); the score record on every entry (D-74).
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v62";
+// v63 (D-75, 2026-10-14 pre-shadow review fixes): an opposite resting increase never fills into
+// opposite inventory and the hold lifts once one side is flat; a retest touch stands for the
+// approach; a refused flip card spends the flip; a lane's branch verdict outlives its zone by one
+// close; a W1 fallback against D1's EMA order and slope is a NEUTRAL TURN with plain score weights
+// (D-76); scout carry for an expired SCOUT, deeper ladder legs to the card TTL, no rank size cut
+// (D-77); gross base odds (D-78); plain counter-trend weights (D-79); SCOUT_UNCONFIRMED TTL from
+// the first fill (D-80); expected R orders allocation (D-81); polarity-flip retests SB-F / RF-F in
+// the rejection packages (D-82); MGMT-04 BLUE_SKY in management and R17 never behind the mark
+// (D-83); under the D-48 view cap a view blocks by the core-cap part it was cut from (D-85).
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v63";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

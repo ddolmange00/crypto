@@ -156,6 +156,23 @@ pub(crate) fn record_opposite_holds(
         .filter(|c| c.inventory().0 > 0 && has_opposite(state, c.campaign_id))
         .map(|c| c.symbol)
         .collect();
+    // A hold lasts only while its cause does: once the symbol no longer carries booked inventory on
+    // both sides it is released. Before, it stayed for the rest of the run and froze the symbol
+    // through `has_terminal_source_pending`. Offsetting inventories that the net exit cannot reduce
+    // keep the hold, as before.
+    let released: Vec<Symbol> = state
+        .opposite_holds
+        .iter()
+        .copied()
+        .filter(|symbol| !symbols.contains(symbol))
+        .collect();
+    for symbol in released {
+        state.opposite_holds.remove(&symbol);
+        *work
+            .drops
+            .entry(("effect".into(), "OPPOSITE_HOLD_RELEASED".into()))
+            .or_default() += 1;
+    }
     for symbol in symbols {
         let first_hold = state.opposite_holds.insert(symbol);
         if first_hold {

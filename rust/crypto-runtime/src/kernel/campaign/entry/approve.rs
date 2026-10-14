@@ -183,6 +183,7 @@ impl StepCampaign<'_> {
             .iter()
             .map(|c| {
                 AllocationCandidate::for_card(&c.card, c.request.clone(), c.sized.qty, c.claim)
+                    .with_expected_r(c.expected_r_e8)
             })
             .collect();
         let committed: Vec<MarginClaim> = state
@@ -304,11 +305,13 @@ impl StepCampaign<'_> {
                     budget
                         .seed_confirmation_carry(pending.carry)
                         .map_err(campaign_error)?;
-                } else if candidate.confirm_only_carry
+                } else if (candidate.confirm_only_carry
+                    || self.config.policies.entry.scout_budget_carry)
                     && candidate.kind == LayerKind::Build(EntryStage::Confirmation)
                     && !state.pending_carry.contains_key(&candidate.card.card_id)
                 {
-                    // D-73: the SCOUT budget withheld from a counter-trend card, once.
+                    // D-73 · D-2 ⓐ: the SCOUT budget no SCOUT used (withheld from a
+                    // counter-trend card, skipped by rank, not planned or never reserved), once.
                     let scout = candidate
                         .r0_plan
                         .mul_rate(

@@ -57,6 +57,9 @@ pub enum MatrixCell {
     Leave,
     /// "—" or inconsistent facts → R10 `UNKNOWN_UNSUPPORTED`.
     Unsupported,
+    /// T TOUCH while the TACTICAL has not filled yet (a normal wait, not a "—" cell): R10
+    /// `AWAITING_OBSERVATION` (M-3).
+    AwaitingTactical,
 }
 
 /// The cell of this evaluation for `column` (the R7 latch column already applied); `None` = no
@@ -71,7 +74,7 @@ pub fn evaluate_matrix_cell(input: &ManageInput, column: Alignment) -> Option<Ma
         TEvent::Approach => C::RestTactical,
         TEvent::NearReject if target.stf_bar.is_none() => C::Unsupported,
         TEvent::NearReject => C::NearReject,
-        TEvent::Touch if target.tactical_filled_qty.0 <= 0 => C::Unsupported,
+        TEvent::Touch if target.tactical_filled_qty.0 <= 0 => C::AwaitingTactical,
         TEvent::Touch => C::TacticalFill,
         TEvent::Reject if against && !has_runner(input) => C::AlreadyFull,
         TEvent::Reject => C::RejectRunner,

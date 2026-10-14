@@ -282,6 +282,17 @@ pub struct ScenarioPolicy {
     /// v59/v60 arm (not pinned, the feature reads 0). Left out of the config hash at its default.
     #[serde(skip_serializing_if = "is_anchor_strength_default")]
     pub anchor_strength: bool,
+    /// `card.scout_ttl_from_fill` (D-6 ⓑ, engine v63, 2026-10-14 pre-shadow review M-8): the
+    /// `SCOUT_UNCONFIRMED` TTL (T59) of a filled, still ARMED card counts from its first fill, not
+    /// from the card's creation, so a late SCOUT fill is not closed right away (D-52 "시간 손절
+    /// 없음"); an unfilled card still expires on its creation TTL. `false` = the earlier arms. Left
+    /// out of the config hash while off.
+    #[serde(skip_serializing_if = "is_scout_ttl_from_fill_off")]
+    pub scout_ttl_from_fill: bool,
+}
+
+fn is_scout_ttl_from_fill_off(on: &bool) -> bool {
+    !*on
 }
 
 /// Default-off ablation switches (② ⑱) are left out of the config hash at their default
@@ -346,16 +357,34 @@ impl ScenarioPolicy {
             .strip_prefix("crypto-runtime.kernel.v")
             .and_then(|n| n.parse::<u32>().ok());
         match generation {
-            Some(n) if n < 58 => Self::before_v58(),
+            Some(n) if n < 58 => {
+                // Engines up to v57 froze against the v62 values with `mgmt.emergency_m` 0.5.
+                let mut policy = Self::before_v63();
+                policy.emergency_m = hundredths(50);
+                policy
+            }
+            Some(n) if n < 63 => Self::before_v63(),
             _ => Self::v3_initial(),
         }
     }
 
-    /// The common policy packages of engines up to v57 were frozen against (`mgmt.emergency_m`
-    /// 0.5); only archived bundle verification reads it.
+    /// The §12 initial values with the v57 emergency margin (`mgmt.emergency_m` 0.5): the book
+    /// test fixtures' geometry was derived at it (D-44 changed only that parameter). Archived
+    /// bundle verification reads [`Self::for_engine`].
     pub const fn before_v58() -> Self {
         let mut policy = Self::v3_initial();
         policy.emergency_m = hundredths(50);
+        policy
+    }
+
+    /// The common policy packages of engines v58~v62 were frozen against: SECONDARY size ×0.7
+    /// (`rank_mult_secondary`, D-77 ⓒ) and the `SCOUT_UNCONFIRMED` TTL from the card's creation
+    /// (`scout_ttl_from_fill` off, D-80); only archived bundle verification reads it (the bundle
+    /// common policy hash covers this struct, so its v3_initial bytes moved with engine v63).
+    pub const fn before_v63() -> Self {
+        let mut policy = Self::v3_initial();
+        policy.rank_mult_secondary = hundredths(70);
+        policy.scout_ttl_from_fill = false;
         policy
     }
 
@@ -396,7 +425,9 @@ impl ScenarioPolicy {
                 against: hundredths(50),
             },
             rank_mult_primary: hundredths(100),
-            rank_mult_secondary: hundredths(70),
+            // D-2 ⓒ (2026-10-14 pre-shadow review): rank acts through SCOUT permission only; the
+            // 0.7 size multiplier stacked a fourth cut on SECONDARY cards. 0.7 = the v62 arm.
+            rank_mult_secondary: hundredths(100),
             runner_fraction: AlignmentTable {
                 with: hundredths(60),
                 neutral: hundredths(40),
@@ -415,6 +446,7 @@ impl ScenarioPolicy {
             anchor_rule: AnchorRule::TouchedView,
             scout_ladder: ScoutLadder::INITIAL,
             anchor_strength: true,
+            scout_ttl_from_fill: true,
         }
     }
 

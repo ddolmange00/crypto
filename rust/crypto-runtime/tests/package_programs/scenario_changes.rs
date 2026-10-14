@@ -185,7 +185,8 @@ fn actual_promote_and_replan_requests_update_management_revision_and_p2_with_ori
                 c.protection
                     .is_some_and(|p| p.close_stop.is_some_and(|s| s.px > px(103.0)))
             );
-            assert!(c.mgmt.scenario_change_refusal.is_some());
+            // M-4: the refusal held increases until the next card-sTF close; nothing asked again.
+            assert!(c.mgmt.scenario_change_refusal.is_none());
             continue;
         }
         assert!(
@@ -301,6 +302,215 @@ fn actual_promote_and_replan_requests_update_management_revision_and_p2_with_ori
             cancel_rows[0].payload
         );
     }
+    Ok(())
+}
+
+/// L-3 (2026-10-14 pre-shadow review): a T ACCEPT with no blocking view beyond is MGMT-04
+/// BLUE_SKY. Management T becomes the accepted T's far edge + the last confirmed H1 leg height
+/// (the card rule) without a writer request, the accepted view's later events stop reaching
+/// management, and the TACTICAL rests once on the virtual target ahead of the mark. Before, T stayed
+/// on the level price had left and no TACTICAL rested again.
+#[test]
+fn accept_without_a_blocking_view_beyond_targets_the_blue_sky_measured_move() -> Fallible<()> {
+    let mut config = config()?;
+    config
+        .injections
+        .get_mut(&(crypto_domain::symbol::Symbol::BTC, Tf::H1))
+        .ok_or("map injection")?
+        .zones
+        .retain(|zone| zone.level_id != LevelId(13));
+    let mut bars = bars(178)?;
+    // As the PROMOTE fixture: a post-APPROACH trade beyond the provisional origin, so the card's T1
+    // is the blocking view 12 on the rising (swinging) history that supplies the confirmed leg.
+    bars[80] = kernel_fixture::minute_bar(SYNTH_START + 80 * MINUTE, 100.0, 102.0, 99.95, 100.0)?;
+    for i in 181..480 {
+        let price = if i < 240 { 100.0 } else { 106.0 };
+        bars.push(kernel_fixture::minute_bar(
+            SYNTH_START + i * MINUTE,
+            price,
+            price + 0.05,
+            price - 0.05,
+            price,
+        )?);
+    }
+    let book = warm_uptrend_book(&bars)?;
+    let (card, _, _, target) = actual_card_track_and_target(
+        &config,
+        &book,
+        &bars[..=178],
+        CardKind::SB,
+        Ts(SYNTH_START + 2 * HOUR),
+    )?;
+    let pin = target.ok_or("actual approved target pin")?;
+    assert_eq!(pin.view_id.level_id, LevelId(12));
+    let mut kernel = Kernel::create(
+        &config,
+        vec![source(&book, bars.last().ok_or("bars")?.close_time()?)],
+        None,
+    )?;
+    for bar in &bars[..120] {
+        let step = kernel_fixture::bar_step(bar)?;
+        kernel.step(&step.batch, &step.payloads)?;
+    }
+    let mut state = kernel.state().clone();
+    restore_order(&mut state, &config, &card)?;
+    state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?.target = Some(pin);
+    kernel.restore_state(state, *kernel.chain(), Some(Ts(SYNTH_START + 2 * HOUR)));
+    let mut requests = Vec::new();
+    let mut trace = Vec::new();
+    let mut set_at = None;
+    let mut after_set = Vec::new();
+    for bar in &bars[120..] {
+        let step = kernel_fixture::bar_step(bar)?;
+        let rows = kernel.step(&step.batch, &step.payloads)?;
+        let at = bar.close_time()?;
+        for row in rows.iter().filter(|row| row.kind == K::ManageIntent) {
+            let line = (
+                at.0 - SYNTH_START,
+                row.payload["rule"].clone(),
+                row.payload["reason"].clone(),
+                row.payload["actions"].clone(),
+                row.payload.get("limit_e8").cloned(),
+            );
+            if set_at.is_some_and(|set| at > set) {
+                after_set.push(line.clone());
+            }
+            trace.push(line);
+            if row.payload.get("scenario_change_request").is_some() {
+                requests.push(row.payload.clone());
+            }
+        }
+        if set_at.is_none() && kernel.state().campaigns[&CAMPAIGN].mgmt.blue_sky.is_some() {
+            set_at = Some(at);
+        }
+    }
+    let c = &kernel.state().campaigns[&CAMPAIGN];
+    let sky = c
+        .mgmt
+        .blue_sky
+        .ok_or_else(|| format!("BLUE_SKY target set; trace={trace:?}"))?;
+    assert_eq!(
+        set_at,
+        Some(Ts(SYNTH_START + 6 * HOUR)),
+        "set at the ACCEPT close"
+    );
+    assert!(requests.is_empty(), "no writer request: {requests:?}");
+    assert_eq!(c.target, None, "the accepted view no longer is T");
+    assert!(
+        sky.px > px(106.0),
+        "measured move ahead of the 106 mark: {sky:?}"
+    );
+    assert!(!sky.approach_due, "the APPROACH was read once");
+    assert!(!c.mgmt.target_reached);
+    let tactical = kernel
+        .state()
+        .tactical
+        .get(&CAMPAIGN)
+        .ok_or_else(|| format!("TACTICAL rests on the virtual target; after={after_set:?}"))?;
+    assert!(tactical.limit_px >= sky.px, "{tactical:?} vs {sky:?}");
+    let t_events: Vec<_> = after_set
+        .iter()
+        .filter(|line| line.2.as_str().is_some_and(|r| r.starts_with("T(")))
+        .collect();
+    assert_eq!(
+        t_events.len(),
+        1,
+        "one APPROACH, no event of the left level: {after_set:?}"
+    );
+    assert_eq!(t_events[0].2, "T(Approach)");
+    // The synthetic APPROACH rests the TACTICAL only: no recall of a resting increase (a PYRAMID ①
+    // layer posted at the ACCEPT) the way a real T event recalls it while building.
+    assert!(
+        !t_events[0].3.to_string().to_uppercase().contains("CANCEL"),
+        "{:?}",
+        t_events[0]
+    );
+    Ok(())
+}
+
+/// 2026-10-14 independent review S2: a breakout through two blocking views (12 at 104–105 and 15 at
+/// 105.2–105.6) leaves both behind the close. The REPLAN walks past the view the close has left —
+/// passed, not skipped — and the writer's check walks the same way: T := 13 (108–109). Before,
+/// T := 15, a level behind price whose ACCEPT the next step no longer saw.
+#[test]
+fn a_breakout_through_two_levels_targets_the_first_level_ahead() -> Fallible<()> {
+    let mut config = config()?;
+    let zones = &mut config
+        .injections
+        .get_mut(&(crypto_domain::symbol::Symbol::BTC, Tf::H1))
+        .ok_or("map injection")?
+        .zones;
+    for (level, lo, hi) in [(15, 105.2, 105.6), (14, 112.0, 113.0)] {
+        zones.push(InjectedZone {
+            level_id: LevelId(level),
+            lo: px(lo),
+            hi: px(hi),
+            grade: Grade::Major,
+            blocking: true,
+        });
+    }
+    let mut bars = bars(178)?;
+    for i in 181..480 {
+        let price = if i < 240 { 100.0 } else { 106.0 };
+        bars.push(kernel_fixture::minute_bar(
+            SYNTH_START + i * MINUTE,
+            price,
+            price + 0.05,
+            price - 0.05,
+            price,
+        )?);
+    }
+    let book = warm_book(&bars)?;
+    let (card, _, _, target) = actual_card_track_and_target(
+        &config,
+        &book,
+        &bars[..=178],
+        CardKind::SB,
+        Ts(SYNTH_START + 2 * HOUR),
+    )?;
+    let pin = target.ok_or("actual approved target pin")?;
+    assert_eq!(pin.view_id.level_id, LevelId(12));
+    let mut kernel = Kernel::create(
+        &config,
+        vec![source(&book, bars.last().ok_or("bars")?.close_time()?)],
+        None,
+    )?;
+    for bar in &bars[..120] {
+        let step = kernel_fixture::bar_step(bar)?;
+        kernel.step(&step.batch, &step.payloads)?;
+    }
+    let mut state = kernel.state().clone();
+    restore_order(&mut state, &config, &card)?;
+    state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?.target = Some(pin);
+    kernel.restore_state(state, *kernel.chain(), Some(Ts(SYNTH_START + 2 * HOUR)));
+    let (mut accepted, mut refusals, mut trace) = (Vec::new(), Vec::new(), Vec::new());
+    for bar in &bars[120..] {
+        let step = kernel_fixture::bar_step(bar)?;
+        for row in kernel.step(&step.batch, &step.payloads)? {
+            if matches!(row.kind, K::ScenarioRevised | K::ScenarioPromoted)
+                && row.payload["cause"].get("CHANGE_REQUEST").is_some()
+            {
+                accepted.push(row.payload.clone());
+            } else if row.kind == K::ManageIntent {
+                trace.push((
+                    bar.close_time()?.0 - SYNTH_START,
+                    row.payload["rule"].clone(),
+                    row.payload["reason"].clone(),
+                ));
+                if let Some(refusal) = row.payload.get("scenario_change_refusal") {
+                    refusals.push(refusal.clone());
+                }
+            }
+        }
+    }
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(accepted.len(), 1, "one REPLAN; trace={trace:?}");
+    let c = &kernel.state().campaigns[&CAMPAIGN];
+    assert_eq!(
+        c.target.ok_or("replanned target")?.view_id.level_id,
+        LevelId(13),
+        "trace={trace:?}"
+    );
     Ok(())
 }
 

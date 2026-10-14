@@ -376,11 +376,24 @@ impl StepCampaign<'_> {
             );
             return Ok(Vec::new());
         }
-        let Some((hit, evaluation)) =
-            self.evaluate_package_candidates(state, lane, &mut candidate, work)?
-        else {
-            return Ok(Vec::new());
-        };
+        let (hit, evaluation) =
+            match self.evaluate_package_candidates(state, lane, &mut candidate, work)? {
+                Some(super::package::PackageVerdict::Selected(hit, evaluation)) => {
+                    (hit, *evaluation)
+                }
+                Some(super::package::PackageVerdict::ScoreRefused(hit)) => {
+                    // S-2 (2026-10-14 pre-shadow review): the qualified trigger the score refused
+                    // is consumed. Re-scoring it every minute while it stays valid until a drifting
+                    // feature flips is repeated testing; the next trigger is scored afresh.
+                    let _ = state
+                        .trigger_ledgers
+                        .entry(lane.symbol())
+                        .or_default()
+                        .record_consumption(&hit, self.at);
+                    return Ok(Vec::new());
+                }
+                None => return Ok(Vec::new()),
+            };
         let Some(terms) = self.compute_terms(lane, &candidate.card)? else {
             self.bump_drop("economics", "NO_SLIP");
             self.record_input_judgment(
@@ -510,6 +523,7 @@ impl StepCampaign<'_> {
                         .score_tier
                         .unwrap_or(crypto_scenario::score::SizeTier::Base),
                     confirm_only_carry: candidate.confirm_only_carry,
+                    expected_r_e8: candidate.score.map(|score| score.expected_r_e8),
                 };
                 post_scout_ladder(&candidate, leg1)
             }

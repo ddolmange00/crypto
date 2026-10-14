@@ -251,3 +251,51 @@ fn actual_mark_stop_records_package_emergency_even_when_owner_is_missing() -> Fa
     }
     Ok(())
 }
+
+/// 2026-10-14 pre-shadow review M-2: the card re-bound to a new TOUCH between posting and the
+/// first fill, so the pinned thesis band differs from the sized geometry. The axes still read the
+/// pinned thesis; before, they stayed Unknown for the rest of the campaign.
+#[test]
+fn thesis_pinned_on_a_rebound_band_still_feeds_the_axes() -> Fallible<()> {
+    use kernel_fixture::{CAMPAIGN, HOUR, MINUTE, SYNTH_START};
+    let mut config = kernel_fixture::synthetic_config()?;
+    config.package_registry = registry(true, config.config_hash)?;
+    let mut state = state(&config)?;
+    let c = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
+    let mut geometry = c.geometry.into_fields();
+    geometry.eps = crypto_domain::num::Px(geometry.eps.0 + 1);
+    c.geometry = crypto_domain::level::EpisodeGeom::try_from(geometry)?;
+    let bars = (0..62)
+        .map(|i| kernel_fixture::minute_bar(SYNTH_START + i * MINUTE, 97.0, 97.1, 96.9, 97.0))
+        .collect::<Fallible<Vec<_>>>()?;
+    let book = kernel_fixture::synthetic_book(&bars)?;
+    let mut kernel = Kernel::create(
+        &config,
+        vec![SymbolSource {
+            symbol: Symbol::BTC,
+            book: &book,
+            history_start: Ts(SYNTH_START - 24 * HOUR),
+            last_close: bars[61].close_time()?,
+            context: &EMPTY_CONTEXT,
+        }],
+        None,
+    )?;
+    kernel.restore_state(state, HashChain::genesis(&config.run_key), None);
+    let mut receipt = None;
+    for bar in &bars[..61] {
+        let step = kernel_fixture::bar_step(bar)?;
+        for row in kernel.step(&step.batch, &step.payloads)? {
+            if row.kind == K::PackageEvaluated
+                && row.payload["schema"] == "crypto.v3.package_management.v3"
+                && row.payload["at"] == serde_json::json!(SYNTH_START + HOUR)
+            {
+                receipt = Some(row.payload);
+            }
+        }
+    }
+    let receipt = receipt.ok_or("risk receipt")?;
+    assert!(!receipt["frame"]["thesis"].is_null(), "{receipt}");
+    assert_eq!(receipt["axes"]["add"]["truth"], "TRUE");
+    assert_eq!(receipt["axes"]["hard"]["truth"], "FALSE");
+    Ok(())
+}

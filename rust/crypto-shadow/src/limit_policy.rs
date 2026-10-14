@@ -73,6 +73,10 @@ pub enum UpstreamCancel {
     Exit,
     /// TRIGGERED: the unfilled SCOUT is cancelled, CONFIRMATION alone is posted (T68).
     Triggered,
+    /// One-way account (SC-CORE 「위·아래 레벨 동시 ARMED」, D-27): the symbol already holds booked
+    /// inventory on the other side. The first fill occupied it, so this side's resting increase is
+    /// cancelled before it can book opposite inventory.
+    OppositeInventory,
 }
 
 /// Why an order was cancelled.
@@ -143,9 +147,9 @@ pub enum LimitError {
     NotPostOnlyIncrease,
     #[error("book is not coherent")]
     IncoherentBook,
-    /// D-57 ②: a touch re-peg may only lower the quantity, and not to or below the booked fill.
-    #[error("a quantity replace must not grow and must stay above the booked fill")]
-    TargetNotReducible,
+    /// D-57 ②: a touch re-peg stays within the approved quantity and above the booked fill.
+    #[error("a quantity replace must stay within the approved quantity and above the booked fill")]
+    TargetNotResizable,
     #[error(transparent)]
     Num(#[from] NumError),
 }
@@ -409,11 +413,13 @@ impl WorkingOrder {
     }
 
     /// D-57 ② quantity-only replace of an unfilled touch-pegged order on the same reservation (lead
-    /// decision 2026-10-13: total risk fixed at the invalidation line): the target becomes `qty`
-    /// (never above the current target, above the booked fill); price, E, time box and intent stay.
-    pub fn reduce_target(&self, qty: Qty) -> Result<WorkingOrder, LimitError> {
-        if qty > self.target || qty <= self.booked || qty.0 <= 0 {
-            return Err(LimitError::TargetNotReducible);
+    /// decision 2026-10-13: total risk fixed at the invalidation line): the target becomes `qty`,
+    /// above the booked fill and never above the approved intent quantity — it grows back toward
+    /// it when the touch returns (2026-10-14 pre-shadow review E-6; before, it only shrank and a
+    /// pullback after a spike filled the reduced quantity). Price, E, time box and intent stay.
+    pub fn resize_target(&self, qty: Qty) -> Result<WorkingOrder, LimitError> {
+        if qty > self.intent.body.qty || qty <= self.booked || qty.0 <= 0 {
+            return Err(LimitError::TargetNotResizable);
         }
         let mut order = self.clone();
         order.target = qty;

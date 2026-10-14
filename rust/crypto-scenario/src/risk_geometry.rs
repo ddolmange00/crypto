@@ -301,6 +301,20 @@ pub struct GateReading {
     pub verdict: RoomVerdict,
 }
 
+impl GateReading {
+    /// D-3 ⓐ (engine v63): the gross distance ratio to `T1_near`, `target / |entry − E|` before
+    /// any cost, e8 floored — the entry score's base odds; `None` when a distance is not positive.
+    pub fn compute_gross_room_r(&self) -> Option<Rate> {
+        let distance = self.entry.0.checked_sub(self.emergency.0)?.checked_abs()?;
+        let risk = PriceE16::from_px(Px(distance)).ok()?;
+        if self.target.0 <= 0 || risk.0 <= 0 {
+            return None;
+        }
+        let value = mul(self.target.0, SCALE).ok()?.div_euclid(risk.0);
+        i64::try_from(value).ok().map(Rate)
+    }
+}
+
 /// SC-CORE ③ at `entry` (`room_gate`).
 pub fn room_gate(
     side: Side,

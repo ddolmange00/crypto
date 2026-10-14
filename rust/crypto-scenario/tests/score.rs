@@ -5,9 +5,9 @@ use crypto_domain::num::{Px, Rate, Ts, Vol};
 use crypto_domain::scenario::{AnchorStrength, CardKind, CardVariant};
 use crypto_domain::symbol::{Side, Symbol, Venue};
 use crypto_domain::time::Tf;
-use crypto_domain::trend::{Alignment, Direction, MapBias};
+use crypto_domain::trend::{Alignment, Direction, MapBias, MapBiasSource};
 use crypto_domain::trigger::TriggerEventKind;
-use crypto_scenario::score::compute_logistic;
+use crypto_scenario::score::{compute_logistic, compute_logistic_gross};
 use crypto_scenario::score::{
     DvolPolicy, ExternalReadings, Playbook, Regime, ScoreFeatures, ScoreInput, ScorePolicy,
     SizeTier, StrengthPolicy, ZoneStrength, classify_playbook, classify_strength,
@@ -90,11 +90,13 @@ fn input<'a>(m15: &'a [TriggerBar], m5: &'a [TriggerBar], room: f64) -> ScoreInp
         variant: CardVariant::SbR,
         alignment: Some(Alignment::Neutral),
         map_bias: Some(MapBias::Neutral),
+        map_bias_source: None,
         flow: Some(Direction::Range),
         trigger: TriggerEventKind::Reject,
         zone_lo: px(99.4),
         zone_hi: px(99.9),
         net_room_r: Rate((room * 1e8) as i64),
+        gross_room_r: None,
         atr_15m: Some(1.0),
         m15,
         m5,
@@ -734,6 +736,95 @@ fn d72_weights_tilt_only_donchian_breakouts_and_quarter_hour_imbalance() -> Test
     assert_eq!(
         v62.tilt - v61.tilt,
         w.read(v62.playbook).compute_tilt(&v62.features.indicators)
+    );
+    Ok(())
+}
+
+/// A 15m series whose last 4 h rose 4.0 (ATR_15m 1.0, so ≥ 1 ATR_1H ≈ 2.0).
+fn rising_m15() -> Result<Vec<TriggerBar>, Box<dyn std::error::Error>> {
+    let mut m15 = flat_m15(6, 100, 100.0)?;
+    let n = m15.len();
+    for (k, b) in m15[n - 17..].iter_mut().enumerate() {
+        let c = 100.0 + 0.25 * k as f64;
+        *b = bar(
+            Tf::M15,
+            b.bar.open_time.0,
+            c - 0.1,
+            c + 0.1,
+            c - 0.2,
+            c,
+            100,
+        )?;
+    }
+    Ok(m15)
+}
+
+/// D-3 ⓐ (engine v63, 2026-10-14 pre-shadow review S-1): odds on the gross distance ratio, payoff
+/// on the net room. A neutral setup reads its costs (R_gross 2.0, R_net 1.8: p = 1/3, expected R
+/// = 2.8/3 − 1 ≈ −0.0667); with R_gross = R_net it is the net-room logistic exactly.
+#[test]
+fn d3_gross_odds_charge_a_neutral_setup_its_costs() -> TestResult {
+    let (p, er) = compute_logistic_gross(Rate(200_000_000), Rate(180_000_000), 0);
+    assert!((p - 33_333_333).abs() <= 1, "p {p}");
+    assert!((er + 6_666_667).abs() <= 1, "R {er}");
+    for (room, tilt) in [(150_000_000, 40), (300_000_000, -90), (100_000_000, 0)] {
+        assert_eq!(
+            compute_logistic_gross(Rate(room), Rate(room), tilt),
+            compute_logistic(Rate(room), tilt)
+        );
+    }
+    let m15 = flat_m15(6, 100, 100.0)?;
+    let mut setup = input(&m15, &[], 1.8);
+    setup.gross_room_r = Some(Rate(200_000_000));
+    let v62 = evaluate_score(&setup, &ScorePolicy::V62);
+    let v63 = evaluate_score(&setup, &ScorePolicy::V63);
+    assert_eq!(v62.tilt, v63.tilt);
+    assert!(v63.expected_r_e8 < v62.expected_r_e8, "{v62:?} {v63:?}");
+    Ok(())
+}
+
+/// D-4 ⓑ (engine v63, S-5): the D-59 second condition — the card follows the bias while the 4H flow
+/// runs against it — earns no trend credit; against the bias the reading stays −1. ⓐ CounterTrend
+/// reads no regime multiplier: under a Down/Down Trend regime a long's −1 trend weighs 20, not 30.
+#[test]
+fn d4_counter_trend_reads_plain_weights() -> TestResult {
+    let m15 = flat_m15(6, 100, 100.0)?;
+    let mut setup = input(&m15, &[], 1.5);
+    setup.map_bias = Some(MapBias::Up);
+    setup.flow = Some(Direction::Down);
+    let v62 = evaluate_score(&setup, &ScorePolicy::V62);
+    let v63 = evaluate_score(&setup, &ScorePolicy::V63);
+    assert_eq!(v62.playbook, Playbook::CounterTrend);
+    assert_eq!((v62.features.trend, v63.features.trend), (1, 0));
+    setup.map_bias = Some(MapBias::Down);
+    let v62 = evaluate_score(&setup, &ScorePolicy::V62);
+    let v63 = evaluate_score(&setup, &ScorePolicy::V63);
+    assert_eq!((v62.regime, v62.playbook), (Regime::Trend, Playbook::CounterTrend));
+    assert_eq!((v62.features.trend, v63.features.trend), (-1, -1));
+    assert_eq!(v63.tilt - v62.tilt, 10, "{v62:?} {v63:?}");
+    Ok(())
+}
+
+/// D-1 companion (engine v63): under a TURN bias (a W1 fallback held NEUTRAL) a short against a
+/// rising 4H flow is no "reversal after a stretch"; a RANGE-sourced box keeps the reading.
+#[test]
+fn d1_turn_bias_gives_no_reversal_credit_against_the_4h_flow() -> TestResult {
+    let m15 = rising_m15()?;
+    let mut short = input(&m15, &[], 1.5);
+    short.side = Side::Short;
+    short.kind = CardKind::RF;
+    short.variant = CardVariant::RfR;
+    short.map_bias = Some(MapBias::Neutral);
+    short.map_bias_source = Some(MapBiasSource::Turn);
+    short.flow = Some(Direction::Up);
+    let v62 = evaluate_score(&short, &ScorePolicy::V62);
+    let v63 = evaluate_score(&short, &ScorePolicy::V63);
+    assert_eq!(v62.features.overextended, 1);
+    assert_eq!(v63.features.overextended, 0);
+    short.map_bias_source = Some(MapBiasSource::Range);
+    assert_eq!(
+        evaluate_score(&short, &ScorePolicy::V63).features.overextended,
+        1
     );
     Ok(())
 }

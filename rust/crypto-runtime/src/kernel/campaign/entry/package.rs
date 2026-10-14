@@ -20,6 +20,14 @@ use crate::kernel::state::DecisionState;
 use crate::kernel::symbol::SymbolLane;
 use crate::kernel::{KernelError, StepWork};
 
+/// What the package evaluation of one stage candidate gave.
+pub(super) enum PackageVerdict {
+    /// The qualified hit and its program evaluation.
+    Selected(TriggerHit, Box<EntryProgramEvaluation>),
+    /// The entry score refused the qualified hit (D-54); the caller consumes it (S-2).
+    ScoreRefused(TriggerHit),
+}
+
 impl StepCampaign<'_> {
     pub(super) fn evaluate_package_candidates(
         &mut self,
@@ -27,7 +35,7 @@ impl StepCampaign<'_> {
         lane: &SymbolLane<'_>,
         candidate: &mut StageCandidate<'_>,
         work: &mut StepWork,
-    ) -> Result<Option<(TriggerHit, EntryProgramEvaluation)>, KernelError> {
+    ) -> Result<Option<PackageVerdict>, KernelError> {
         let card = &candidate.card;
         let pin = card
             .pin
@@ -291,7 +299,53 @@ impl StepCampaign<'_> {
                     .and_then(|l| l.trend)
                     .and_then(|observed| observed.value);
                 let map_bias = trend.map(|trend| trend.map_bias);
+                let map_bias_source = trend.map(|trend| trend.map_bias_source);
                 let flow = trend.map(|trend| trend.flow);
+                // D-3 ⓐ: the card gate's gross distance ratio (the score's base odds).
+                let card_gross_room_r = lane
+                    .book()
+                    .read_card(card.card_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|book| book.gate.reading.compute_gross_room_r());
+                // S-7 (2026-10-14 pre-shadow review): a touch-priced stage (D-57 ②) enters at the
+                // touch, usually worse than the card's reference price, so its score reads the
+                // room there; the card's own reading stands in without a book or cost terms.
+                let touch_priced = self.config.policies.entry.confirmation_pricing
+                    == crypto_scenario::trigger::ConfirmationPricing::Touch
+                    && matches!(
+                        candidate.stage,
+                        crypto_domain::scenario::EntryStage::Confirmation
+                            | crypto_domain::scenario::EntryStage::Conviction
+                    );
+                let touch_reading = match (touch_priced, lane.read_best_quote(self.at)) {
+                    (true, Some(quote)) => self.compute_terms(lane, card)?.and_then(|terms| {
+                        let entry = match card.side {
+                            crypto_domain::symbol::Side::Long => quote.bid,
+                            crypto_domain::symbol::Side::Short => quote.ask,
+                        };
+                        crypto_scenario::risk_geometry::room_gate(
+                            card.side,
+                            entry,
+                            card.emergency_px,
+                            card.targets.t1_near,
+                            &terms,
+                            self.config
+                                .policies
+                                .scenario
+                                .gate_thresholds(card.alignment),
+                        )
+                        .ok()
+                    }),
+                    _ => None,
+                };
+                let (net_room_r, gross_room_r) = match touch_reading {
+                    Some(reading) => (
+                        reading.net_room_r.unwrap_or(crypto_domain::num::Rate(0)),
+                        reading.compute_gross_room_r(),
+                    ),
+                    None => (card.net_room_r, card_gross_room_r),
+                };
                 let six_days = Ts(self.at.0 - 6 * 86_400_000_000);
                 let input = crypto_scenario::score::ScoreInput {
                     at: self.at,
@@ -301,13 +355,16 @@ impl StepCampaign<'_> {
                     variant: card.variant,
                     alignment: facts.alignment.map(|observed| observed.value),
                     map_bias,
+                    map_bias_source,
                     flow,
                     trigger: hit.event.event,
                     zone_lo,
                     zone_hi,
-                    net_room_r: card.net_room_r,
+                    net_room_r,
+                    gross_room_r,
                     atr_15m,
-                    m15: slice_series(&lane.feed.m15, six_days).bars,
+                    // S-3: the 15m history across gaps (six days of features survive a 1m gap).
+                    m15: lane.feed.read_m15_history_from(six_days),
                     m5: inputs.feed.m5.bars,
                     episode_start: candidate.ctx.episode_start,
                     external,
@@ -362,7 +419,7 @@ impl StepCampaign<'_> {
                             reading.build_feature_note()
                         )),
                     );
-                    return Ok(None);
+                    return Ok(Some(PackageVerdict::ScoreRefused(hit.clone())));
                 }
                 candidate.score_tier = Some(reading.tier);
                 if self.config.policies.entry.score.enabled {
@@ -381,6 +438,6 @@ impl StepCampaign<'_> {
                         .contains(&crypto_domain::scenario::EntryStage::Scout);
             }
         }
-        Ok(selected)
+        Ok(selected.map(|(hit, evaluation)| PackageVerdict::Selected(hit, Box::new(evaluation))))
     }
 }

@@ -329,20 +329,21 @@ pub fn certify_touch_resize(
     input: TouchCertification,
     config: &KernelConfig,
 ) -> Result<(), KernelError> {
+    let source = original
+        .margin_source
+        .ok_or_else(|| invalid("touch resize source missing"))?;
+    // E-6 (2026-10-14 pre-shadow review): within the grant's quantity, up or down.
     if original.order.booked().0 != 0
         || resized.intent() != original.order.intent()
         || resized.emergency_px() != original.order.emergency_px()
-        || resized.target() > original.order.target()
+        || resized.target() > source.target_qty
         || input.at < original.posted_at
         || input.joint_position.side != c.side
     {
         return Err(invalid(
-            "touch resize needs the same unfilled order at a lower quantity",
+            "touch resize needs the same unfilled order within its granted quantity",
         ));
     }
-    let source = original
-        .margin_source
-        .ok_or_else(|| invalid("touch resize source missing"))?;
     validate_sources(c).map_err(invalid)?;
     let before = original.order.capture_source(input.at).map_err(invalid)?;
     let current_certificate = c

@@ -19,9 +19,12 @@
 //! - **No deeper price → today's SCOUT**: when the geometry leaves no valid deeper leg (leg 1 already
 //!   at the zone's far edge, or a zone narrower than the tick grid), the ladder is not formed and
 //!   leg 1 keeps the whole SCOUT budget — the 1-leg arm, not a 30 % stub.
-//! - **Deeper legs do not peg**: `peg_to_best = false`, `cap_px` = the leg price, the room limit,
-//!   time box and expiry of leg 1 (one SCOUT trigger, one box; T33 post-only at or inside the cap).
-//!   A pegged deep leg would rest at the best bid like leg 1.
+//! - **Deeper legs do not peg**: `peg_to_best = false`, `cap_px` = the leg price and the room limit
+//!   of leg 1 (T33 post-only at or inside the cap). A pegged deep leg would rest at the best bid
+//!   like leg 1.
+//! - **Deeper legs rest until the card's TTL** (D-53 body: card invalid · emergency through ·
+//!   TRIGGERED · TTL · kill end them; 2026-10-14 pre-shadow review D-2 ⓑ). Leg 1's box (5m × 3)
+//!   expired the whole ladder before price reached the deeper part of the zone.
 //! - **Spacing origin inside the zone**: leg 1 may rest above `hi` (cap `hi + exec.peg_cap·A_s`);
 //!   the deeper legs are spaced from `min(leg1, hi)` so every one of them lies in the zone.
 use crypto_domain::num::{E8, Px, Rate, ceil_to_tick, floor_to_tick};
@@ -85,6 +88,8 @@ pub fn build_scout_ladder(
         let mut body = leg1.body.clone();
         body.limit_policy.peg_to_best = false;
         body.limit_policy.cap_px = px;
+        body.limit_policy.time_box_end = ctx.ttl_end;
+        body.expiry = ctx.ttl_end;
         legs.push(ScoutLeg {
             index,
             weight: weights[usize::from(index)],

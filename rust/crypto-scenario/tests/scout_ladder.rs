@@ -72,7 +72,8 @@ fn rate(percent: i64) -> Rate {
 
 /// Long: leg 1 = the SCOUT post unchanged; legs 2, 3 at the middle and lower part of the zone
 /// (`floor_tick(100.8 − k·0.8/3)`), strictly inside `(100, 101)`, above I 99.5 and E + ε, not
-/// pegged, same room limit and expiry; weights 30 / 30 / 40.
+/// pegged, same room limit, resting until the card's TTL (D-2 ⓑ, engine v63: leg 1's SCOUT box
+/// no longer ends them); weights 30 / 30 / 40.
 #[test]
 fn long_ladder_rests_inside_the_zone_above_e() -> TestResult {
     let ctx = card(CardVariant::SbR)?;
@@ -96,7 +97,9 @@ fn long_ladder_rests_inside_the_zone_above_e() -> TestResult {
         assert_eq!(policy.cap_px, leg.limit_px);
         assert_eq!(policy.price_bound(), leg.limit_px);
         assert_eq!(policy.room_limit_px, leg1.body.limit_policy.room_limit_px);
-        assert_eq!(leg.intent.body.expiry, leg1.body.expiry);
+        assert_eq!(leg.intent.body.expiry, ctx.ttl_end);
+        assert_eq!(policy.time_box_end, ctx.ttl_end);
+        assert!(leg1.body.limit_policy.time_box_end <= ctx.ttl_end);
         assert_eq!(leg.intent.body.stage, EntryStage::Scout);
         assert_eq!(EntryIntent::seal(leg.intent.body.clone())?, leg.intent);
     }

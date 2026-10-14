@@ -35,6 +35,28 @@ pub(in crate::live::recorder) mod seal;
 mod workers;
 use driver::{BorrowedDriver, RecorderLoopDriver};
 
+/// O-1 (2026-10-14 pre-shadow review): a dequeue-owner call that held P0 at least this long is
+/// logged with its wall instant, so a minute barrier that closed late — the live `OHLCV_1M`
+/// MISSING at :01 of every hour, a median 57 s — can be matched to what held the owner. Observation
+/// only, no decision input. `# unverified initial` 2 s.
+const SLOW_OWNER_CALL: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn log_slow_owner_call(
+    label: &str,
+    started: std::time::Instant,
+    now: crypto_domain::num::Ts,
+    backlog: usize,
+) {
+    let elapsed = started.elapsed();
+    if elapsed >= SLOW_OWNER_CALL {
+        eprintln!(
+            "recorder slow owner call={label} elapsed_ms={} at_us={} backlog={backlog}",
+            elapsed.as_millis(),
+            now.0
+        );
+    }
+}
+
 /// What the loop leaves behind for the run report.
 #[derive(Debug, Clone)]
 pub struct RecorderRunEnd {
@@ -241,7 +263,9 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
                 Some(input) => {
                     maintenance.pressure.observe_backlog(receiver.len());
                     let _native_step = maintenance.pressure.enter_step();
+                    let started = std::time::Instant::now();
                     driver.apply_input(input)?;
+                    log_slow_owner_call("apply_input", started, clock.read_now(), receiver.len());
                     tasks.received_original_input();
                 }
                 None => return Err(LiveError::frame("original ingest receiver closed unexpectedly")),
@@ -249,7 +273,9 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
             _ = tick.tick() => {
                 if !tasks.is_draining_original_inputs() {
                     let _native_step = maintenance.pressure.enter_step();
+                    let started = std::time::Instant::now();
                     let result = driver.evaluate(clock.read_now())?;
+                    log_slow_owner_call("evaluate", started, clock.read_now(), receiver.len());
                     transports.update_subscriptions(&result);
                 }
             }
@@ -291,11 +317,15 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
         {
             let _native_step = maintenance.pressure.enter_step();
             if !tasks.is_draining_original_inputs() {
+                let started = std::time::Instant::now();
                 transports.submit_snapshots(driver.read_core_mut()?, now);
+                log_slow_owner_call("submit_snapshots", started, clock.read_now(), receiver.len());
             }
         }
         maintenance.pressure.observe_backlog(receiver.len());
+        let started = std::time::Instant::now();
         maintenance.poll(driver, clock.read_now());
+        log_slow_owner_call("maintenance_poll", started, clock.read_now(), receiver.len());
     }
     Ok(()) }.await;
     maintenance.drain(driver).await;

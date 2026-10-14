@@ -18,6 +18,7 @@ impl ScenarioBook {
         for fill in ctx.input.fills {
             if let Some(entry) = self.cards.get_mut(&fill.card_id) {
                 entry.filled.insert(fill.stage);
+                entry.first_fill_at = Some(entry.first_fill_at.map_or(fill.at, |t| t.min(fill.at)));
             }
         }
     }
@@ -50,7 +51,8 @@ impl ScenarioBook {
         Ok(())
     }
 
-    /// TTL rows (T59): no fill → EXPIRED; a fill while ARMED → `SCOUT_UNCONFIRMED` once.
+    /// TTL rows (T59): no fill → EXPIRED; a fill while ARMED → `SCOUT_UNCONFIRMED` once. Under
+    /// `card.scout_ttl_from_fill` (D-6 ⓑ) the second row counts the TTL from the first fill.
     pub(crate) fn apply_ttl(&mut self, ctx: &mut StepContext<'_, '_>) -> Result<(), BookError> {
         let at = ctx.input.decision_at;
         let ids: Vec<CardId> = self.cards.keys().copied().collect();
@@ -59,12 +61,14 @@ impl ScenarioBook {
                 continue;
             };
             let card = &entry.card;
-            if !entry.is_open()
-                || !is_ttl_elapsed(card.scenario_tf, card.created_at, card.ttl_bars, at)?
-            {
+            let from = match entry.first_fill_at {
+                Some(first) if ctx.policy.scout_ttl_from_fill => first,
+                _ => card.created_at,
+            };
+            if !entry.is_open() || !is_ttl_elapsed(card.scenario_tf, from, card.ttl_bars, at)? {
                 continue;
             }
-            let deadline = compute_ttl_deadline(card.scenario_tf, card.created_at, card.ttl_bars)?;
+            let deadline = compute_ttl_deadline(card.scenario_tf, from, card.ttl_bars)?;
             if entry.filled.is_empty() {
                 let cause = RevisionCause::TtlElapsed { at: deadline };
                 self.record_revision(ctx, card_id, ScenarioRevisionKind::Expired, cause, |f| {

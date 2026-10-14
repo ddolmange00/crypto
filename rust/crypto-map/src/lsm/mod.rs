@@ -35,8 +35,14 @@
 //!   BREAK_VOID. L13 and L14 start TESTING with dwell 0. A BEYOND close below `accept_bars`
 //!   (only when `accept_bars > 2`) raises the count, emits nothing and keeps dwell.
 //! - `pending_expire` (L19) is sticky. Result transitions = HELD · BREAK_FAIL · ACCEPT ·
-//!   TEST_TIMEOUT · LEAVE; with `pending_expire` the same close then emits LEVEL_EXPIRE (row L18,
-//!   the only row that emits it) and the track is EXPIRED. On a vanished zone no new episode starts:
+//!   TEST_TIMEOUT · LEAVE; with `pending_expire` LEVEL_EXPIRE follows (row L18, the only row that
+//!   emits it) and the track is EXPIRED. After TEST_TIMEOUT · LEAVE it is the same close. After a
+//!   branch verdict (HELD · BREAK_FAIL · ACCEPT) it is the next close, before any other row and with
+//!   no range row in between (`expire_next_close`): L19 runs the frozen band "to the result" so the
+//!   verdict can act, and the book expires a level before it triggers on a shared close (T11), the
+//!   expired track then leaving the trigger without its track (2026-10-14 pre-shadow review G-1).
+//!   The identity-drift re-bind after a verdict waits for that close too. On a vanished zone no new
+//!   episode starts:
 //!   HELD + BEYOND close expires instead of L15, an intrabar re-touch (L16) is ignored, and
 //!   BREAK_FAIL keeps the ending episode (nothing to re-freeze) before expiring.
 //! - ROLE_FLIP history entry: from = current structural role (last `to`, else the role tested by
@@ -211,6 +217,16 @@ pub struct LsmProgress {
     pub bound: Option<BoundBand>,
     /// The track has emitted a `LevelEvent` since its creation (silent expiry, module doc).
     pub emitted: bool,
+    /// L19 completion waits one close: a branch verdict (HELD · BREAK_FAIL · ACCEPT) reached on the
+    /// frozen band of a pending-expire track is published on its own close and the next close emits
+    /// LEVEL_EXPIRE (module doc; 2026-10-14 pre-shadow review G-1).
+    #[serde(default)]
+    pub expire_next_close: bool,
+    /// An overlay view born on the price (D-70, `Inside` at its first close) waits until a bar
+    /// leaves its band before any approach, touch or close row: the line formed on the price, the
+    /// price did not come back to it (2026-10-14 pre-shadow review G-4).
+    #[serde(default)]
+    pub awaiting_departure: bool,
 }
 
 /// LSM state of one `(view_id, sTF)` and its tracking.
@@ -333,6 +349,8 @@ pub fn create_level_track(view: &ViewEntry, bar: &Bar) -> Result<LevelTrack, Lsm
         last_intrabar_close: Some(close_time),
         prev_stf_close: Some(bar.close),
         bound: Some(BoundBand::read_view(view)),
+        awaiting_departure: view_id.is_overlay()
+            && view.view.relative_position == RelativePosition::Inside,
         ..LsmProgress::default()
     };
     Ok(LevelTrack { state, progress })

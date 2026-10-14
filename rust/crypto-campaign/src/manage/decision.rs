@@ -33,6 +33,11 @@ pub enum IncreaseBlock {
     StorageW4,
     /// R10 `UNKNOWN_UNSUPPORTED` (a "—" cell of MGMT-02, or an inconsistent T fact).
     UnknownUnsupported,
+    /// R10 awaiting the first observation — the package axes before the first card-sTF close
+    /// after the fill, or T TOUCH before its resting TACTICAL filled. Blocked as
+    /// `UNKNOWN_UNSUPPORTED`, counted apart so the funnel keeps that reason for real gaps
+    /// (2026-10-14 pre-shadow review M-3).
+    AwaitingObservation,
     /// R10 fingerprint PROTECT_ONLY.
     ProtectOnly,
     /// R7 latch (event now or standing).

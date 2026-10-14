@@ -92,8 +92,14 @@ pub fn evaluate_rank(input: RankInput, kind: CardKind) -> Rank {
 /// (`ScenarioPolicy::range_rejection_rank`: D-37 PRIMARY; ablation ⑱ SECONDARY). Every other row
 /// and source is unchanged.
 pub fn evaluate_rank_with(input: RankInput, kind: CardKind, range_rejection: Rank) -> Rank {
-    if input.hazard == Hazard::High
-        || input.map_bias_source == MapBiasSource::Transition
+    // HIGH or worse: CONFIRMED (an ACCEPT against the trend on the defending zone) is the stronger
+    // reversal evidence and must not read as LOW (2026-10-14 pre-shadow review G-3).
+    if input.hazard >= Hazard::High
+        // TURN (D-1 ①) is a transition D1's structure has not confirmed: row 1 as TRANSITION.
+        || matches!(
+            input.map_bias_source,
+            MapBiasSource::Transition | MapBiasSource::Turn
+        )
         || input.tf_conflict
     {
         // Row 1.

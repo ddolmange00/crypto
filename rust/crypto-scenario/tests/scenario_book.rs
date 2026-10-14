@@ -178,39 +178,58 @@ fn t70_filled_partner_survives_and_the_opposite_trigger_is_denied() -> TestResul
 /// expired but signals EXIT `SCOUT_UNCONFIRMED` once.
 #[test]
 fn t59_ttl_expires_the_empty_card_and_signals_the_filled_one() -> TestResult {
-    let (mut book, sb, sx) = bound_pair()?;
-    let quiet = |at| btc_1h(vec![testing(TOUCH_A, 1)?], vec![], at);
-    let fill = Extras {
-        fills: vec![FillFact {
+    // D-6 ⓑ (engine v63): the filled card's TTL counts from its hour-2 fill (signal at hour 26);
+    // the earlier arms count from its creation (hour 25). The empty card expires at hour 25 on both.
+    for from_fill in [true, false] {
+        let mut policy = policy();
+        policy.scout_ttl_from_fill = from_fill;
+        let (mut book, sb, sx) = bound_pair()?;
+        let quiet = |at| btc_1h(vec![testing(TOUCH_A, 1)?], vec![], at);
+        let fill = Extras {
+            fills: vec![FillFact {
+                card_id: sb.card_id,
+                stage: EntryStage::Scout,
+                at: hour(2),
+            }],
+            ..Extras::default()
+        };
+        let step = |book: &mut ScenarioBook,
+                    at: Ts,
+                    extras: &Extras|
+         -> Fallible<crypto_scenario::book::StepOutput> {
+            Ok(run_step_with(book, at, &quiet(at)?, extras, &policy)?)
+        };
+        step(&mut book, hour(2), &fill)?;
+        let before = step(&mut book, hour(24), &Extras::default())?;
+        assert!(
+            before.revisions.is_empty() && before.signals.is_empty(),
+            "23 closes"
+        );
+        let at_ttl = step(&mut book, hour(25), &Extras::default())?;
+        let sx_after = card_of(&at_ttl, CardKind::SX)?;
+        assert_eq!(sx_after.lifecycle, ScenarioLifecycle::Expired);
+        assert_eq!(
+            at_ttl.revisions[0].revision.cause,
+            RevisionCause::TtlElapsed { at: hour(25) }
+        );
+        assert!(last_of(&at_ttl, CardKind::SB).is_none());
+        let signalled = if from_fill {
+            assert!(at_ttl.signals.is_empty(), "the fill's TTL runs to hour 26");
+            step(&mut book, hour(26), &Extras::default())?
+        } else {
+            at_ttl
+        };
+        let decided_at = if from_fill { hour(26) } else { hour(25) };
+        let signal = CardSignal::ScoutUnconfirmed {
             card_id: sb.card_id,
-            stage: EntryStage::Scout,
-            at: hour(2),
-        }],
-        ..Extras::default()
-    };
-    run_step(&mut book, hour(2), &quiet(hour(2))?, &fill)?;
-    let before = run_step(&mut book, hour(24), &quiet(hour(24))?, &Extras::default())?;
-    assert!(
-        before.revisions.is_empty() && before.signals.is_empty(),
-        "23 closes"
-    );
-    let at_ttl = run_step(&mut book, hour(25), &quiet(hour(25))?, &Extras::default())?;
-    let sx_after = card_of(&at_ttl, CardKind::SX)?;
-    assert_eq!(sx_after.lifecycle, ScenarioLifecycle::Expired);
-    assert_eq!(
-        at_ttl.revisions[0].revision.cause,
-        RevisionCause::TtlElapsed { at: hour(25) }
-    );
-    assert!(last_of(&at_ttl, CardKind::SB).is_none());
-    let signal = CardSignal::ScoutUnconfirmed {
-        card_id: sb.card_id,
-        decided_at: hour(25),
-    };
-    assert_eq!(at_ttl.signals, vec![signal]);
-    let later = run_step(&mut book, hour(26), &quiet(hour(26))?, &Extras::default())?;
-    assert!(later.signals.is_empty(), "signalled once");
-    assert_eq!(book.read_open_card_ids(), vec![sb.card_id]);
-    assert!(book.read_card(sx.card_id)?.is_none());
+            decided_at,
+        };
+        assert_eq!(signalled.signals, vec![signal]);
+        let later = step(&mut book, hour(27), &Extras::default())?;
+        assert!(later.signals.is_empty(), "signalled once");
+        assert_eq!(book.read_open_card_ids(), vec![sb.card_id]);
+        assert!(book.read_card(sx.card_id)?.is_none());
+    }
     Ok(())
 }
 
@@ -1107,6 +1126,83 @@ fn flip_rejection_card_is_suppressed_by_the_open_breakout_campaign() -> TestResu
             evidence: None
         }
     );
+    Ok(())
+}
+
+/// The rejection bundles before the E-3 scope change: R variants only, no flip retest.
+#[derive(Debug)]
+struct NoFlipPackages;
+impl crypto_scenario::book::CardPackageSelector for NoFlipPackages {
+    fn read_stage_plan(
+        &self,
+        pin: &crypto_domain::strategy_activation::PackagePin,
+        request: &crypto_scenario::bundle::stages::PackageStageRequest<'_>,
+    ) -> Result<Vec<StagePlanEntry>, crypto_scenario::book::BookError> {
+        crypto_scenario::book::CardPackageSelector::read_stage_plan(&FixturePackages, pin, request)
+    }
+    fn select(
+        &self,
+        request: crypto_scenario::book::CardPackageRequest<'_>,
+    ) -> Result<crypto_scenario::book::CardPackageSelection, crypto_scenario::book::BookError> {
+        if matches!(request.variant, CardVariant::SbF | CardVariant::RfF) {
+            return Ok(crypto_scenario::book::CardPackageSelection::default());
+        }
+        crypto_scenario::book::CardPackageSelector::select(&FixturePackages, request)
+    }
+    fn review(
+        &self,
+        request: crypto_scenario::book::CardPackageReviewRequest<'_>,
+    ) -> Result<crypto_scenario::book::CardPackageReview, crypto_scenario::book::BookError> {
+        crypto_scenario::book::CardPackageSelector::review(&FixturePackages, request)
+    }
+    fn read_limits(
+        &self,
+        pin: &crypto_domain::strategy_activation::PackagePin,
+    ) -> Result<crypto_scenario::bundle::source::ScenarioLimits, crypto_scenario::book::BookError>
+    {
+        crypto_scenario::book::CardPackageSelector::read_limits(&FixturePackages, pin)
+    }
+}
+
+/// 2026-10-14 pre-shadow review E-3: no package trades the flip retest (SB-F). Before, the
+/// refused first card left no trace, every later event of the track was again "first since flip"
+/// and the track never had an SB card. The refused first creation is spent; the next is SB-R.
+#[test]
+fn refused_flip_retest_does_not_block_later_rejection_cards() -> TestResult {
+    let mut book = book_new();
+    let flip = crypto_domain::level::RoleChange {
+        at: hour(2),
+        from: crypto_domain::level::StructuralRole::Resistance,
+        to: crypto_domain::level::StructuralRole::Support,
+    };
+    let step = |book: &mut ScenarioBook,
+                touch,
+                episode,
+                at|
+     -> Fallible<crypto_scenario::book::StepOutput> {
+        let mut flipped = testing(touch, episode)?;
+        flipped.role_history = vec![flip];
+        let retest = on_s(LevelEventKind::Touch, LsmRow::L16, episode, Some(touch), at)?;
+        let data = StfData::new(standard_views(at)?, vec![flipped], vec![retest]);
+        Ok(run_step_selected(
+            book,
+            at,
+            &[SymbolData::btc(vec![data])],
+            &Extras::default(),
+            &policy(),
+            &[],
+            &NoFlipPackages,
+        )?)
+    };
+    let out = step(&mut book, TOUCH_A, 2, hour(3))?;
+    assert!(last_of(&out, CardKind::SB).is_none(), "SB-F has no package");
+    assert!(
+        out.funnel
+            .iter()
+            .any(|f| f.kind == CardKind::SB && f.reason == WhyNot::PackageIneligible)
+    );
+    let out = step(&mut book, TOUCH_B, 3, hour(5))?;
+    assert_eq!(card_of(&out, CardKind::SB)?.variant, CardVariant::SbR);
     Ok(())
 }
 

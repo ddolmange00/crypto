@@ -17,25 +17,30 @@ const ALL_MATURITY: [Maturity; 5] = [
     Maturity::Unknown,
 ];
 const ALL_MAP_BIAS: [MapBias; 3] = [MapBias::Up, MapBias::Down, MapBias::Neutral];
-const ALL_SOURCE: [MapBiasSource; 4] = [
+const ALL_SOURCE: [MapBiasSource; 5] = [
     MapBiasSource::D1,
     MapBiasSource::W1,
     MapBiasSource::Range,
     MapBiasSource::Transition,
+    MapBiasSource::Turn,
 ];
 const ALL_HAZARD: [Hazard; 4] = [Hazard::Low, Hazard::Rising, Hazard::High, Hazard::Confirmed];
 const ALL_KINDS: [CardKind; 4] = [CardKind::SB, CardKind::SX, CardKind::RB, CardKind::RF];
 
 /// Independent restatement of the STRATEGY §4 STATE-03 table (canon rows, not the implementation):
-/// row 1 (hazard HIGH ∨ source TRANSITION ∨ tf_conflict) beats everything; row 2 NEUTRAL; rows 3-5
+/// row 1 (hazard HIGH or CONFIRMED ∨ source TRANSITION ∨ tf_conflict) beats everything (CONFIRMED,
+/// the opposite ACCEPT after HIGH, is never weaker: 2026-10-14 pre-shadow review G-3); row 2 NEUTRAL; rows 3-5
 /// for UP; the reflected 3′-5′ for DOWN (SB↔RF, SX↔RB — lead decision 2026-09-26, `rank.rs` module
 /// doc).
 fn canon_table(input: RankInput, kind: CardKind) -> Rank {
     use CardKind::{RB, RF, SB, SX};
     use Rank::{Primary, Secondary};
 
-    if input.hazard == Hazard::High
-        || input.map_bias_source == MapBiasSource::Transition
+    if input.hazard >= Hazard::High
+        || matches!(
+            input.map_bias_source,
+            MapBiasSource::Transition | MapBiasSource::Turn
+        )
         || input.tf_conflict
     {
         return Secondary;

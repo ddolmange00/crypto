@@ -175,8 +175,18 @@ fn validate_phase(s: &LsmStateSnapshot, p: &LsmProgress) -> Result<(), LevelTrac
     )?;
     require(active || s.dwell == 0, "inactive phase carries dwell")?;
     require(
-        !matches!(s.phase, LsmPhase::Idle | LsmPhase::Approaching) || !s.pending_expire,
+        !matches!(s.phase, LsmPhase::Idle | LsmPhase::Approaching)
+            || !s.pending_expire
+            || p.expire_next_close,
         "live inactive phase carries pending expiry",
+    )?;
+    require(
+        !p.expire_next_close || s.pending_expire,
+        "a deferred expiry belongs to a pending zone",
+    )?;
+    require(
+        !p.awaiting_departure || matches!(s.phase, LsmPhase::Idle | LsmPhase::Approaching),
+        "a departure wait belongs to a live phase",
     )?;
     require(
         p.bound.is_none_or(|band| band.lo <= band.hi),

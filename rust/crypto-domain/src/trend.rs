@@ -64,6 +64,11 @@ pub enum MapBiasSource {
     Range,
     #[serde(rename = "TRANSITION")]
     Transition,
+    /// D-1 ① (2026-10-14 pre-shadow review): D1 has no direction, the bias would fall back to a
+    /// directional W1, but D1's EMA order and slope both lean against W1 — a turn D1's swing
+    /// structure has not confirmed yet. The bias is held NEUTRAL instead of W1.
+    #[serde(rename = "TURN")]
+    Turn,
 }
 
 /// Alignment tag (STATE-04). Declaration order = `AGAINST < NEUTRAL < WITH`.

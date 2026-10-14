@@ -14,15 +14,19 @@
 //! - **REPLAN**: T := the nearest blocking view of the card sTF in the trade direction
 //!   (`ViewSet`, its own ε) — beyond the accepted T after a T ACCEPT (MGMT-04 "목표 연장"), beyond
 //!   the entry band on R17 (a new blocking view inside becomes the target, an expired T gives way
-//!   to the next one); T reached and the R17 snapshot are reset. Without one (BLUE_SKY, MGMT-04)
-//!   the target stays and nothing else changes.
+//!   to the next one), both past the views the close has already left (`walk_passed_views`, the
+//!   writer's rule); T reached and the R17 snapshot are reset. Without one after an ACCEPT
+//!   (MGMT-04 BLUE_SKY) T := the virtual target, the accepted T's far edge ± the last confirmed
+//!   card-sTF leg height (the card rule, [`apply_blue_sky`]); without a confirmed leg the target
+//!   stays. R17 keeps T rather than move it behind the mark (`manage::changes` module docs).
 //! - **R17 "new blocking inside"** = a blocking view whose band lies strictly between the entry
 //!   band and T that was not there when T was set (the snapshot is taken at the first
 //!   evaluation after T is set and after every REPLAN).
 //! - **PYRAMID eligibility facts** = `CampaignBudget::evaluate_pyramid_eligibility` with the
 //!   maturity of this close's card-sTF trend, T PROVISIONAL = the T view's track in BROKEN_PROV
 //!   (no track = not provisional: PROVISIONAL is an LSM phase), the room gate at the mark
-//!   against the T the add would be priced on (① the next blocking view, ② the current T) and
+//!   against the T the add would be priced on (① the next blocking view, else the MGMT-04
+//!   BLUE_SKY virtual target; ② the current T) and
 //!   the current `E_rt` on the entry-card snapshot's cost terms, the event window, protection,
 //!   authority and the R7 latch; the continuation key names the campaign, the path and the
 //!   close. ① is read at a T ACCEPT, ② when PULLBACK_RESUME is confirmed.
@@ -36,7 +40,7 @@ use crypto_campaign::promotion::{PromoteBlock, PromotionFacts, evaluate_promotio
 use crypto_campaign::reservation::PyramidFacts;
 use crypto_domain::campaign::{Campaign, CampaignFields, CampaignLifecycle, TEvent};
 use crypto_domain::ids::{ViewId, canonical_digest};
-use crypto_domain::level::LsmPhase;
+use crypto_domain::level::{LevelEvent, LevelEventKind, LsmPhase};
 use crypto_domain::num::{Px, Qty};
 use crypto_domain::scenario::{FirstTargetRef, ZoneBand};
 use crypto_domain::symbol::Side;
@@ -50,21 +54,28 @@ use super::manage_error;
 use crate::kernel::KernelError;
 use crate::kernel::campaign::StepCampaign;
 use crate::kernel::campaign::booking::build_phase;
-use crate::kernel::state::{CampaignState, DecisionState, TargetPin};
+use crate::kernel::state::{BlueSkyTarget, CampaignState, DecisionState, TargetPin};
 use crate::kernel::symbol::SymbolLane;
 
 /// Hash tag of a PYRAMID continuation key.
 const CONTINUATION_TAG: &str = "crypto.v3.kernel.pyramid_continuation.v1";
 
 /// What the advance facts read beside the campaign.
-pub(super) struct AdvanceInputs {
+pub(super) struct AdvanceInputs<'e> {
     pub t_event: TEvent,
     pub stf_close: bool,
     pub mark: Option<Px>,
     pub pullback_resume: bool,
     /// Runner quantity the promotion rule reads (inventory less the resting TACTICAL).
     pub runner_qty: Qty,
+    /// This step's level events.
+    pub events: &'e [LevelEvent],
+    /// The card-sTF close of this evaluation, when it is one.
+    pub stf_close_px: Option<Px>,
 }
+
+/// Bound of the chained-acceptance walk (views passed in one step).
+const CHAIN_BOUND: usize = 16;
 
 /// The failed MGMT-03 conditions per PYRAMID path read in one evaluation.
 pub(super) type PyramidBlocksRead = Vec<(
@@ -75,9 +86,37 @@ pub(super) type PyramidBlocksRead = Vec<(
 /// What a PYRAMID eligibility read prices on.
 pub(crate) struct PyramidRead {
     pub mark: Px,
+    /// The price the room gate of the eligibility reads: ① its planned resting price
+    /// ([`compute_accept_retest_entry`]), ② the mark.
+    pub entry: Px,
     pub target: ZoneBand,
     pub maturity: Maturity,
     pub path: &'static str,
+}
+
+/// L-4 (2026-10-14 pre-shadow review): the price PYRAMID ① rests at before the quote and p*,
+/// `min(mark, T.hi + k·A_pin)` long / `max(mark, T.lo − k·A_pin)` short (MGMT-03 가격 ①,
+/// `pyramid.retest_offset_k`). Right after the ACCEPT the mark sits above that retest band, so a
+/// room gate at the mark under-read the room and refused adds the order price would pass.
+pub(crate) fn compute_accept_retest_entry(
+    c: &CampaignState,
+    accepted: ZoneBand,
+    mark: Px,
+    k: crypto_domain::num::Rate,
+) -> Px {
+    let Ok(buffer) = crypto_scenario::risk_geometry::compute_a_buffer(k, c.geometry.a_f64) else {
+        return mark;
+    };
+    match c.side {
+        Side::Long => accepted
+            .hi
+            .checked_add(buffer)
+            .map_or(mark, |edge| mark.min(edge)),
+        Side::Short => accepted
+            .lo
+            .checked_sub(buffer)
+            .map_or(mark, |edge| mark.max(edge)),
+    }
 }
 
 /// The management target band of `c` ([`super::facts::read_target_band`]).
@@ -125,9 +164,11 @@ fn find_blocking_beyond(
         .views
         .iter()
         .filter(|entry| entry.view.blocking)
+        // `>=` / `<=` as the writer's `select_nearest_blocking` (crypto-map targets): a view
+        // starting at the band's edge is the next one on both sides of the REPLAN contract.
         .filter(|entry| match c.side {
-            Side::Long => entry.view.lo > zone.hi,
-            Side::Short => entry.view.hi < zone.lo,
+            Side::Long => entry.view.lo >= zone.hi,
+            Side::Short => entry.view.hi <= zone.lo,
         })
         .map(|entry| {
             (
@@ -145,6 +186,22 @@ fn find_blocking_beyond(
         Side::Short => found.sort_by_key(|(_, band, _)| std::cmp::Reverse(band.hi)),
     }
     found
+}
+
+/// MGMT-04 BLUE_SKY (2026-10-14 pre-shadow review L-3): T := the virtual target `px` of an
+/// accepted T with no blocking view beyond. The accepted view's events no longer reach
+/// management (its retest and LEAVE were read as T events of a level price had left), the
+/// TACTICAL rests on `px` at the next evaluation (one APPROACH, `input`), the runner keeps its
+/// k_trail ratchet, and the R17 snapshot is retaken against `px`.
+pub(super) fn apply_blue_sky(lane: &SymbolLane<'_>, c: &mut CampaignState, px: Px) {
+    c.target = None;
+    c.mgmt.blue_sky = Some(BlueSkyTarget {
+        px,
+        approach_due: true,
+    });
+    c.mgmt.target_reached = false;
+    c.mgmt.pyramid_retest = None;
+    c.mgmt.blocking_inside = Some(snapshot_blocking_inside(lane, c));
 }
 
 /// Blocking views strictly between the entry band and T (the R17 snapshot).
@@ -168,6 +225,73 @@ pub(super) fn snapshot_blocking_inside(
 }
 
 impl StepCampaign<'_> {
+    /// The band the next management target lies beyond: `from`, moved past every next blocking view
+    /// the close `close` has already left (long `close > hi`, short `close < lo`). A level price
+    /// left behind is passed, not skipped; the writer's REPLAN check walks the same way from the same
+    /// anchor (book `select_management_targets`, the step's `last_px`). 2026-10-14 independent
+    /// review S2: a breakout through several levels left T on a passed level, and R17 regressed T to
+    /// one.
+    pub(crate) fn walk_passed_views(
+        &self,
+        lane: &SymbolLane<'_>,
+        c: &CampaignState,
+        from: ZoneBand,
+        close: Px,
+    ) -> ZoneBand {
+        let mut beyond = from;
+        for _ in 0..CHAIN_BOUND {
+            let Some(next) = self.find_target_beyond(lane, c, beyond) else {
+                break;
+            };
+            let passed = match c.side {
+                Side::Long => close > next.zone.hi,
+                Side::Short => close < next.zone.lo,
+            };
+            if !passed {
+                break;
+            }
+            beyond = next.zone;
+        }
+        beyond
+    }
+
+    /// The next blocking views beyond `accepted` that were ACCEPTED at this same close and left by
+    /// it, nearest first: the zones accepted with T (MGMT-02 한 봉 다중 관통 — the ACCEPT floor sits
+    /// on the farthest, `crypto_campaign::manage` `compute_accept_stop`).
+    pub(crate) fn read_accepted_chain(
+        &self,
+        lane: &SymbolLane<'_>,
+        c: &CampaignState,
+        events: &[LevelEvent],
+        accepted: ZoneBand,
+        close: Px,
+    ) -> Vec<ZoneBand> {
+        let mut chain = Vec::new();
+        let mut beyond = accepted;
+        for _ in 0..CHAIN_BOUND {
+            let Some(next) = self.find_target_beyond(lane, c, beyond) else {
+                break;
+            };
+            let passed = match c.side {
+                Side::Long => close > next.zone.hi,
+                Side::Short => close < next.zone.lo,
+            };
+            let accepted_now = events.iter().any(|e| {
+                e.stf == c.stf
+                    && e.view_id == next.view_id
+                    && e.kind == LevelEventKind::Accept
+                    && !e.gapped
+                    && e.available_at <= self.at
+            });
+            if !(passed && accepted_now) {
+                break;
+            }
+            beyond = next.zone;
+            chain.push(next.zone);
+        }
+        chain
+    }
+
     /// The nearest blocking view beyond `beyond` as a management target (module docs); `None` =
     /// BLUE_SKY.
     pub(crate) fn find_target_beyond(
@@ -192,7 +316,7 @@ impl StepCampaign<'_> {
         &self,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
-        inputs: &AdvanceInputs,
+        inputs: &AdvanceInputs<'_>,
     ) -> Result<Option<BTreeSet<PromoteBlock>>, KernelError> {
         let (true, Some(mark)) = (inputs.stf_close, inputs.mark) else {
             return Ok(None);
@@ -235,12 +359,14 @@ impl StepCampaign<'_> {
         read: &PyramidRead,
     ) -> Result<PyramidFacts, KernelError> {
         let (mark, target, maturity, path) = (read.mark, read.target, read.maturity, read.path);
+        let entry = read.entry;
         let protection = c
             .protection
             .ok_or_else(|| manage_error("PYRAMID facts of an unprotected campaign"))?;
         // MGMT-03 "T 비PROVISIONAL": a pinned view in BROKEN_PROV, or no pin at all while T is the
         // card's SB/RF approach-origin band (OBS-04 provisional, no view identity) — pyramids never
-        // price off a provisional target. Without a pin and with a view T1, T is the card's point.
+        // price off a provisional target. Without a pin and with a view T1, T is the card's point;
+        // a BLUE_SKY target is a measured move, not a provisional band.
         let target_provisional = match c.target {
             Some(t) => {
                 let lanes = lane.lanes();
@@ -250,6 +376,7 @@ impl StepCampaign<'_> {
                     .and_then(|l| l.lsm.read_track(t.view_id))
                     .is_some_and(|track| track.state.phase == LsmPhase::BrokenProv)
             }
+            None if c.mgmt.blue_sky.is_some() => false,
             None => matches!(c.card.targets.t1, FirstTargetRef::ApproachOrigin { .. }),
         };
         let room_passes = match self.compute_terms(lane, &c.card)? {
@@ -265,7 +392,7 @@ impl StepCampaign<'_> {
                     .gate_thresholds(management_alignment(c));
                 room_gate(
                     c.side,
-                    mark,
+                    entry,
                     protection.realtime_stop.px,
                     near,
                     &terms,
@@ -302,7 +429,7 @@ impl StepCampaign<'_> {
         state: &DecisionState,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
-        inputs: &AdvanceInputs,
+        inputs: &AdvanceInputs<'_>,
     ) -> Result<(crypto_campaign::manage::AdvanceFacts, PyramidBlocksRead), KernelError> {
         let promotion = self.evaluate_promote(lane, c, inputs)?;
         let mut facts = crypto_campaign::manage::AdvanceFacts {
@@ -318,11 +445,27 @@ impl StepCampaign<'_> {
             .read_trend_frame(lane, c, mark)
             .map_or(Maturity::Unknown, |frame| frame.maturity);
         if inputs.t_event == TEvent::Accept {
+            // PYRAMID 1 is priced on the new T: the next blocking view beyond the accepted one
+            // (past the views the close has left), else the BLUE_SKY virtual target (MGMT-03 /
+            // MGMT-04). Falling back to the accepted T itself put the target behind the mark and
+            // the room gate always failed (L-3).
+            let accepted = target_zone(c);
+            let close = inputs.stf_close_px.unwrap_or(mark);
+            let beyond = self.walk_passed_views(lane, c, accepted, close);
+            let entry = compute_accept_retest_entry(
+                c,
+                accepted,
+                mark,
+                self.config.policies.pyramid.retest_offset_k,
+            );
             let read = PyramidRead {
                 mark,
+                entry,
                 target: self
-                    .find_target_beyond(lane, c, target_zone(c))
-                    .map_or(target_zone(c), |t| t.zone),
+                    .find_target_beyond(lane, c, beyond)
+                    .map(|t| t.zone)
+                    .or_else(|| self.read_blue_sky_target(lane, c, beyond, mark))
+                    .unwrap_or(accepted),
                 maturity,
                 path: "ACCEPT",
             };
@@ -333,6 +476,7 @@ impl StepCampaign<'_> {
         if inputs.pullback_resume {
             let read = PyramidRead {
                 mark,
+                entry: mark,
                 target: target_zone(c),
                 maturity,
                 path: "PULLBACK",
@@ -356,7 +500,7 @@ impl StepCampaign<'_> {
 
     /// Takes the R17 snapshot of a campaign without one (the first evaluation after T is set).
     pub(super) fn ensure_blocking_snapshot(&self, lane: &SymbolLane<'_>, c: &mut CampaignState) {
-        if c.mgmt.blocking_inside.is_none() && c.target.is_some() {
+        if c.mgmt.blocking_inside.is_none() && (c.target.is_some() || c.mgmt.blue_sky.is_some()) {
             c.mgmt.blocking_inside = Some(snapshot_blocking_inside(lane, c));
         }
     }

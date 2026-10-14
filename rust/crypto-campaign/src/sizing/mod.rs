@@ -420,29 +420,31 @@ pub struct TouchRepegInput<'a> {
     pub terms: CostTerms,
     /// The stage order's approved risk `q_approved × u_approved` (its original grant).
     pub approved_risk: Money,
-    /// The order's current quantity; a re-peg never raises it.
-    pub current_qty: Qty,
+    /// The grant's approved quantity: the re-peg sizes within it, down when `u` widens and back
+    /// up when it narrows (2026-10-14 pre-shadow review E-6; before, the current quantity capped it
+    /// and a re-peg never raised it).
+    pub cap_qty: Qty,
     pub spec: &'a InstrumentSpec,
 }
 
 /// Result of [`size_touch_repeg`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchRepeg {
-    /// The quantity and `u(P)` at the new price: `q·u ≤ approved_risk`, `q ≤ current_qty`.
+    /// The quantity and `u(P)` at the new price: `q·u ≤ approved_risk`, `q ≤ cap_qty`.
     Sized { qty: Qty, u_px: Px },
     /// Below the venue minimums (or E not beyond the price): the stage ends (`StageRecheckFailed`).
     Skipped(StageSkip),
 }
 
-/// `q_new = floor_step(approved_risk / u(P_touch))`, capped at the current quantity (monotone, the
-/// approval covers at most its quantity), so the loss at E of a fill at the touch is at most the
+/// `q_new = floor_step(approved_risk / u(P_touch))`, capped at the approved quantity (the approval
+/// covers at most its quantity), so the loss at E of a fill at the touch is at most the
 /// approved risk; `u` is the layer-unit `u(P)` of [`compute_u_px`] (distance to E plus costs),
 /// the same unit the fill books `R_filled` with. A quantity below the venue minimums is a skip.
 pub fn size_touch_repeg(input: &TouchRepegInput<'_>) -> Result<TouchRepeg, SizingError> {
     if !is_emergency_beyond(input.side, input.limit_px, input.emergency_px) {
         return Ok(TouchRepeg::Skipped(StageSkip::EmergencyNotBeyondLimit));
     }
-    if input.approved_risk.0 <= 0 || input.current_qty.0 <= 0 {
+    if input.approved_risk.0 <= 0 || input.cap_qty.0 <= 0 {
         return Err(NumError::NotPositive {
             what: "approved risk and quantity",
         }
@@ -454,7 +456,7 @@ pub fn size_touch_repeg(input: &TouchRepegInput<'_>) -> Result<TouchRepeg, Sizin
     }
     let raw = input.approved_risk.0.div_euclid(i128::from(u_px.0));
     let raw = Qty(i64::try_from(raw).map_err(|_| NumError::OutOfRange { target: "Qty" })?);
-    match floor_stage_qty(input.spec, raw.min(input.current_qty), input.limit_px)? {
+    match floor_stage_qty(input.spec, raw.min(input.cap_qty), input.limit_px)? {
         Ok(qty) => Ok(TouchRepeg::Sized { qty, u_px }),
         Err(skip) => Ok(TouchRepeg::Skipped(skip)),
     }

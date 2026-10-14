@@ -119,6 +119,9 @@ pub(crate) struct EntryCandidate {
     pub confirm_only_carry: bool,
     /// D-53 SCOUT ladder slot of a BUILD leg ([`LadderSlot::SINGLE`] otherwise).
     pub ladder: LadderSlot,
+    /// D-8 ⓐ: the stage's entry-score expected R (e8), the first allocation key (`None` for
+    /// PYRAMID and the unscored arms).
+    pub expected_r_e8: Option<i64>,
 }
 
 /// A stage the intent builder posted, with the episode geometry of its trigger context.
@@ -138,6 +141,8 @@ pub(crate) struct PostedStage {
     /// D-73: a counter-trend CONFIRMATION whose SCOUT was withheld; opening the campaign, it
     /// carries the planned SCOUT budget once.
     pub confirm_only_carry: bool,
+    /// D-8 ⓐ: the qualified stage's entry-score expected R (e8); `None` when unscored.
+    pub expected_r_e8: Option<i64>,
 }
 
 /// An approved increase for ⑩.

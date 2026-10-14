@@ -329,7 +329,15 @@ pub fn select_targets(
     // NextZone (scalp) takes the nearest view of any grade at least the minimum reward away, but
     // never beyond that obstacle.
     let a_s = entry.view.a_s_f64;
-    let obstacle = select_rewarding_view(set, anchor, band, side, a_s, true, CONTIGUOUS_GAP_A)
+    // An overlay anchor (D-70, an indicator line) has no D-48 split: a blocking view within
+    // `CONTIGUOUS_GAP_A`·A_s of it is another structure and stays the nearest obstacle (T63;
+    // 2026-10-14 pre-shadow review G-5).
+    let contiguous_gap = if anchor.is_overlay() {
+        0.0
+    } else {
+        CONTIGUOUS_GAP_A
+    };
+    let obstacle = select_rewarding_view(set, anchor, band, side, a_s, true, contiguous_gap)
         .or_else(|| select_nearest_blocking(set, band, side, None));
     let view_t1 = match target {
         TargetRule::NearestBlocking => select_nearest_blocking(set, band, side, None),
@@ -494,7 +502,10 @@ fn select_rewarding_view(
     }
 }
 
-fn compute_blue_sky(
+/// BLUE_SKY virtual target: `anchor` far edge +/- |end - start| of the last confirmed sTF leg
+/// (module doc). Cards price T2 with it; management prices the target beyond an accepted T with
+/// it (MGMT-04).
+pub fn compute_blue_sky(
     anchor: ZoneBand,
     side: Side,
     leg: Option<ConfirmedLeg>,
@@ -549,5 +560,22 @@ pub fn select_nearer_t1(
     nearest.map(|view| NearerT1 {
         view_id: view.view_id,
         near: if side == Side::Long { view.lo } else { view.hi },
+    })
+}
+
+/// The last confirmed leg of a card-sTF reading: the last confirmed swing and the latest earlier
+/// swing of the other kind (BLUE_SKY height). `None` = no such pair yet.
+pub fn read_confirmed_leg(card: &crate::trend::TfTrend) -> Option<ConfirmedLeg> {
+    let swings = &card.structure.swings;
+    let last = swings.last()?;
+    let start = swings
+        .iter()
+        .rev()
+        .skip(1)
+        .find(|swing| swing.high != last.high)?;
+    Some(ConfirmedLeg {
+        start_px: start.price,
+        end_px: last.price,
+        confirmed_at: last.available_at,
     })
 }

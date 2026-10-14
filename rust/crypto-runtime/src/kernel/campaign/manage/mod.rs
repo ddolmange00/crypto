@@ -52,9 +52,10 @@
 //! pending from the next 1m boundary); `REARM` / an outstanding protection debt = a protection
 //! re-arm at ⑩. `PROMOTE` = the campaign-side MGMT-06 delta ([`advance`]: runner alignment WITH,
 //! PYRAMID allowed, `S` floor `T.lo − ε` through the ratchet); `REPLAN` = T := the next blocking
-//! view ([`advance`]); `PYRAMID` = a pending request planned into the entry path of the same step
-//! after the equity snapshot (`entry::pyramid`); `BUILD` is recorded in the `ManageIntent` only
-//! (the entry path posts the stage). HOLD bundles are not written.
+//! view ([`advance`]), after an ACCEPT with none beyond the MGMT-04 BLUE_SKY virtual target, and
+//! never behind the mark on R17 ([`changes`]); `PYRAMID` = a pending request planned into the
+//! entry path of the same step after the equity snapshot (`entry::pyramid`); `BUILD` is recorded
+//! in the `ManageIntent` only (the entry path posts the stage). HOLD bundles are not written.
 use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_campaign::checkpoint::CheckpointDecision;
@@ -133,6 +134,16 @@ fn record_memo(
     }
     if memo.target_reached {
         c.mgmt.target_reached = true;
+    }
+    // The BLUE_SKY APPROACH is spent by the R11 decision that read it (TACTICAL rested) or by a
+    // mark already at the virtual target; a row above R11 leaves it due for the next evaluation.
+    let spent = match memo.blue_sky_approach {
+        Some(true) => rule == ManageRule::R11,
+        Some(false) => true,
+        None => false,
+    };
+    if spent && let Some(sky) = &mut c.mgmt.blue_sky {
+        sky.approach_due = false;
     }
     let Some(evaluated) = memo.checkpoint_state else {
         return;
@@ -218,6 +229,15 @@ impl StepCampaign<'_> {
             else {
                 continue;
             };
+            if memo.stf_close
+                && let Some(c) = state.campaigns.get_mut(&campaign_id)
+            {
+                // A refused scenario change holds increases until the next card-sTF close, where
+                // management decides again (and asks again when its rule still wants the change).
+                // Before, only a later successful change lifted it, so one refusal blocked BUILD
+                // and PYRAMID for the rest of the campaign (2026-10-14 pre-shadow review M-4).
+                c.mgmt.scenario_change_refusal = None;
+            }
             self.record_package_target_events(state, lane, out, campaign_id)?;
             self.apply_package_management_input(state, lane, &memo, &mut input, work)?;
             let decision =
@@ -307,11 +327,22 @@ impl StepCampaign<'_> {
             && let Some(IncreaseKind::Pyramid(path)) = decision.increase
             && let Some(c) = state.campaigns.get(&campaign_id)
         {
-            // Read the T band before REPLAN moves it: ① rests in the accepted band.
+            // Read the T band before REPLAN moves it: ① rests in the accepted band and is gated on
+            // the target beyond the views accepted with it.
+            let accepted = advance::target_zone(c);
+            let mark = lane.read_mark_close_at(self.at);
+            let beyond = match (path, mark) {
+                (crypto_campaign::manage::PyramidPath::AcceptRetest, Some(mark)) => {
+                    let close = input.target.stf_bar.map_or(mark, |bar| bar.close);
+                    self.walk_passed_views(lane, c, accepted, close)
+                }
+                _ => accepted,
+            };
             self.pending_pyramids.push(PendingPyramid {
                 campaign_id,
                 path,
-                flipped_zone: advance::target_zone(c),
+                flipped_zone: accepted,
+                beyond,
             });
         }
         let exit_reason = decision.bundle.exit.map(|cause| cause.reason);
@@ -366,9 +397,23 @@ impl StepCampaign<'_> {
             decided_at_us: self.at.0,
         };
         match change {
-            Ok(Some(change)) => {
-                self.queue_management_change(change, payload);
+            Ok(Some(changes::ManagementChange::Request(change))) => {
+                self.queue_management_change(*change, payload);
                 Ok(())
+            }
+            Ok(Some(changes::ManagementChange::BlueSky(px))) => {
+                if let Some(c) = state.campaigns.get_mut(&campaign_id) {
+                    advance::apply_blue_sky(lane, c, px);
+                }
+                self.bump_drop("manage", "BLUE_SKY_TARGET");
+                work.push(K::ManageIntent, self.at, &payload)
+            }
+            Ok(Some(changes::ManagementChange::Keep(why))) => {
+                if let Some(c) = state.campaigns.get_mut(&campaign_id) {
+                    c.mgmt.blocking_inside = Some(advance::snapshot_blocking_inside(lane, c));
+                }
+                self.bump_drop("manage", why);
+                work.push(K::ManageIntent, self.at, &payload)
             }
             Ok(None) => work.push(K::ManageIntent, self.at, &payload),
             Err(error) => {

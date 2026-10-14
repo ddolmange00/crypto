@@ -174,6 +174,11 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     // engine v62 (D-73) counter-trend confirm-only off (the score is off too).
     policies.entry.counter_trend_confirm_only = false;
     policies.scenario.anchor_strength = false;
+    // engine v63 (D-2 ⓒ) SECONDARY size multiplier back to 0.7, (D-1 ①) no TURN bias.
+    policies.scenario.rank_mult_secondary = crypto_domain::num::Rate(70_000_000);
+    policies.trend.bias_turn = false;
+    // engine v63 (D-6 ⓑ) the SCOUT_UNCONFIRMED TTL from the card's creation.
+    policies.scenario.scout_ttl_from_fill = false;
 }
 
 /// The synthetic kernel's config (BTC spec from the MMR table, no recipes; one-leg SCOUT arm).

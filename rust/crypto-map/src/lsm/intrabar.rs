@@ -13,10 +13,21 @@ pub(super) fn apply_range_rows(
     range: &PriceRange,
     coarse: bool,
 ) -> Result<(), LsmError> {
+    if work.track.progress.expire_next_close {
+        // The zone completes its expiry at the next close (L19): no range row on it.
+        return Ok(());
+    }
     match work.track.state.phase {
         LsmPhase::Idle | LsmPhase::Approaching => {
             let rule = "an IDLE / APPROACHING zone is in the view revision in force";
             let geom = work.read_zone_geom(source)?.ok_or(input_error(rule))?;
+            if work.track.progress.awaiting_departure {
+                // G-4: born on the price — no row until a bar leaves the band.
+                if !geometry::is_range_touching(range, geom.lo, geom.hi) {
+                    work.track.progress.awaiting_departure = false;
+                }
+                return Ok(());
+            }
             apply_approach_rows(work, geom, range)
         }
         LsmPhase::Held => apply_retouch_rows(work, source, range, coarse),

@@ -72,6 +72,10 @@ pub struct TriggerSeries {
     pub m1: Series,
     pub m5: Series,
     pub m15: Series,
+    /// S-3 (2026-10-14 pre-shadow review): every finalized 15m bar of the retention window, kept
+    /// across gaps. The entry score's multi-day features read it, so one missing 1m bar no longer
+    /// blanks six days of them; the trigger grammar keeps the contiguous `m15`.
+    pub m15_history: Vec<TriggerBar>,
 }
 
 impl TriggerSeries {
@@ -90,7 +94,16 @@ impl TriggerSeries {
             m1: Series::new(),
             m5: Series::new(),
             m15: Series::new(),
+            m15_history: Vec::new(),
         })
+    }
+
+    /// The finalized 15m bars opening at or after `from`, across gaps (S-3; not a READY slice).
+    pub fn read_m15_history_from(&self, from: Ts) -> &[TriggerBar] {
+        let start = self
+            .m15_history
+            .partition_point(|bar| bar.bar.open_time < from);
+        &self.m15_history[start..]
     }
 
     /// One confirmed 1m bar; derived 5m / 15m bars closing at its close are appended.
@@ -121,7 +134,16 @@ impl TriggerSeries {
                 _ => continue,
             };
             match (record.status(), record.bar()) {
-                (BarStatus::Finalized, Some(bar)) => series.push(bar.clone())?,
+                (BarStatus::Finalized, Some(bar)) => {
+                    if record.tf() == Tf::M15 {
+                        let available_at = bar.close_time()?;
+                        self.m15_history.push(TriggerBar {
+                            bar: bar.clone(),
+                            available_at,
+                        });
+                    }
+                    series.push(bar.clone())?;
+                }
                 _ => series.mark_gap(),
             }
         }
@@ -129,6 +151,13 @@ impl TriggerSeries {
         let from = Ts(close.0 - Self::RETENTION.0);
         for series in [&mut self.m1, &mut self.m5, &mut self.m15] {
             series.trim(from);
+        }
+        // The amortized trim of `Series::trim` (only once the stale prefix is half of it).
+        let cut = self
+            .m15_history
+            .partition_point(|bar| bar.bar.open_time < from);
+        if cut > 0 && cut * 2 >= self.m15_history.len() {
+            self.m15_history.drain(..cut);
         }
         Ok(())
     }

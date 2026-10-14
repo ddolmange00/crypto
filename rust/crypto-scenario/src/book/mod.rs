@@ -129,6 +129,8 @@ pub(crate) struct BookCard {
     pub triggered_by: Option<LevelEventKey>,
     /// `SCOUT_UNCONFIRMED` already signalled (T59).
     pub scout_unconfirmed: bool,
+    /// The card's first stage fill (D-6 ⓑ: the `SCOUT_UNCONFIRMED` TTL counts from it).
+    pub first_fill_at: Option<Ts>,
     /// At most one management revision of this card per decision barrier (step ⑧).
     pub management_changed_at: Option<Ts>,
 }

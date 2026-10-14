@@ -55,6 +55,13 @@ pub struct CheckpointMemorySnapshot {
     pub due_bars: u32,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlueSkySnapshot {
+    pub px: Px,
+    pub approach_due: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManagementSnapshot {
@@ -77,6 +84,9 @@ pub struct ManagementSnapshot {
     pub blocking_inside: Option<Vec<ViewId>>,
     pub htf_flip_seen: Option<Ts>,
     pub pyramid_retest: Option<(u8, ZoneBand)>,
+    /// L-3 (2026-10-14): absent in snapshots taken before BLUE_SKY management.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blue_sky: Option<BlueSkySnapshot>,
 }
 
 impl ManagementSnapshot {
@@ -128,6 +138,10 @@ impl ManagementSnapshot {
                 .map(|set| set.iter().copied().collect()),
             htf_flip_seen: m.htf_flip_seen,
             pyramid_retest: m.pyramid_retest,
+            blue_sky: m.blue_sky.map(|b| BlueSkySnapshot {
+                px: b.px,
+                approach_due: b.approach_due,
+            }),
         }
     }
 
@@ -151,6 +165,10 @@ impl ManagementSnapshot {
             .flatten()
             .all(|s| s.len() <= limits.max_string_bytes),
             "management diagnostic string bounds",
+        )?;
+        require(
+            self.blue_sky.is_none_or(|b| b.px.0 > 0),
+            "BLUE_SKY target price",
         )?;
         Ok(ManagementMemory {
             scenario_change_refusal: self.scenario_change_refusal,
@@ -198,6 +216,10 @@ impl ManagementSnapshot {
             blocking_inside: self.blocking_inside.map(|s| s.into_iter().collect()),
             htf_flip_seen: self.htf_flip_seen,
             pyramid_retest: self.pyramid_retest,
+            blue_sky: self.blue_sky.map(|b| crate::kernel::state::BlueSkyTarget {
+                px: b.px,
+                approach_due: b.approach_due,
+            }),
         })
     }
 }

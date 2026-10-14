@@ -148,6 +148,7 @@ fn input(side: Side, permissions: ManagementPermissions) -> ManageInput {
             tactical_filled_qty: Qty(0),
             round_trip_cost_px: Px(3 * E8 / 10),
             pyramid_retest: None,
+            synthetic_approach: false,
         },
         checkpoint: CheckpointDecision::NotFired,
         advance: AdvanceFacts::default(),

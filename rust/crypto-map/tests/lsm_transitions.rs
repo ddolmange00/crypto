@@ -120,6 +120,26 @@ fn range_cases() -> Vec<Case> {
         )
         .emits(&[(LsmRow::L02, K::Touch)], Testing),
         Case {
+            setup: |t| t.progress.awaiting_departure = true,
+            check: |t, _| t.progress.awaiting_departure && t.state.geom.is_none(),
+            ..case(
+                "G-4 IDLE: an overlay born on the price stays silent while a bar touches it",
+                LsmRow::L02,
+                Idle,
+                Input::Minute(TOUCH_1M),
+            )
+        },
+        Case {
+            setup: |t| t.progress.awaiting_departure = true,
+            check: |t, _| !t.progress.awaiting_departure,
+            ..case(
+                "G-4 IDLE: a bar away from the band ends the wait, still silent",
+                LsmRow::L01,
+                Idle,
+                Input::Minute(Ohlc(9860, 9870, 9855, 9865)),
+            )
+        },
+        Case {
             setup: |t| t.progress.separated = true,
             check: |t, events| {
                 t.state.retest_count == 1
@@ -306,14 +326,44 @@ fn testing_cases() -> Vec<Case> {
         Case {
             view_present: false,
             setup: |t| t.state.pending_expire = true,
+            check: |t, _| t.progress.expire_next_close,
             ..case(
-                "L19 TESTING: pending zone expires after its result",
+                "L19 TESTING: pending zone publishes its HELD alone, expires on the next close",
                 LsmRow::L19,
                 Testing,
                 Input::Close(REJECT_CLOSE),
             )
+            .emits(&[(LsmRow::L06, K::LevelHeld)], Held)
+        },
+        Case {
+            view_present: false,
+            setup: |t| {
+                t.state.pending_expire = true;
+                t.progress.expire_next_close = true;
+            },
+            check: |t, _| !t.progress.expire_next_close,
+            ..case(
+                "L19 HELD: the deferred expiry completes on the next close",
+                LsmRow::L18,
+                Held,
+                Input::Close(REJECT_CLOSE),
+            )
+            .emits(&[(LsmRow::L18, K::LevelExpire)], Expired)
+        },
+        Case {
+            view_present: false,
+            setup: |t| {
+                t.state.pending_expire = true;
+                t.state.dwell = 11;
+            },
+            ..case(
+                "L19 TESTING: a TEST_TIMEOUT result still expires on its own close",
+                LsmRow::L09,
+                Testing,
+                Input::Close(FAR_HALF_CLOSE),
+            )
             .emits(
-                &[(LsmRow::L06, K::LevelHeld), (LsmRow::L18, K::LevelExpire)],
+                &[(LsmRow::L09, K::TestTimeout), (LsmRow::L18, K::LevelExpire)],
                 Expired,
             )
         },
@@ -916,12 +966,11 @@ fn view_id_repointed_to_a_disjoint_band_rebinds_after_the_episode() -> TestResul
     run.close(BEYOND_CLOSE)?;
     run.views = vec![entry(1, 10400, 10500, RelativePosition::Below)?];
     let accept = run.close(Ohlc(10130, 10160, 10125, 10150))?;
-    let expected = [
-        (LsmRow::L10, K::Accept),
-        (LsmRow::L10, K::RoleFlip),
-        (LsmRow::L18, K::LevelExpire),
-    ];
+    let expected = [(LsmRow::L10, K::Accept), (LsmRow::L10, K::RoleFlip)];
     assert_eq!(rows_kinds(&accept), expected);
+    // The ACCEPT acts on its own close (G-1); the re-bind and its LEVEL_EXPIRE follow on the next.
+    let rebind = run.close(Ohlc(10150, 10160, 10140, 10150))?;
+    assert_eq!(rows_kinds(&rebind), [(LsmRow::L18, K::LevelExpire)]);
     let fresh = run.state(1)?;
     assert_eq!(
         (fresh.phase, fresh.a, fresh.episode_id.0),
@@ -952,12 +1001,14 @@ fn break_fail_with_a_disjoint_view_does_not_refreeze_onto_it() -> TestResult {
     run.close(BEYOND_CLOSE)?;
     run.views = vec![entry(1, 10400, 10500, RelativePosition::Below)?];
     let fail = run.close(Ohlc(10060, 10070, 10030, 10040))?;
-    let expected = [(LsmRow::L14, K::BreakFail), (LsmRow::L18, K::LevelExpire)];
-    assert_eq!(rows_kinds(&fail), expected);
+    assert_eq!(rows_kinds(&fail), [(LsmRow::L14, K::BreakFail)]);
     assert!(
         fail.iter().all(|e| e.episode_id.0 == 1),
         "no episode re-frozen on B"
     );
+    // The BREAK_FAIL acts on its own close (G-1); the expiry and the re-bind follow on the next.
+    let expire = run.close(Ohlc(10040, 10050, 10030, 10040))?;
+    assert_eq!(rows_kinds(&expire), [(LsmRow::L18, K::LevelExpire)]);
     let fresh = run.state(1)?;
     assert_eq!(
         (fresh.phase, fresh.a, fresh.geom.is_none()),

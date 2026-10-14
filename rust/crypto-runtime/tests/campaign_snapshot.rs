@@ -4,8 +4,10 @@ use crypto_domain::ids::{CampaignId, ViewId};
 use crypto_domain::level::EpisodeGeom;
 use crypto_domain::num::Ts;
 use crypto_domain::scenario::ScenarioCard;
-use crypto_runtime::kernel::state::snapshot::{CampaignSnapshotLimits, CampaignStateSnapshot};
-use crypto_runtime::kernel::state::{CampaignState, TargetPin};
+use crypto_runtime::kernel::state::snapshot::{
+    CampaignSnapshotLimits, CampaignStateSnapshot, TargetPinSnapshot,
+};
+use crypto_runtime::kernel::state::{BlueSkyTarget, CampaignState, TargetPin};
 use crypto_shadow::protection::ProtectionSnapshotLimits;
 use kernel_fixture::*;
 
@@ -104,6 +106,64 @@ fn exact_float_and_nondefault_management_memory_survive_wire() -> Fallible<()> {
         serde_json::to_vec(&restored.capture_snapshot(Ts(SYNTH_START), limits())?)?,
         bytes
     );
+    Ok(())
+}
+
+/// L-3 (2026-10-14): the BLUE_SKY target survives the wire, is absent from snapshots that never
+/// set it (older snapshots read), and never sits beside a view pin.
+#[test]
+fn blue_sky_target_survives_wire_and_is_refused_beside_a_pin() -> Fallible<()> {
+    let (config, snapshot) = snapshot()?;
+    assert!(
+        serde_json::to_value(&snapshot)?["mgmt"]
+            .get("blue_sky")
+            .is_none()
+    );
+    let mut original = CampaignState::restore_snapshot_checked(
+        snapshot,
+        Ts(SYNTH_START),
+        &config.policies.protection,
+        limits(),
+    )?;
+    original.target = None;
+    original.mgmt.blue_sky = Some(BlueSkyTarget {
+        px: px(107.5),
+        approach_due: true,
+    });
+    let sky = original.capture_snapshot(Ts(SYNTH_START), limits())?;
+    let bytes = serde_json::to_vec(&sky)?;
+    let restored = CampaignState::restore_snapshot_checked(
+        serde_json::from_slice(&bytes)?,
+        Ts(SYNTH_START),
+        &config.policies.protection,
+        limits(),
+    )?;
+    assert_eq!(restored.mgmt, original.mgmt);
+    assert_eq!(restored.target, None);
+    let mut both = sky.clone();
+    both.target = Some(TargetPinSnapshot {
+        view_id: both.entry_view,
+        zone: original.card.anchor_zone,
+        eps: px(0.25),
+    });
+    let mut zero = sky;
+    if let Some(b) = zero.mgmt.blue_sky.as_mut() {
+        b.px = crypto_domain::num::Px(0);
+    }
+    for (bad, rule) in [
+        (both, "a view pin or a BLUE_SKY target, not both"),
+        (zero, "BLUE_SKY target price"),
+    ] {
+        let error = CampaignState::restore_snapshot_checked(
+            bad,
+            Ts(SYNTH_START),
+            &config.policies.protection,
+            limits(),
+        )
+        .err()
+        .ok_or("refused")?;
+        assert!(error.to_string().contains(rule), "{error}");
+    }
     Ok(())
 }
 

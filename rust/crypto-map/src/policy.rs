@@ -236,8 +236,9 @@ pub enum ViewWidthRule {
     /// 1.0·A_s), so a level that flipped from resistance to support a little higher is two zones;
     /// a LOW below a HIGH within `link` stays one, and so does a same-kind pair within `link`.
     /// Longer chains (anchor span > 0.5·A_s with same-side bands) and HIGH-below-LOW seams split,
-    /// which can separate the pivots of a D-45 swing cluster, so fewer views may block — the
-    /// blocking rule is unchanged, the views it reads are not.
+    /// which can separate the pivots of a D-45 swing cluster; since engine v63 the swing-cluster
+    /// test reads the core-cap part the pieces were cut from ([`BlockingScope::CorePart`], D-85),
+    /// so the split narrows zones without removing obstacles (v60~v62: fewer views blocked).
     ///
     /// Both values `# unverified initial`. `max_view_width` 1.0: a zone a trader can trade on the
     /// sTF is about one sTF ATR wide (ε, the stop buffer and the entry peg are all fractions of
@@ -253,6 +254,35 @@ pub enum ViewWidthRule {
     /// width bound `core_cap + 2·member_w + k·min_width` (k = step-6 absorptions). Kept as an arm
     /// (comparison).
     SharedStf,
+}
+
+/// `map.blocking_scope` (D-85, engine v63; 2026-10-14 pre-shadow review G-2 / D-7): the members the
+/// D-45 swing-cluster test of a view reads under the D-48 view cap.
+///
+/// D-45 was calibrated on v59 views (≈ 1 blocking view per side within ±5%, 11-day CORE5 map dump),
+/// cut from a chain at `core_cap` only. The D-48 cap then splits such a part again while its band
+/// hull is wider than `max_view_width · A_s`, so two D1 pivots of one cluster more than about
+/// 0.5·A_s apart land in two views of one pivot each and neither blocks: on 15m · 1H lanes almost
+/// only W1 swings blocked, a level that flipped from resistance to support (HIGH below LOW) always
+/// split, and T1 · T2 · room skipped to farther obstacles or BLUE_SKY.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BlockingScope {
+    /// v60~v62: the view's own members.
+    View,
+    /// Engine v63 (default): the members of the core-cap part(s) the view's members were cut from
+    /// — the v59 view D-45 was calibrated on. The cap still draws narrow zones for entries, ε and
+    /// stops; every piece of a swing-cluster part blocks. Grade stays per view. Without the cap
+    /// (`SharedStf`, `MapRaw`) a part is a view and nothing changes.
+    CorePart,
+}
+
+impl BlockingScope {
+    /// The v63 default is identified by the engine version and not serialized, so the baseline
+    /// policy bytes do not change; the v60~v62 `View` arm serializes.
+    fn is_default(&self) -> bool {
+        *self == Self::CorePart
+    }
 }
 
 impl ViewWidthRule {
@@ -340,6 +370,10 @@ pub struct MapPolicy {
     /// `SharedStf`). Applies under `zone_geometry = StfProjection` only.
     #[serde(skip_serializing_if = "ViewWidthRule::is_default")]
     pub view_width: ViewWidthRule,
+    /// `map.blocking_scope` core-cap part (D-85, engine v63; arm: v60~v62 `View`). Applies under
+    /// the D-48 view cap only.
+    #[serde(skip_serializing_if = "BlockingScope::is_default")]
+    pub blocking_scope: BlockingScope,
     /// `map.near_major` 1.0 × A_s (ENTRY-15).
     pub near_major: Rate,
     /// `map.vp_window`: 1H 168 · 4H 180 confirmed bars (SAF-11).
@@ -410,6 +444,7 @@ impl MapPolicy {
             level_scope: LevelScope::D1AndAbove,
             zone_geometry: ZoneGeometry::StfProjection,
             view_width: ViewWidthRule::D48,
+            blocking_scope: BlockingScope::CorePart,
             near_major: hundredths(100),
             vp_window: BarsPerTf {
                 mo1: None,
@@ -568,6 +603,16 @@ pub struct TrendPolicy {
     /// Failed extension: the last impulse extreme beyond the prior swing by less than 0.25 × A_s
     /// (STATE-01 ④; §12 `maturity` "실패 연장 0.25·A_s").
     pub failed_extension: Rate,
+    /// `trend.bias_turn` (D-1 ①, engine v63, 2026-10-14 pre-shadow review L-7): a W1 fallback is
+    /// held NEUTRAL (source TURN) when D1's EMA order and slope both lean against W1
+    /// ([`crate::alignment::compute_map_bias_leaning`]). `false` = the earlier arms (left out of
+    /// the serialized policy then, so their bytes stay).
+    #[serde(skip_serializing_if = "is_bias_turn_off")]
+    pub bias_turn: bool,
+}
+
+fn is_bias_turn_off(on: &bool) -> bool {
+    !*on
 }
 
 impl TrendPolicy {
@@ -600,6 +645,7 @@ impl TrendPolicy {
             late_legs: 3,
             late_leg_multiple: hundredths(200),
             failed_extension: hundredths(25),
+            bias_turn: true,
         }
     }
 }

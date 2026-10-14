@@ -54,7 +54,7 @@ fn real_registry_programs_refuse_missing_future_expired_and_exhausted_h4() -> Fa
         let assessment = selected.assessments.first().ok_or("denied trace")?;
         assert_eq!(assessment.regime.truth, truth);
         assert_eq!(assessment.regime.atoms[0].reading.issue, issue);
-        assert_eq!(assessment.package.key.version, "0.53.0");
+        assert_eq!(assessment.package.key.version, "0.54.0");
     }
     Ok(())
 }

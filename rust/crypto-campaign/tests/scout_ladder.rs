@@ -561,7 +561,7 @@ fn touch_repeg_halves_q_when_u_doubles_and_keeps_the_approved_risk() -> TestResu
         emergency_px: cents(10_000),
         terms: zero,
         approved_risk: approved,
-        current_qty: units(10),
+        cap_qty: units(10),
         spec: &spec,
     };
     assert_eq!(
@@ -582,7 +582,7 @@ fn touch_repeg_halves_q_when_u_doubles_and_keeps_the_approved_risk() -> TestResu
             qty: units(10),
             u_px: cents(500)
         },
-        "toward E: 20 units by risk, capped at the current 10"
+        "toward E: 20 units by risk, capped at the approved 10"
     );
     let tiny = TouchRepegInput {
         approved_risk: Money(1_000_000_000_000_000),

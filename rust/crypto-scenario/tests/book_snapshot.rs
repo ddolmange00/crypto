@@ -100,6 +100,8 @@ fn restored_filled_scout_signals_ttl_once_after_partner_has_expired() -> TestRes
     };
     let quiet = |at| btc_1h(vec![testing(TOUCH_A, 1)?], vec![], at);
     step_both(&mut a, &mut b, hour(2), &quiet(hour(2))?, &fill)?;
+    // D-6 ⓑ: the first fill crosses the snapshot — restored after it, b counts from it too.
+    let mut b = restored(&a, hour(2))?;
     let out = step_both(
         &mut a,
         &mut b,
@@ -107,20 +109,31 @@ fn restored_filled_scout_signals_ttl_once_after_partner_has_expired() -> TestRes
         &quiet(hour(25))?,
         &Extras::default(),
     )?;
+    assert!(
+        out.signals.is_empty(),
+        "24 closes from the hour-2 fill end at hour 26"
+    );
+    assert!(b.read_card(sx.card_id)?.is_none());
+    let out = step_both(
+        &mut a,
+        &mut b,
+        hour(26),
+        &quiet(hour(26))?,
+        &Extras::default(),
+    )?;
     assert_eq!(
         out.signals,
         vec![CardSignal::ScoutUnconfirmed {
             card_id: sb.card_id,
-            decided_at: hour(25)
+            decided_at: hour(26)
         }]
     );
-    assert!(b.read_card(sx.card_id)?.is_none());
     assert!(
         step_both(
             &mut a,
             &mut b,
-            hour(26),
-            &quiet(hour(26))?,
+            hour(27),
+            &quiet(hour(27))?,
             &Extras::default()
         )?
         .signals

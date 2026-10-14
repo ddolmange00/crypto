@@ -452,3 +452,142 @@ fn pending_source_freezes_both_sides_of_working_increases_but_preserves_protecti
     }
     Ok(())
 }
+
+/// The long already holds inventory; the short side of the same symbol still has a resting
+/// increase (both levels were ARMED, SC-CORE 「위·아래 레벨 동시 ARMED」).
+fn long_with_resting_short(
+    config: &KernelConfig,
+    kernel: &mut Kernel<'_>,
+    stale_hold: bool,
+) -> Fallible<(Option<Digest32>, tempfile::TempDir)> {
+    let mut state = long_campaign_state(
+        config,
+        &LongCampaign {
+            entry: 100.0,
+            qty: 5_000_000,
+            e_rt: 97.0,
+            s_close: None,
+            first_minute: SYNTH_START,
+        },
+    )?;
+    setup::add_campaign(&mut state, config, CampaignId(17), Side::Short, Qty(0))?;
+    let hash = if stale_hold {
+        // The short side is already flat (its stop or the net exit closed it); the hold remains.
+        state.opposite_holds.insert(Symbol::BTC);
+        assert!(state.has_terminal_source_pending(Symbol::BTC));
+        None
+    } else {
+        // The fixture order carries no granted margin source; the short campaign (cloned from
+        // the long) must not claim one either, or its removal is refused as a changed source.
+        state
+            .campaigns
+            .get_mut(&CampaignId(17))
+            .ok_or("campaign")?
+            .margin_sources = None;
+        Some(setup::add_working(
+            &mut state,
+            config,
+            CampaignId(17),
+            Side::Short,
+        )?)
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("crypto_m1_opposite_")
+        .tempdir()?;
+    kernel.restore_state(
+        state,
+        crypto_runtime::chain::HashChain::genesis(&config.run_key),
+        Some(Ts(SYNTH_START + 6 * MINUTE)),
+    );
+    kernel.replace_sink(Some(Box::new(WriterSink {
+        writer: open_ledger_writer(&dir.path().join("ledger.sqlite3"), config.run_key)?,
+        watermark: Watermark::W0,
+    })));
+    Ok((hash, dir))
+}
+
+/// 2026-10-14 pre-shadow review M-1: on a one-way account the first fill occupies the symbol.
+/// The other side's resting increase neither fills (same minute) nor keeps working (order tick);
+/// no opposite inventory, no hold, no frozen symbol.
+#[test]
+fn resting_increase_of_the_other_side_never_books_opposite_inventory() -> Fallible<()> {
+    let config = synthetic_config()?;
+    let bars = setup::bars()?;
+    let book = synthetic_book(&bars)?;
+    let mut kernel = setup::kernel(&config, &book, &bars)?;
+    let (hash, _dir) = long_with_resting_short(&config, &mut kernel, false)?;
+    let hash = hash.ok_or("working order")?;
+    // High 100.5 trades through the short's 100.0 resting price.
+    let step = bar_step(&bars[6])?;
+    let rows = kernel.step(&step.batch, &step.payloads)?;
+    assert!(
+        rows.iter()
+            .filter(|r| r.kind == K::FillObserved)
+            .all(|r| r.payload["reduce"] == true)
+    );
+    let reasons = kernel.funnel().stage_reasons();
+    assert_eq!(
+        reasons.get(&("fill".into(), "OPPOSITE_INVENTORY_NO_FILL".into())),
+        Some(&1)
+    );
+    assert_eq!(
+        reasons.get(&(
+            "fill".into(),
+            "ORDER_CANCEL:Upstream(OppositeInventory)".into()
+        )),
+        Some(&1)
+    );
+    assert_eq!(
+        kernel.state().orders[&hash].order.state(),
+        OrderState::CancelPending
+    );
+    // The next bar opens at the cancel request: it cannot fill the order and closes it.
+    let next = bar_step(&bars[7])?;
+    let rows = kernel.step(&next.batch, &next.payloads)?;
+    assert!(
+        rows.iter()
+            .filter(|r| r.kind == K::FillObserved)
+            .all(|r| r.payload["reduce"] == true)
+    );
+    assert!(rows.iter().any(|r| r.kind == K::ShadowOrderCanceled));
+    assert!(!kernel.state().orders.contains_key(&hash));
+    // The flat short campaign leaves as an orphan once its only order is gone.
+    assert!(
+        kernel
+            .state()
+            .campaigns
+            .get(&CampaignId(17))
+            .is_none_or(|c| c.inventory() == Qty(0))
+    );
+    assert!(rows.iter().all(|r| r.kind != K::ProtectionNetHeld));
+    assert!(kernel.state().opposite_holds.is_empty());
+    assert!(!kernel.state().has_terminal_source_pending(Symbol::BTC));
+    Ok(())
+}
+
+/// M-1: a hold lasts only while booked inventory sits on both sides. Before, it stayed for the
+/// rest of the run, forced the remaining side out through the net exit and froze the symbol.
+#[test]
+fn opposite_hold_is_released_once_one_side_is_flat() -> Fallible<()> {
+    let config = synthetic_config()?;
+    let bars = setup::bars()?;
+    let book = synthetic_book(&bars)?;
+    let mut kernel = setup::kernel(&config, &book, &bars)?;
+    let (_, _dir) = long_with_resting_short(&config, &mut kernel, true)?;
+    let step = bar_step(&bars[6])?;
+    let rows = kernel.step(&step.batch, &step.payloads)?;
+    assert!(kernel.state().opposite_holds.is_empty());
+    assert!(!kernel.state().has_terminal_source_pending(Symbol::BTC));
+    assert_eq!(
+        kernel
+            .funnel()
+            .stage_reasons()
+            .get(&("effect".into(), "OPPOSITE_HOLD_RELEASED".into())),
+        Some(&1)
+    );
+    assert!(
+        rows.iter()
+            .all(|r| !matches!(r.kind, K::ProtectionNetHeld | K::ProtectionNetExit))
+    );
+    Ok(())
+}

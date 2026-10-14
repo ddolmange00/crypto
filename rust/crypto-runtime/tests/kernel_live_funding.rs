@@ -248,7 +248,8 @@ fn funding_received_after_native_fallback_does_not_reselect_the_settlement() -> 
     let mut config = synthetic_config()?;
     config.genesis_at = Ts(SETTLEMENT - 5 * MINUTE);
     config.policies.context.funding = true;
-    let bars = (0..4)
+    // M-7: the fallback books 11 minutes after the settlement (two missed fundingRate polls).
+    let bars = (0..13)
         .map(|i| minute_bar(SETTLEMENT - MINUTE + i * MINUTE, 100.0, 101.0, 99.0, 100.0))
         .collect::<Fallible<Vec<_>>>()?;
     let book = synthetic_book(&bars)?;
@@ -262,15 +263,21 @@ fn funding_received_after_native_fallback_does_not_reselect_the_settlement() -> 
             symbol: Symbol::BTC,
             book: &book,
             history_start: bars[0].open_time,
-            last_close: bars[3].close_time()?,
+            last_close: bars[12].close_time()?,
             context: &context,
         }],
         None,
     )?;
-    for bar in &bars[..3] {
+    for bar in &bars[..11] {
         let step = bar_step(bar)?;
         kernel.step(&step.batch, &step.payloads)?;
     }
+    assert!(
+        !kernel.state().funding_sources.contains_key(&Symbol::BTC),
+        "no fallback before the wait (+10 min)"
+    );
+    let step = bar_step(&bars[11])?;
+    kernel.step(&step.batch, &step.payloads)?;
     let source = kernel
         .state()
         .funding_sources
@@ -282,10 +289,10 @@ fn funding_received_after_native_fallback_does_not_reselect_the_settlement() -> 
         crypto_domain::funding::FundingBasis::FallbackAssumed
     );
     let late = funding_step(
-        &bars[3],
+        &bars[12],
         Rate(-25_000),
         Dur(8 * HOUR),
-        Ts(SETTLEMENT + 130 * Dur::SECOND.0),
+        Ts(SETTLEMENT + 11 * MINUTE + 10 * Dur::SECOND.0),
         1,
     )?;
     kernel.step(&late.batch, &late.payloads)?;

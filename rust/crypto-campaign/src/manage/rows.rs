@@ -308,8 +308,14 @@ fn read_r10_blocks(scan: &Scan) -> Vec<IncreaseBlock> {
         (gates.storage_w4, IncreaseBlock::StorageW4),
         (gates.package_add_blocked, IncreaseBlock::ThesisDegrade),
         (
-            gates.package_unavailable || scan.cell == Some(MatrixCell::Unsupported),
+            (gates.package_unavailable && !gates.package_awaiting)
+                || scan.cell == Some(MatrixCell::Unsupported),
             IncreaseBlock::UnknownUnsupported,
+        ),
+        (
+            (gates.package_unavailable && gates.package_awaiting)
+                || scan.cell == Some(MatrixCell::AwaitingTactical),
+            IncreaseBlock::AwaitingObservation,
         ),
         (
             !input.fingerprint.allows_risk_increase(),
@@ -344,7 +350,11 @@ fn row_r11(scan: &mut Scan) -> RowResult {
         input.position.build,
         BuildPhase::ScoutOnly | BuildPhase::Building
     );
-    if input.target.event != TEvent::None && building && input.position.resting_increase {
+    if input.target.event != TEvent::None
+        && !input.target.synthetic_approach
+        && building
+        && input.position.resting_increase
+    {
         draft.actions.insert(A::Cancel);
     }
     Ok(Some(draft))

@@ -196,20 +196,38 @@ impl Work<'_> {
         }
     }
 
-    /// After a result transition: a pending expiry completes (L19 → EXPIRED, LEVEL_EXPIRE).
+    /// After a result transition: a pending expiry completes (L19 → EXPIRED, LEVEL_EXPIRE), at the
+    /// next close after a branch verdict (module doc, `LsmProgress::expire_next_close`).
     pub(super) fn finish_result(&mut self) -> Result<(), LsmError> {
-        if self.track.state.pending_expire {
-            self.expire()?;
+        if !self.track.state.pending_expire {
+            return Ok(());
         }
-        Ok(())
+        if self
+            .events
+            .iter()
+            .any(|event| is_branch_verdict(event.kind))
+        {
+            self.track.progress.expire_next_close = true;
+            return Ok(());
+        }
+        self.expire()
     }
 
     /// EXPIRED with LEVEL_EXPIRE, silently when the track never emitted (module doc).
     pub(super) fn expire(&mut self) -> Result<(), LsmError> {
+        self.track.progress.expire_next_close = false;
         self.end_episode(LsmPhase::Expired);
         if !self.track.progress.emitted {
             return Ok(());
         }
         self.record(LsmRow::L18, Qualifiers::default())
     }
+}
+
+/// A result the scenario book acts on (its branch events): HELD · BREAK_FAIL · ACCEPT.
+pub(super) fn is_branch_verdict(kind: LevelEventKind) -> bool {
+    matches!(
+        kind,
+        LevelEventKind::LevelHeld | LevelEventKind::BreakFail | LevelEventKind::Accept
+    )
 }

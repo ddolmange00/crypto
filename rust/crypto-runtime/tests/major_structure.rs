@@ -29,17 +29,17 @@ type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 fn bundle(id: &str) -> Fallible<CompiledBundle> {
     let mut recipes = RecipeCatalog::default();
     recipes.insert(compile_package(include_str!(
-        "../../../strategies/packages/MJR_REJECTION/1.0.0/strategy.toml"
+        "../../../strategies/packages/MJR_REJECTION/1.0.2/strategy.toml"
     ))?)?;
     recipes.insert(compile_package(include_str!(
         "../../../strategies/packages/B/1.0.0/strategy.toml"
     ))?)?;
     let source = match id {
         "MAJOR_REJECTION" => {
-            include_str!("../../../strategies/packages/MAJOR_REJECTION/1.0.15/bundle.toml")
+            include_str!("../../../strategies/packages/MAJOR_REJECTION/1.0.16/bundle.toml")
         }
         "MAJOR_ACCEPTANCE" => {
-            include_str!("../../../strategies/packages/MAJOR_ACCEPTANCE/1.0.15/bundle.toml")
+            include_str!("../../../strategies/packages/MAJOR_ACCEPTANCE/1.0.16/bundle.toml")
         }
         _ => return Err("unknown authored bundle".into()),
     };

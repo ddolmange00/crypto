@@ -57,8 +57,11 @@
 //!   are listed in `excluded` (`ExclusionReason::ViewWidthCap`) and no view widens.
 //!
 //! Its width invariant is `min_w ≤ width ≤ W_max` with no absorption allowance
-//! (`ViewScales::width_capped`), checked on every build and every snapshot restore. Grade and
-//! blocking (step 7) read the same rules on whatever members a view holds.
+//! (`ViewScales::width_capped`), checked on every build and every snapshot restore. Grade (step 7)
+//! reads the members a view holds; blocking (D-85 `map.blocking_scope = CorePart`, engine v63)
+//! reads the D-45 swing-cluster test on the core-cap part(s) those members were cut from, so the
+//! cap narrows zones without removing the obstacles D-45 was calibrated on (v60~v62 `View`: the
+//! view's own members, and split clusters stopped blocking).
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -388,17 +391,22 @@ pub fn build_zone_views(input: &ViewInput<'_>, policy: &MapPolicy) -> Result<Vie
     };
     let (members, mut excluded) = select_view_members(&scope, policy)?;
     let mut scales = scales;
-    let drafts = match policy.zone_geometry {
+    let (drafts, core) = match policy.zone_geometry {
         ZoneGeometry::StfProjection => {
             let bands = compute_band_widths(&members, input, policy, &scales)?;
-            build_drafts(members, &scales, &bands)?
+            let (drafts, core) = build_drafts(members, &scales, &bands)?;
+            (drafts, Some(core))
         }
         ZoneGeometry::MapRaw => {
             let (drafts, widest) = raw::build_raw_drafts(members, &parents, &scales)?;
             scales.max_width = widest;
-            drafts
+            (drafts, None)
         }
     };
+    // D-85: under the D-48 cap the swing-cluster test reads the core-cap parts.
+    let core = core.filter(|_| {
+        scales.width_capped && policy.blocking_scope == crate::policy::BlockingScope::CorePart
+    });
     let (drafts, capped_out) = apply_overlap_cuts(drafts, &scales)?;
     if !capped_out.is_empty() {
         let reason = ExclusionReason::ViewWidthCap;
@@ -416,7 +424,7 @@ pub fn build_zone_views(input: &ViewInput<'_>, policy: &MapPolicy) -> Result<Vie
         a_s: input.a_s,
         scales,
         mo1: input.mo1,
-        views: build_view_entries(drafts, input, &parents, policy)?,
+        views: build_view_entries(drafts, input, &parents, policy, core.as_ref())?,
         excluded,
         overlays: Vec::new(),
     };
@@ -569,12 +577,12 @@ fn compute_draft_rank(part: &[MapMember]) -> (Tf, usize, Ts, Reverse<Px>) {
 }
 
 /// Steps 3–5: single-link chains on ascending anchors (gap ≤ link), core cap (and the D-48 view
-/// cap), band hull.
+/// cap), band hull; with the core-cap parts the pieces were cut from (D-85).
 fn build_drafts(
     members: Vec<MapMember>,
     scales: &ViewScales,
     bands: &BandWidths,
-) -> Result<Vec<Draft>, ViewError> {
+) -> Result<(Vec<Draft>, CoreParts), ViewError> {
     let mut chains: Vec<Vec<MapMember>> = Vec::new();
     for member in members {
         let last = chains.last().and_then(|chain| chain.last());
@@ -585,41 +593,111 @@ fn build_drafts(
         }
     }
     let mut drafts = Vec::new();
+    let mut core = CoreParts::default();
     for chain in chains {
-        for part in apply_core_cap(chain, scales, bands)? {
-            let (lo, hi) = compute_band_hull(&part, bands)?;
-            let rank = compute_draft_rank(&part);
-            drafts.push(Draft {
-                lo,
-                hi,
-                members: part,
-                rank,
-                absorbed: 0,
-            });
+        for (part, pieces) in apply_core_cap(chain, scales, bands)? {
+            core.record(part);
+            for piece in pieces {
+                let (lo, hi) = compute_band_hull(&piece, bands)?;
+                let rank = compute_draft_rank(&piece);
+                drafts.push(Draft {
+                    lo,
+                    hi,
+                    members: piece,
+                    rank,
+                    absorbed: 0,
+                });
+            }
         }
     }
-    Ok(drafts)
+    Ok((drafts, core))
 }
 
-/// Step 4: split at the largest internal gap while the anchor span exceeds `core_cap` or, under
-/// D-48 (`scales.width_capped`), the band hull exceeds the view cap `max_width`.
+/// The core-cap parts of a build and the part of every member (D-85 `map.blocking_scope`): the
+/// v59 views D-45 swing-cluster blocking was calibrated on.
+#[derive(Debug, Default)]
+struct CoreParts {
+    parts: Vec<Vec<MapMember>>,
+    of: BTreeMap<MemberKey, usize>,
+}
+
+impl CoreParts {
+    fn record(&mut self, part: Vec<MapMember>) {
+        let id = self.parts.len();
+        for member in &part {
+            self.of.insert(member_order_key(member), id);
+        }
+        self.parts.push(part);
+    }
+
+    /// The members of the core-cap parts `members` were cut from, in member order (a member of
+    /// no recorded part stands for itself).
+    fn read_cluster(&self, members: &[MapMember]) -> Vec<MapMember> {
+        let mut ids = BTreeSet::new();
+        let mut cluster: BTreeMap<MemberKey, MapMember> = BTreeMap::new();
+        for member in members {
+            let key = member_order_key(member);
+            match self.of.get(&key) {
+                Some(id) => {
+                    ids.insert(*id);
+                }
+                None => {
+                    cluster.insert(key, *member);
+                }
+            }
+        }
+        for id in ids {
+            for member in &self.parts[id] {
+                cluster.insert(member_order_key(member), *member);
+            }
+        }
+        cluster.into_values().collect()
+    }
+}
+
+/// Step 4: split at the largest internal gap while the anchor span exceeds `core_cap` (the core
+/// parts), then, under D-48 (`scales.width_capped`), each core part while its band hull exceeds
+/// the view cap `max_width` (its pieces). A part's split depends only on its own members, so this
+/// is the partition of splitting on either test at once; returns `(core part, pieces)`, pieces and
+/// parts by first anchor.
 fn apply_core_cap(
     chain: Vec<MapMember>,
     scales: &ViewScales,
     bands: &BandWidths,
+) -> Result<Vec<(Vec<MapMember>, Vec<Vec<MapMember>>)>, ViewError> {
+    let parts = split_at_largest_gaps(chain, |part| {
+        let span = match (part.first(), part.last()) {
+            (Some(first), Some(last)) => last.anchor.0 - first.anchor.0,
+            _ => 0,
+        };
+        Ok(span > scales.core_cap.0)
+    })?;
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let pieces = split_at_largest_gaps(part.clone(), |piece| {
+            if !scales.width_capped || piece.len() <= 1 {
+                return Ok(false);
+            }
+            let (lo, hi) = compute_band_hull(piece, bands)?;
+            Ok(hi.0 - lo.0 > scales.max_width.0)
+        })?;
+        out.push((part, pieces));
+    }
+    Ok(out)
+}
+
+/// Splits `chain` at its largest internal gap (equal gaps → the lowest-priced one) while
+/// `too_big`; a one-member part is never split; parts by first anchor.
+fn split_at_largest_gaps(
+    chain: Vec<MapMember>,
+    mut too_big: impl FnMut(&[MapMember]) -> Result<bool, ViewError>,
 ) -> Result<Vec<Vec<MapMember>>, ViewError> {
     let (mut done, mut pending) = (Vec::new(), vec![chain]);
     while let Some(mut part) = pending.pop() {
-        let span = match (part.first(), part.last()) {
-            (Some(first), Some(last)) => last.anchor.0 - first.anchor.0,
-            _ => continue,
-        };
-        let mut too_wide = false;
-        if scales.width_capped && part.len() > 1 {
-            let (lo, hi) = compute_band_hull(&part, bands)?;
-            too_wide = hi.0 - lo.0 > scales.max_width.0;
+        if part.is_empty() {
+            continue;
         }
-        if span <= scales.core_cap.0 && !too_wide {
+        if part.len() == 1 || !too_big(&part)? {
             done.push(part);
             continue;
         }
@@ -807,6 +885,7 @@ fn build_view_entries(
     input: &ViewInput<'_>,
     parents: &BTreeMap<LevelId, &LevelZone>,
     policy: &MapPolicy,
+    core: Option<&CoreParts>,
 ) -> Result<Vec<ViewEntry>, ViewError> {
     let mut seen_ids: BTreeSet<ViewId> = BTreeSet::new();
     let mut entries = Vec::with_capacity(drafts.len());
@@ -828,12 +907,14 @@ fn build_view_entries(
             let rule = "one sub_index per view of a parent (anchor digest)";
             return Err(ViewError::Invariant { rule });
         }
+        let cluster = core.map(|core| core.read_cluster(&draft.members));
         let verdict_input = VerdictInput {
             stf: input.stf,
             decision_at: input.decision_at,
             lo: draft.lo,
             hi: draft.hi,
             members: &draft.members,
+            cluster: cluster.as_deref().unwrap_or(&draft.members),
             view_parent: level_id,
             parents,
             mo1: input.mo1,

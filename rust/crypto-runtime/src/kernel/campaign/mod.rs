@@ -253,6 +253,28 @@ impl<'c> StepCampaign<'c> {
                     self.bump_drop("trigger", &format!("MANAGE_INCREASE_BLOCKED:{blocks}"));
                     continue;
                 }
+                // E-4 (2026-10-14 pre-shadow review): D-58 refuses a NEW campaign here, before its
+                // trigger is consumed or its SCOUT armed (as D-61 above); refused at approval, the
+                // episode's SCOUT could not arm again. The approval keeps the same-step claims.
+                if let Some(book) = lane
+                    .book()
+                    .read_card(card_id)
+                    .map_err(|e| KernelError::Campaign(e.to_string()))?
+                    && let Some(reason) = crate::kernel::level_ban::assess_new_campaign(
+                        state,
+                        &self.config.policies.entry,
+                        crate::kernel::level_ban::NewCampaign {
+                            campaign_id: entry::campaign_id_of(card_id),
+                            symbol: book.card.symbol,
+                            side: book.card.side,
+                            level_id: book.card.view_id.level_id,
+                        },
+                        &BTreeMap::new(),
+                    )
+                {
+                    self.bump_drop("trigger", reason);
+                    continue;
+                }
                 // One candidate per posted leg (D-53 SCOUT ladder: up to `card.scout_ladder`).
                 let posted = self.evaluate_card_entry(state, lane, card_id, work)?;
                 candidates.extend(self.size_entries(state, lane, posted, equity)?);

@@ -18,8 +18,9 @@
 //!
 //! Fallback (canon): where the symbol's funding is MISSING for a settlement — the switch off (arm
 //! ⑳), no coverage, or no row for an 8h grid instant (00/08/16 UTC, `cost.funding_interval`) by
-//! `funding_grace` after it — `cost.funding_fallback` (0.01 % per interval) is booked as paid by
-//! either side (`FundingBasis::FallbackAssumed`, counted in the account lines). No other value.
+//! `FALLBACK_WAIT` (11 min, two fundingRate polls; M-7) after it — `cost.funding_fallback` (0.01 %
+//! per interval) is booked as paid by either side (`FundingBasis::FallbackAssumed`, counted in the
+//! account lines). No other value.
 //!
 //! Decisions (canon silent):
 //! - **Due rule**: per symbol the last booked instant is kept in the decision state
@@ -63,6 +64,13 @@ struct DueSettlement {
     rate_interval: Dur,
 }
 
+/// M-7 (2026-10-14 pre-shadow review): the fallback waits this long after a grid instant before it
+/// books — two fundingRate polls (every 5 min at +30 s, `live::policy` `five_minute_offset`) and a
+/// minute — so one late or missed poll is not settled at the 0.01 % fallback (`# unverified
+/// initial` 11 min). Before, it waited `funding_grace` (2 min) and the late observation was then
+/// ignored. `funding_grace` keeps its own role: one settlement within it of the last.
+const FALLBACK_WAIT: Dur = Dur(11 * Dur::MINUTE.0);
+
 /// Books every settlement due at `at` for every lane (module docs).
 pub(super) fn apply_funding_settlements(
     state: &mut DecisionState,
@@ -79,7 +87,7 @@ pub(super) fn apply_funding_settlements(
             .get(&symbol)
             .copied()
             .unwrap_or(config.genesis_at);
-        for due in collect_due(lane, config, at, last, grace) {
+        for due in collect_due(lane, config, at, last, (grace, FALLBACK_WAIT)) {
             let source = FundingSource::seal(FundingSourceFields {
                 source_id: Digest32([0; 32]),
                 run_key: config.run_key,
@@ -128,7 +136,7 @@ fn collect_due(
     config: &KernelConfig,
     at: Ts,
     last: Ts,
-    grace: Dur,
+    (grace, fallback_wait): (Dur, Dur),
 ) -> Vec<DueSettlement> {
     let is_due = |instant: Ts, last: Ts| instant.0 > last.0 + grace.0;
     let mut due = Vec::new();
@@ -157,7 +165,7 @@ fn collect_due(
     }
     let interval = config.policies.scenario.funding_interval.0.max(1);
     let mut grid = Ts((last.0 / interval + 1) * interval);
-    while grid.0 + grace.0 <= at.0 {
+    while grid.0 + fallback_wait.0 <= at.0 {
         let observed = due
             .iter()
             .any(|d| !is_due(grid, d.at) && !is_due(d.at, grid));

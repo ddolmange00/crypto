@@ -15,8 +15,8 @@
 //!   so `compute_location` gets the e8 unit as the cost divisor and only the ATR-unit rooms and
 //!   `near_major` are written. ④ maturity is evaluated without the leg-target BREAK_FAIL input (the
 //!   leg-target zone is a card fact). ⑤ hazard = the LSM phase of the view holding the defending
-//!   swing (`select_defense_view`) with `opposite_accept = false` (the direction of an ACCEPT
-//!   against the trend is not tracked here).
+//!   swing (`select_defense_view`); `opposite_accept` = the zone's last role flip is against the
+//!   trend and came after the defending swing formed (an ACCEPT through it, STATE-02).
 use crypto_domain::bar::Bar;
 use crypto_domain::level::{
     ApproachSide, HeldShape, LevelEvent, LevelEventKind, LsmPhase, LsmRow, ZoneView,
@@ -26,7 +26,7 @@ use crypto_domain::time::Tf;
 use crypto_domain::trend::{
     Direction, Hazard, Health, MapBias, MapBiasSource, Maturity, TrendContext,
 };
-use crypto_map::alignment::{MapFrame, build_map_frame};
+use crypto_map::alignment::{MapFrame, build_map_frame_leaning};
 use crypto_map::lsm::LsmBook;
 use crypto_map::lsm::LsmError;
 use crypto_map::policy::{MapPolicy, TrendPolicy};
@@ -359,8 +359,20 @@ pub fn compute_trend(
             .find(|trend| trend.tf == tf)
             .map_or(Direction::Unknown, |trend| trend.direction)
     };
-    let frame = build_map_frame(
+    // D-1 ①: the lean of D1's EMA order and slope (`trend.bias_turn`; none on the earlier arms).
+    let d1_lean = std::iter::once(&card)
+        .chain(&others)
+        .find(|trend| trend.tf == Tf::D1 && request.trend.bias_turn)
+        .and_then(|trend| {
+            crypto_map::trend::read_ema_slope_lean(
+                trend.readings.ema_fast,
+                trend.readings.ema_slow,
+                trend.readings.slope_atr_per_bar,
+            )
+        });
+    let frame = build_map_frame_leaning(
         direction_of(Tf::D1),
+        d1_lean,
         Some(direction_of(Tf::W1)),
         direction_of(Tf::H4),
     );
@@ -411,15 +423,26 @@ fn build_card_context(
         request.map,
     )?;
     let maturity = evaluate_maturity(card, location.near_major, false, request.trend)?;
-    let defense = card
-        .structure
-        .defending_swing()
-        .and_then(|swing| select_defense_view(&views, swing.price))
-        .and_then(|view_id| lsm.read_track(view_id))
-        .map(|track| DefenseZoneState {
+    // Trend side `Up` defends a support (an ACCEPT down through it flips it to RESISTANCE);
+    // `Down` mirrored.
+    let against = side.map(|side| match side {
+        crypto_map::trend::TrendSide::Up => crypto_domain::level::StructuralRole::Resistance,
+        crypto_map::trend::TrendSide::Down => crypto_domain::level::StructuralRole::Support,
+    });
+    let defense = card.structure.defending_swing().and_then(|swing| {
+        let view_id = select_defense_view(&views, swing.price)?;
+        let track = lsm.read_track(view_id)?;
+        Some(DefenseZoneState {
             phase: track.state.phase,
-            opposite_accept: false,
-        });
+            // STATE-02 `original_thesis_invalid`: an ACCEPT against the trend through the
+            // defending zone after its swing formed (the flip the ACCEPT wrote into the zone's
+            // role history). Before, this was never set and hazard CONFIRMED was unreachable
+            // (⚠-9; 2026-10-14 pre-shadow review G-3).
+            opposite_accept: track.state.role_history.last().is_some_and(|change| {
+                Some(change.to) == against && change.at >= swing.available_at
+            }),
+        })
+    });
     let hazard = evaluate_hazard(defense);
     Ok(build_trend_context(card, location, maturity, hazard, frame))
 }

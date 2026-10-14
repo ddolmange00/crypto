@@ -214,6 +214,7 @@ fn build_manage_input(event: TEvent, alignment: Alignment, set: &ArmPolicySet) -
             tactical_filled_qty: Qty(0),
             round_trip_cost_px: cents(50),
             pyramid_retest: None,
+            synthetic_approach: false,
         },
         checkpoint: CheckpointDecision::NotFired,
         advance: AdvanceFacts::default(),

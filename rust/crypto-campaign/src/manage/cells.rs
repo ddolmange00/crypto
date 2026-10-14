@@ -47,7 +47,7 @@ pub(super) fn apply_cell(scan: &Scan, cell: MatrixCell) -> RowResult {
         },
         C::BreakFail => apply_break_fail(scan)?,
         C::AlreadyFull | C::RetestBeforePromote | C::Leave => Draft::hold(ManageRule::R11, why),
-        C::Unsupported => return Ok(None),
+        C::Unsupported | C::AwaitingTactical => return Ok(None),
     };
     Ok(Some(draft))
 }

@@ -40,8 +40,8 @@ use crypto_domain::num::{Px, Ts};
 use crypto_domain::scenario::{EvidenceSource, FirstTargetRef, ZoneBand};
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::time::Tf;
-use crypto_domain::trend::{Alignment, Direction, Maturity};
-use crypto_map::alignment::{build_map_frame, evaluate_alignment};
+use crypto_domain::trend::{Alignment, Maturity};
+use crypto_map::alignment::evaluate_alignment;
 use crypto_map::producers::pivots::{ConfirmedPivot, compute_confirmed_pivots};
 use crypto_map::trend::{TrendSide, assess_trend};
 use crypto_scenario::risk_geometry::{RoomVerdict, room_gate};
@@ -65,15 +65,23 @@ pub(crate) fn management_alignment(c: &CampaignState) -> Alignment {
     c.mgmt.alignment.unwrap_or(c.alignment)
 }
 
-/// The management target band T and its ε: the pinned T1 view; without a pin (T1 is no view —
-/// the SB/RF approach-origin band of OBS-04, or a view the entry could not read) the card's own
-/// T1: the approach-origin band, else the degenerate band at `T1_near`, with the episode ε. Never
-/// the entry anchor: a rejection card's anchor lies on the stop side, so a T priced off it put a
-/// short's TACTICAL take-profit above the entry and booked a loss as `TACTICAL_TP` (ETH H4 RF
-/// 2025-06-10 04:15, `pipeline/results/session_20261012_map_hierarchy.md`).
+/// The management target band T and its ε: the pinned T1 view; after an accepted T with no
+/// blocking view beyond, the MGMT-04 BLUE_SKY virtual target as a degenerate band (L-3); without
+/// either (T1 is no view — the SB/RF approach-origin band of OBS-04, or a view the entry could not
+/// read) the card's own T1: the approach-origin band, else the degenerate band at `T1_near`, with
+/// the episode ε. Never the entry anchor: a rejection card's anchor lies on the stop side, so a T
+/// priced off it put a short's TACTICAL take-profit above the entry and booked a loss as
+/// `TACTICAL_TP` (ETH H4 RF 2025-06-10 04:15, `pipeline/results/session_20261012_map_hierarchy.md`).
 pub(crate) fn read_target_band(c: &CampaignState) -> (ZoneBand, Px) {
     if let Some(target) = c.target {
         return (target.zone, target.eps);
+    }
+    if let Some(sky) = c.mgmt.blue_sky {
+        let band = ZoneBand {
+            lo: sky.px,
+            hi: sky.px,
+        };
+        return (band, c.geometry.eps);
     }
     let targets = &c.card.targets;
     let band = match targets.t1 {
@@ -131,6 +139,7 @@ impl StepCampaign<'_> {
         let minute_open = Ts(self.at.0 - crypto_domain::num::Dur::MINUTE.0);
         Ok(GateFacts {
             package_unavailable: false,
+            package_awaiting: false,
             package_add_blocked: false,
             data_gap,
             mark_unavailable: !lane.marks.contains_key(&minute_open),
@@ -226,6 +235,34 @@ impl StepCampaign<'_> {
         c: &CampaignState,
         mark: Px,
     ) -> Option<TrendFrame> {
+        let report = self.compute_card_trend(lane, c, mark)?;
+        // A frame needs this close's D1 and 4H readings.
+        let has = |tf: Tf| report.line.readings.iter().any(|reading| reading.tf == tf);
+        if !(has(Tf::D1) && has(Tf::H4)) {
+            return None;
+        }
+        // The reading's own frame (D-1 ① lean included), never a second derivation of it.
+        let frame = crypto_map::alignment::MapFrame {
+            map_bias: report.line.map_bias,
+            map_bias_source: report.line.map_bias_source,
+            flow: report.line.flow,
+        };
+        Some(TrendFrame {
+            alignment: evaluate_alignment(c.side, &frame),
+            maturity: report
+                .context
+                .map_or(Maturity::Unknown, |context| context.maturity),
+        })
+    }
+
+    /// The card-sTF trend reading of this close against the view set in force (`None` = no view
+    /// set or no reading).
+    fn compute_card_trend(
+        &self,
+        lane: &SymbolLane<'_>,
+        c: &CampaignState,
+        mark: Px,
+    ) -> Option<crate::dump::lsm::TrendReport> {
         let lanes = lane.lanes();
         let lane_view = lanes.iter().find(|l| l.stf == c.stf)?;
         let views = lane_view.views?;
@@ -239,23 +276,24 @@ impl StepCampaign<'_> {
             close: self.at,
             trend_bars: Some(self.config.trend_bars),
         };
-        let report = compute_trend(&request, Some((views, mark)), lane_view.lsm).ok()?;
-        let direction = |tf: Tf| {
-            report
-                .line
-                .readings
-                .iter()
-                .find(|reading| reading.tf == tf)
-                .map(|reading| reading.direction)
-        };
-        let (d1, h4) = (direction(Tf::D1)?, direction(Tf::H4)?);
-        let w1 = direction(Tf::W1).filter(|d| *d != Direction::Unknown);
-        Some(TrendFrame {
-            alignment: evaluate_alignment(c.side, &build_map_frame(d1, w1, h4)),
-            maturity: report
-                .context
-                .map_or(Maturity::Unknown, |context| context.maturity),
-        })
+        compute_trend(&request, Some((views, mark)), lane_view.lsm).ok()
+    }
+
+    /// MGMT-04 BLUE_SKY beyond `beyond` (an accepted T with no blocking view past it): the card
+    /// rule's virtual target, `beyond` far edge +/- the last confirmed card-sTF leg height
+    /// (`crypto_map::targets::compute_blue_sky`), as a zero-width band. `None` = no confirmed leg
+    /// or no reading at this close: nothing is synthesized (2026-10-14 pre-shadow review L-3).
+    pub(crate) fn read_blue_sky_target(
+        &self,
+        lane: &SymbolLane<'_>,
+        c: &CampaignState,
+        beyond: ZoneBand,
+        mark: Px,
+    ) -> Option<ZoneBand> {
+        let report = self.compute_card_trend(lane, c, mark)?;
+        let leg = crypto_map::targets::read_confirmed_leg(&report.card);
+        let px = crypto_map::targets::compute_blue_sky(beyond, c.side, leg, self.at).ok()?;
+        Some(ZoneBand { lo: px, hi: px })
     }
 
     /// THESIS_DEGRADE facts at a card-sTF close (module docs); default between closes.

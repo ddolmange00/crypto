@@ -68,6 +68,10 @@ fn apply_close_rows(
     source: ZoneSource<'_>,
     range: &PriceRange,
 ) -> Result<(), LsmError> {
+    if work.track.progress.expire_next_close {
+        // L19 completion deferred from the verdict close (`Work::finish_result`).
+        return work.expire();
+    }
     let phase = work.track.state.phase;
     if source.is_absent() {
         return match phase {
@@ -110,6 +114,13 @@ fn apply_live_rows(
 ) -> Result<(), LsmError> {
     let rule = "an IDLE / APPROACHING zone is in the view revision of this close";
     let geom = work.read_zone_geom(source)?.ok_or(input_error(rule))?;
+    if work.track.progress.awaiting_departure {
+        // G-4: born on the price — no close row until a bar leaves the band.
+        if !geometry::is_range_touching(range, geom.lo, geom.hi) {
+            work.track.progress.awaiting_departure = false;
+        }
+        return Ok(());
+    }
     let a = work.track.state.a;
     let prev_near_out =
         work.track.progress.prev_stf_close.is_some_and(|prev| {

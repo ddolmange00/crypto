@@ -91,14 +91,15 @@ fn zero_exposure_sources_persist_after_latest_projection_replacement_and_recover
 #[test]
 fn late_observation_does_not_replace_the_first_assumed_selection() -> Fallible<()> {
     let config = synthetic_config()?;
-    let bars = (0..10)
+    // The fallback books at 08:11 (M-7 wait); the row admitted at 08:12 is late.
+    let bars = (0..18)
         .map(|i| minute_bar(FIRST_OPEN + i * MINUTE, 100.2, 100.4, 100.1, 100.2))
         .collect::<Fallible<Vec<_>>>()?;
     let book = synthetic_book(&bars)?;
     let context = ContextSeries {
         funding: vec![FundingPoint {
             funding_time: Ts(SETTLEMENT),
-            admitted_at: Ts(SETTLEMENT + 4 * MINUTE),
+            admitted_at: Ts(SETTLEMENT + 12 * MINUTE),
             interval: crypto_domain::num::Dur(8 * HOUR),
             rate: crypto_domain::num::Rate(-100_000),
         }],
@@ -132,7 +133,7 @@ fn late_observation_does_not_replace_the_first_assumed_selection() -> Fallible<(
     let original = original.ok_or("selection")?;
     assert_eq!(original.basis, FundingBasis::FallbackAssumed);
     assert_eq!(original.rate, config.policies.scenario.funding_fallback);
-    assert_eq!(original.decided_at, Ts(SETTLEMENT + 2 * MINUTE));
+    assert_eq!(original.decided_at, Ts(SETTLEMENT + 11 * MINUTE));
     assert_eq!(records.len(), 1);
     assert_eq!(kernel.state().funding_sources[&Symbol::BTC], original);
     Ok(())

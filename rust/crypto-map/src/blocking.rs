@@ -359,6 +359,9 @@ pub struct VerdictInput<'a> {
     pub hi: Px,
     /// View members after overlap resolution.
     pub members: &'a [MapMember],
+    /// The members the blocking test reads: `members`, or under the D-48 cap with
+    /// `map.blocking_scope = CorePart` the core-cap part(s) they were cut from (D-85).
+    pub cluster: &'a [MapMember],
     /// First-layer parent of the view anchor member.
     pub view_parent: LevelId,
     pub parents: &'a BTreeMap<LevelId, &'a LevelZone>,
@@ -394,7 +397,7 @@ pub fn evaluate_view_verdict(
     }
     let arm = policy.single_htf_pivot_blocking;
     let rule = policy.blocking_rule;
-    let own_blocking = is_own_blocking(input.members, input.stf, raw_grade, arm, rule);
+    let own_blocking = is_own_blocking(input.cluster, input.stf, raw_grade, arm, rule);
     // v58: a first-layer parent carries its producer row only; D-43 holds it to the same D1 floor.
     // D-45 reads the view's own members only (module doc).
     let parent_blocking = rule == BlockingRule::TfFloor

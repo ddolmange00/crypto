@@ -15,8 +15,9 @@
 //!   pinned at the first reservation): the entry card may have left the book by the time T is
 //!   accepted, and the pin is the identity the campaign manages under (MGMT-06).
 //! - ① rests in the flipped zone = the T band that was accepted (read before REPLAN moves T) and
-//!   is gated on the next blocking view beyond it (the replanned T); without one (BLUE_SKY) no add
-//!   (MGMT-03 "새 T 기준 net_room_r"). ② is gated on the current T.
+//!   is gated on the next blocking view beyond it (the replanned T); without one, on the BLUE_SKY
+//!   virtual target (MGMT-03 "새 T 기준 net_room_r", MGMT-04: the accepted band's far edge +/- the
+//!   last confirmed sTF leg). No confirmed leg = no add (`BLUE_SKY`). ② is gated on the current T.
 //! - Layer ids: `10 + n` for `Pyramid(n)` (BUILD layers are the stage positions); the capital
 //!   request's `stage_fraction` is the layer cap as a share of `R_filled`.
 //! - The candidate's single-leg feasibility is the combined position (every filled layer plus the
@@ -42,7 +43,9 @@ use crypto_domain::trigger::LimitPolicy;
 use super::{EntryCandidate, PyramidReservation, campaign_error};
 use crate::kernel::KernelError;
 use crate::kernel::campaign::StepCampaign;
-use crate::kernel::campaign::manage::advance::{PyramidRead, target_zone};
+use crate::kernel::campaign::manage::advance::{
+    PyramidRead, compute_accept_retest_entry, target_zone,
+};
 use crate::kernel::campaign::manage::facts::{management_alignment, target_near};
 use crate::kernel::state::{CampaignState, DecisionState};
 use crate::kernel::symbol::SymbolLane;
@@ -59,6 +62,9 @@ pub(crate) struct PendingPyramid {
     pub path: PyramidPath,
     /// ①: the accepted T band (the resting band); ②: the current T band.
     pub flipped_zone: ZoneBand,
+    /// ①: the band the next target lies beyond — `flipped_zone`, or the last view the close has
+    /// already left beyond it (`manage::advance` `walk_passed_views`); ②: `flipped_zone`.
+    pub beyond: ZoneBand,
 }
 
 impl StepCampaign<'_> {
@@ -84,15 +90,19 @@ impl StepCampaign<'_> {
         lane: &SymbolLane<'_>,
         c: &CampaignState,
         pending: &PendingPyramid,
+        mark: Px,
     ) -> Option<(Px, ZoneBand)> {
         match pending.path {
             PyramidPath::AcceptRetest => {
-                let next = self.find_target_beyond(lane, c, pending.flipped_zone)?;
-                let near = match c.side {
-                    Side::Long => next.zone.lo,
-                    Side::Short => next.zone.hi,
+                let zone = match self.find_target_beyond(lane, c, pending.beyond) {
+                    Some(next) => next.zone,
+                    None => self.read_blue_sky_target(lane, c, pending.beyond, mark)?,
                 };
-                Some((near, next.zone))
+                let near = match c.side {
+                    Side::Long => zone.lo,
+                    Side::Short => zone.hi,
+                };
+                Some((near, zone))
             }
             PyramidPath::PullbackResume => Some((target_near(c), target_zone(c))),
         }
@@ -218,7 +228,7 @@ impl StepCampaign<'_> {
             );
             return Ok(None);
         };
-        let Some((t_near, target)) = self.read_pyramid_target(lane, c, pending) else {
+        let Some((t_near, target)) = self.read_pyramid_target(lane, c, pending, mark) else {
             self.bump_drop("pyramid", "BLUE_SKY");
             self.record_input_judgment(
                 c.card_id,
@@ -236,12 +246,22 @@ impl StepCampaign<'_> {
             PyramidPath::AcceptRetest => "ACCEPT",
             PyramidPath::PullbackResume => "PULLBACK",
         };
+        let entry = match pending.path {
+            PyramidPath::AcceptRetest => compute_accept_retest_entry(
+                c,
+                pending.flipped_zone,
+                mark,
+                policies.pyramid.retest_offset_k,
+            ),
+            PyramidPath::PullbackResume => mark,
+        };
         let facts = self.build_pyramid_facts(
             state,
             lane,
             c,
             &PyramidRead {
                 mark,
+                entry,
                 target,
                 maturity,
                 path,
@@ -429,6 +449,7 @@ impl StepCampaign<'_> {
             target: c.target,
             geometry: c.geometry,
             confirm_only_carry: false,
+            expected_r_e8: None,
             pyramid: Some(PyramidReservation {
                 facts: order.facts,
                 funding: order.size.funding,

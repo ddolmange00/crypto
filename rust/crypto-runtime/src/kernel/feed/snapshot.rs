@@ -40,6 +40,9 @@ pub struct TriggerSeriesSnapshot {
     pub m1: TriggerTfSnapshot,
     pub m5: TriggerTfSnapshot,
     pub m15: TriggerTfSnapshot,
+    /// S-3 15m history across gaps; absent in older snapshots (rebuilt from `m15` then).
+    #[serde(default)]
+    pub m15_history: Vec<TriggerBarSnapshot>,
 }
 
 fn require(condition: bool, reason: &'static str) -> Result<(), KernelError> {
@@ -78,6 +81,12 @@ impl TriggerSeries {
                 )?;
             }
         }
+        for entry in &self.m15_history {
+            require(
+                entry.bar.close_time()? <= at && entry.available_at <= at,
+                "future history bar",
+            )?;
+        }
         Ok(TriggerSeriesSnapshot {
             schema_version: TRIGGER_SERIES_SNAPSHOT_VERSION,
             captured_at: at,
@@ -85,6 +94,14 @@ impl TriggerSeries {
             m1: TriggerTfSnapshot::capture(&self.m1),
             m5: TriggerTfSnapshot::capture(&self.m5),
             m15: TriggerTfSnapshot::capture(&self.m15),
+            m15_history: self
+                .m15_history
+                .iter()
+                .map(|entry| TriggerBarSnapshot {
+                    bar: entry.bar.clone().into_fields(),
+                    available_at: entry.available_at,
+                })
+                .collect(),
         })
     }
 
@@ -100,6 +117,7 @@ impl TriggerSeries {
             snapshot.m1.bars.len(),
             snapshot.m5.bars.len(),
             snapshot.m15.bars.len(),
+            snapshot.m15_history.len(),
             snapshot.aggregator.minutes.len(),
             snapshot.aggregator.pending.len(),
             snapshot.aggregator.materialized.len(),
@@ -203,6 +221,11 @@ impl TriggerSeries {
                 )?;
             }
         }
+        let m15_history = if snapshot.m15_history.is_empty() {
+            m15.bars.clone()
+        } else {
+            restore_history(snapshot.m15_history, expected.derived_series, at)?
+        };
         let aggregator = BarAggregator::restore_intraday_snapshot_checked(snapshot.aggregator)
             .map_err(|error| KernelError::Batch(error.to_string()))?;
         Ok(Self {
@@ -210,8 +233,42 @@ impl TriggerSeries {
             m1,
             m5,
             m15,
+            m15_history,
         })
     }
+}
+
+/// The S-3 15m history: finalized 15m bars of the derived series, available at their close by the
+/// barrier, in strictly increasing open time (gaps allowed).
+fn restore_history(
+    entries: Vec<TriggerBarSnapshot>,
+    owner: SeriesId,
+    at: Ts,
+) -> Result<Vec<TriggerBar>, KernelError> {
+    let mut previous_open = None;
+    let mut bars = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let bar = Bar::try_from(entry.bar)?;
+        let close = bar.close_time()?;
+        require(
+            bar.series_id == owner && bar.tf == Tf::M15 && bar.finalized,
+            "history owner/timeframe/finality",
+        )?;
+        require(
+            entry.available_at == close && close <= at,
+            "history availability or future bar",
+        )?;
+        require(
+            previous_open.is_none_or(|previous| previous < bar.open_time),
+            "history order",
+        )?;
+        previous_open = Some(bar.open_time);
+        bars.push(TriggerBar {
+            bar,
+            available_at: entry.available_at,
+        });
+    }
+    Ok(bars)
 }
 
 impl TriggerTfSnapshot {

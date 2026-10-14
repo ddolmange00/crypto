@@ -143,6 +143,21 @@ pub struct ManagementMemory {
     pub htf_flip_seen: Option<Ts>,
     /// PYRAMID ① layer resting/filled after the last T ACCEPT: `(layer, flipped zone)`.
     pub pyramid_retest: Option<(u8, ZoneBand)>,
+    /// MGMT-04 BLUE_SKY: the virtual target that replaced an accepted T with no blocking view
+    /// beyond it (`manage::changes`); `None` while T is a pinned view or the card's own T1.
+    pub blue_sky: Option<BlueSkyTarget>,
+}
+
+/// MGMT-04 BLUE_SKY virtual target of a campaign (2026-10-14 pre-shadow review L-3): the accepted
+/// T's far edge ± the last confirmed card-sTF leg height at the ACCEPT close
+/// (`crypto_map::targets::compute_blue_sky`, the card rule). It has no LSM track, so it never
+/// emits T events of its own: the TACTICAL rests on it through one APPROACH read at the next
+/// evaluation (`approach_due`), and its T1_NEAR_REJECT and "reached" read the mark and sTF bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlueSkyTarget {
+    pub px: Px,
+    /// The APPROACH that rests the TACTICAL on `px` has not been read by an R11 decision yet.
+    pub approach_due: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

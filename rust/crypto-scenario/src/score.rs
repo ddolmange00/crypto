@@ -8,8 +8,11 @@
 //! - Every feature is three-valued (−1 against / 0 neutral or unknown / +1 for); an unreadable
 //!   input is 0, never a pass.
 //! - Base rate: with every feature neutral, p = 1 / (1 + R_T1) — the symmetric random-walk chance
-//!   of reaching a target R_T1 stop-distances away before the stop — so the expected R is 0 and
-//!   only the features move it. R_T1 is the card's net room (costs already deducted).
+//!   of reaching a target R_T1 stop-distances away before the stop. Earlier arms read R_T1 as the
+//!   card's net room (costs deducted), so a neutral setup's expected R was 0. `gross_base_odds`
+//!   (D-3 ⓐ, engine v63, 2026-10-14 pre-shadow review S-1) reads the gross distance ratio for the
+//!   odds and keeps the net room for the payoff: a neutral setup's expected R is its cost
+//!   (negative) and only positive evidence lifts it over the gate.
 //! - Pure and deterministic over its inputs; available-at discipline is the caller's (every bar
 //!   read here closed by the decision).
 use serde::Serialize;
@@ -18,7 +21,7 @@ use crypto_domain::num::{Px, Rate, Ts};
 use crypto_domain::scenario::{AnchorStrength, CardKind, CardVariant};
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::time::Tf;
-use crypto_domain::trend::{Alignment, Direction, MapBias};
+use crypto_domain::trend::{Alignment, Direction, MapBias, MapBiasSource};
 use crypto_domain::trigger::TriggerEventKind;
 
 use crate::trigger::TriggerBar;
@@ -146,6 +149,20 @@ pub struct ScorePolicy {
     /// D-72 thresholds.
     #[serde(skip_serializing_if = "IndicatorThresholds::is_initial")]
     pub indicator_thresholds: IndicatorThresholds,
+    /// `entry.score_gross_odds` (D-3 ⓐ, engine v63): base odds on the gross distance ratio, payoff
+    /// on the net room (module docs). `false` = the earlier arms (odds on the net room).
+    #[serde(skip_serializing_if = "is_off")]
+    pub gross_base_odds: bool,
+    /// `entry.score_counter_trend_plain` (D-4 ⓐⓑ, engine v63, S-5): CounterTrend reads no regime
+    /// multiplier, and its with-bias / against-flow case (D-59 second condition) no trend credit.
+    /// `false` = the earlier arms.
+    #[serde(skip_serializing_if = "is_off")]
+    pub counter_trend_plain: bool,
+    /// `entry.score_turn_plain` (D-1 companion, engine v63): under a TURN-sourced NEUTRAL bias no
+    /// regime multiplier applies (not the RANGE row), and an entry against the 4H flow gets no
+    /// overextended credit. `false` = the earlier arms.
+    #[serde(skip_serializing_if = "is_off")]
+    pub turn_plain: bool,
 }
 
 fn is_off(on: &bool) -> bool {
@@ -256,6 +273,9 @@ impl ScorePolicy {
         indicators: false,
         indicator_weights: IndicatorPlaybookWeights::ZERO,
         indicator_thresholds: IndicatorThresholds::INITIAL,
+        gross_base_odds: false,
+        counter_trend_plain: false,
+        turn_plain: false,
     };
 
     /// D-63 (engine v61, `# unverified initial`): the V60 priors with the tiers low < 0.10R ×0.5 ·
@@ -354,6 +374,15 @@ impl ScorePolicy {
         indicators: true,
         indicator_weights: IndicatorPlaybookWeights::V62,
         ..ScorePolicy::V61
+    };
+
+    /// Engine v63 (2026-10-14 pre-shadow review, 정민님 "권고대로 전부 승인"): V62 plus D-3 ⓐ gross
+    /// base odds, D-4 ⓐⓑ plain counter-trend and the D-1 companion under a TURN bias.
+    pub const V63: ScorePolicy = ScorePolicy {
+        gross_base_odds: true,
+        counter_trend_plain: true,
+        turn_plain: true,
+        ..ScorePolicy::V62
     };
 
     /// The v59 arm: no score layer (every tier reads Base ×1.0).
@@ -526,6 +555,8 @@ pub struct ScoreInput<'a> {
     pub alignment: Option<Alignment>,
     /// D1-led `map_bias` of the card's lane (W1 fallback, STATE-03).
     pub map_bias: Option<MapBias>,
+    /// Its source; TURN = a W1 fallback held NEUTRAL by D-1 ① (`turn_plain` reads it).
+    pub map_bias_source: Option<MapBiasSource>,
     /// 4H `flow` of the card's lane (STATE-03, D-59).
     pub flow: Option<Direction>,
     pub trigger: TriggerEventKind,
@@ -534,6 +565,9 @@ pub struct ScoreInput<'a> {
     pub zone_hi: Px,
     /// Net room to T1 in R (card gate, costs deducted).
     pub net_room_r: Rate,
+    /// Gross distance ratio to T1 (target ÷ |entry − E| before costs, card gate; D-3 ⓐ). `None` =
+    /// the net room stands in for the odds.
+    pub gross_room_r: Option<Rate>,
     /// ATR14 of 15m bars (`TriggerFeed::atr_15m_f64`).
     pub atr_15m: Option<f64>,
     /// Closed 15m bars, ascending, covering at least the last 6 days when available.
@@ -632,6 +666,25 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
         features.indicators =
             read_indicator_features(&input.indicators, input.side, &policy.indicator_thresholds);
     }
+    let card_bias = match input.side {
+        Side::Long => MapBias::Up,
+        Side::Short => MapBias::Down,
+    };
+    let flow_against = matches!(
+        (input.side, input.flow),
+        (Side::Long, Some(Direction::Down)) | (Side::Short, Some(Direction::Up))
+    );
+    // D-1 companion: under a TURN bias (a W1 fallback held NEUTRAL) an entry against the 4H flow is
+    // not a "reversal after a stretch" (2026-10-14 pre-shadow review S-5).
+    let turn = policy.turn_plain && input.map_bias_source == Some(MapBiasSource::Turn);
+    if turn && flow_against && features.overextended > 0 {
+        features.overextended = 0;
+    }
+    // D-4 ⓑ: the D-59 second condition (card = bias, 4H flow against) earns no trend credit.
+    let counter_trend_plain = policy.counter_trend_plain && playbook == Playbook::CounterTrend;
+    if counter_trend_plain && input.map_bias == Some(card_bias) {
+        features.trend = 0;
+    }
     let regime = evaluate_regime(
         features.high_vol > 0,
         input.dvol_change_24h,
@@ -639,7 +692,9 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
         input.flow,
         &policy.dvol,
     );
-    let multipliers = if policy.regime {
+    // D-4 ⓐ · D-1 companion: CounterTrend and a TURN bias read no regime multiplier (a TURN bias
+    // would otherwise take the RANGE row: trend ×0.5 · overextended ×1.5).
+    let multipliers = if policy.regime && !turn && !counter_trend_plain {
         policy.regime_multipliers.read(regime, playbook)
     } else {
         &UNIT_MULTIPLIERS
@@ -650,7 +705,10 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
             .indicator_weights
             .read(playbook)
             .compute_tilt(&features.indicators);
-    let (p_e8, expected_r_e8) = compute_logistic(input.net_room_r, tilt);
+    let (p_e8, expected_r_e8) = match input.gross_room_r.filter(|_| policy.gross_base_odds) {
+        Some(gross) => compute_logistic_gross(gross, input.net_room_r, tilt),
+        None => compute_logistic(input.net_room_r, tilt),
+    };
     let tier = policy.read_tier(expected_r_e8);
     ScoreReading {
         playbook,
@@ -719,6 +777,26 @@ pub fn compute_logistic(net_room_r: Rate, tilt: i32) -> (i64, i64) {
     let denominator = room + e_t;
     let p_e8 = round_div(e_t * e8, denominator);
     let expected = round_div(e_t * (room + s), denominator) - s;
+    let expected_r_e8 = round_div(expected, s / e8);
+    (
+        i64::try_from(p_e8).unwrap_or(i64::MAX),
+        i64::try_from(expected_r_e8).unwrap_or(i64::MAX),
+    )
+}
+
+/// D-3 ⓐ (engine v63): odds on the gross distance ratio, payoff on the net room (module docs):
+/// `p = e^t / (R_gross + e^t)` — at t = 0 the driftless chance of T before E — and expected R
+/// `= p·(R_net + 1) − 1`, so a neutral setup reads `(R_net − R_gross) / (1 + R_gross) < 0`, its
+/// costs. Integer fixed point as [`compute_logistic`] (which is this with `R_gross = R_net`).
+pub fn compute_logistic_gross(gross_room_r: Rate, net_room_r: Rate, tilt: i32) -> (i64, i64) {
+    let s = LOGIT_SCALE;
+    let e8 = i128::from(crypto_domain::num::E8);
+    let gross = i128::from(gross_room_r.0.max(0)) * (s / e8);
+    let net = i128::from(net_room_r.0.max(0)) * (s / e8);
+    let e_t = compute_exp_hundredths(tilt);
+    let denominator = gross + e_t;
+    let p_e8 = round_div(e_t * e8, denominator);
+    let expected = round_div(e_t * (net + s), denominator) - s;
     let expected_r_e8 = round_div(expected, s / e8);
     (
         i64::try_from(p_e8).unwrap_or(i64::MAX),

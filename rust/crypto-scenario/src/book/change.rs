@@ -278,28 +278,47 @@ fn select_management_targets(
     let Some(wanted) = request.requested_policy_delta.target_view else {
         return Ok(entry.card.targets);
     };
-    let anchor = event
-        .filter(|e| e.kind == LevelEventKind::Accept)
-        .map_or(entry.card.view_id, |e| e.view_id);
-    // Management promotes the runner toward the strong structure: the next blocking view (D-51
-    // keeps the scalp T1 at creation and repricing only).
-    let selected = select_targets(
-        stf.views,
-        anchor,
-        entry.card.kind,
-        None,
-        stf.leg,
-        rule,
-        crypto_map::targets::TargetRule::NextBlocking,
-    )?;
-    let near = stop_outward(selected.t1_near, symbol.tick, entry.card.side)?;
-    let targets = build_card_targets(&selected, near);
-    if targets.t1 != (FirstTargetRef::View { view_id: wanted }) {
-        return Err(input_error(
-            "management target is the nearest blocking view, never a skipped level",
-        ));
+    let accept = event.filter(|e| e.kind == LevelEventKind::Accept);
+    let mut anchor = accept.map_or(entry.card.view_id, |e| e.view_id);
+    // A blocking view the step's close has already left is passed, not skipped: the target walks
+    // past it (T ACCEPT and R17 alike; the kernel's `walk_passed_views`). 2026-10-14 independent
+    // review S2 — a multi-level breakout left the target on a level price had left, and R17
+    // regressed to one. Bounded by the view count.
+    for _ in 0..=stf.views.views.len() {
+        // Management promotes the runner toward the strong structure: the next blocking view (D-51
+        // keeps the scalp T1 at creation and repricing only).
+        let selected = select_targets(
+            stf.views,
+            anchor,
+            entry.card.kind,
+            None,
+            stf.leg,
+            rule,
+            crypto_map::targets::TargetRule::NextBlocking,
+        )?;
+        let near = stop_outward(selected.t1_near, symbol.tick, entry.card.side)?;
+        let targets = build_card_targets(&selected, near);
+        let FirstTargetRef::View { view_id } = targets.t1 else {
+            break;
+        };
+        if view_id == wanted {
+            return Ok(targets);
+        }
+        let passed = stf
+            .views
+            .read_view(view_id)
+            .is_some_and(|entry_view| match entry.card.side {
+                Side::Long => stf.last_px > entry_view.view.hi,
+                Side::Short => stf.last_px < entry_view.view.lo,
+            });
+        if !passed {
+            break;
+        }
+        anchor = view_id;
     }
-    Ok(targets)
+    Err(input_error(
+        "management target is the nearest blocking view, never a skipped level",
+    ))
 }
 
 fn build_management_gate(

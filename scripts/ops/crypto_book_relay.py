@@ -25,10 +25,17 @@ URL = "wss://fstream.binance.com/stream?streams=" + "/".join(f"{s.lower()}usdt@d
 MIN_WRITE_S = 0.45
 
 
-def write_atomic(path: Path, obj) -> None:
+def write_atomic(path: Path, obj) -> bool:
+    """tmp + replace. Windows refuses the replace (WinError 5) while the desk server has the file
+    open; that frame is skipped and the next one (>= MIN_WRITE_S later) writes. Before, the error
+    ended the stream and reconnected it (`crypto_book_relay.log`, several times a day)."""
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except PermissionError:
+        return False
+    return True
 
 
 async def run() -> None:
@@ -49,10 +56,10 @@ async def run() -> None:
                     now = time.time()
                     if now - last.get(sym, 0) < MIN_WRITE_S:
                         continue
-                    last[sym] = now
-                    write_atomic(OUT / f"{sym}.json", {"s": sym, "E": data.get("E"), "T": data.get("T"), "at": now,
-                                                       "b": [[float(p), float(q)] for p, q in data.get("b", [])],
-                                                       "a": [[float(p), float(q)] for p, q in data.get("a", [])]})
+                    if write_atomic(OUT / f"{sym}.json", {"s": sym, "E": data.get("E"), "T": data.get("T"), "at": now,
+                                                          "b": [[float(p), float(q)] for p, q in data.get("b", [])],
+                                                          "a": [[float(p), float(q)] for p, q in data.get("a", [])]}):
+                        last[sym] = now
         except Exception as error:  # noqa: BLE001 — reconnect on any stream failure, log the reason
             print(f"{time.strftime('%H:%M:%S')} stream lost: {type(error).__name__}: {str(error)[:160]}; retry in {backoff:.0f}s", flush=True)
             await asyncio.sleep(backoff)

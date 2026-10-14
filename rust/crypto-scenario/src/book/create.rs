@@ -308,6 +308,14 @@ impl ScenarioBook {
             },
         )?;
         let Some(binding) = binding else {
+            if matches!(variant, CardVariant::SbF | CardVariant::RfF) {
+                // The first card after a ROLE_FLIP found no package that trades the flip retest.
+                // That first creation is spent: later cards of the track are R. Before, nothing was
+                // recorded, every later event was again "first since flip" and the track never
+                // had a card of the kind until it ended (2026-10-14 pre-shadow review E-3).
+                self.last_created
+                    .insert((event.track_id, kind), ctx.input.decision_at);
+            }
             return Self::reject(ctx, event, symbol, kind, WhyNot::PackageIneligible, None);
         };
         if binding.pin.config_hash != ctx.input.config_hash {
@@ -603,6 +611,7 @@ impl ScenarioBook {
             filled: Default::default(),
             triggered_by: None,
             scout_unconfirmed: false,
+            first_fill_at: None,
             management_changed_at: None,
         };
         self.cards.insert(card_id, entry);

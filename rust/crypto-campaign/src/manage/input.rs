@@ -146,6 +146,9 @@ pub struct ThesisFacts {
 pub struct GateFacts {
     /// Missing/invalid pinned management consumer; R10 UNKNOWN_UNSUPPORTED, protection continues.
     pub package_unavailable: bool,
+    /// `package_unavailable` only because the required axes have not seen the first card-sTF
+    /// close after the fill: R10 `AWAITING_OBSERVATION` instead (M-3). Filled by: runtime.
+    pub package_awaiting: bool,
     /// Validated package soft/add or hard/emergency axes may only restrict increases.
     pub package_add_blocked: bool,
     /// DATA_GAP (capability MISSING for the symbol). Filled by: runtime capability mask.
@@ -178,7 +181,8 @@ pub struct TargetFacts {
     pub eps: Px,
     /// `A_pin` of the campaign (statistic). Filled by: campaign pin.
     pub a_pin_f64: f64,
-    /// Other zones accepted by the same bar (MGMT-02 한 봉 다중 관통). Filled by: crypto-map LSM.
+    /// Other zones accepted by the same bar (MGMT-02 한 봉 다중 관통). Filled by: runtime — the
+    /// next blocking views ACCEPTED at the same close and left by it (crypto-map LSM events).
     pub also_accepted: Vec<ZoneBand>,
     /// Confirmed sTF bar of this evaluation (near-reject sell floor). Filled by: crypto-data.
     pub stf_bar: Option<StfBar>,
@@ -192,6 +196,11 @@ pub struct TargetFacts {
     pub round_trip_cost_px: Px,
     /// The filled PYRAMID ① layer on the retest bar after ACCEPT; `None` = no such layer.
     pub pyramid_retest: Option<RetestLayer>,
+    /// `event` is the APPROACH the runtime reads for a MGMT-04 BLUE_SKY virtual target (no LSM
+    /// track): it rests the TACTICAL and nothing else — R11 keeps the resting increases a real T
+    /// event recalls (it comes the minute after the ACCEPT that posted the PYRAMID ① layer;
+    /// 2026-10-14 L-3). Filled by: runtime.
+    pub synthetic_approach: bool,
 }
 
 /// Confirmed sTF bar prices.

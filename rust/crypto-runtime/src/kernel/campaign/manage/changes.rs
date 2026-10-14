@@ -1,4 +1,16 @@
 //! One bounded management request pass after the common decisions, before new risk allocation.
+//!
+//! Campaign-local outcomes (no writer request; the REPLAN contract names a target view):
+//! - MGMT-04 BLUE_SKY: a REPLAN after a T ACCEPT with no blocking view beyond sets the virtual
+//!   target (`super::advance::apply_blue_sky`); PROMOTE carries it to its answer.
+//! - The next target (T ACCEPT and R17 REPLAN) is the nearest blocking view beyond the accepted T
+//!   or the entry band past every view the close has already left: a level price left behind is
+//!   passed, not skipped — the writer's check walks the same way (book
+//!   `select_management_targets`). Before, R17 regressed T to such a level (a TACTICAL priced there
+//!   sat through the market, T1_NEAR_REJECT read a level behind price) and a multi-level breakout
+//!   left T on one (2026-10-14 L-3 follow-up, independent review S2).
+//! - R17 keeps T and retakes the R17 snapshot when that view is the current T or the close is
+//!   inside it, so the same new view does not fire again.
 use std::collections::BTreeMap;
 
 use crypto_campaign::manage::{ManageDecision, ManageInput};
@@ -8,13 +20,17 @@ use crypto_campaign::promotion::{
 use crypto_domain::campaign::{Campaign, ManageAction, ManageRule};
 use crypto_domain::ids::{CampaignId, CardId, Revision};
 use crypto_domain::level::LevelEventKind;
+use crypto_domain::num::Px;
 use crypto_domain::scenario::{
     RevisionCause, ScenarioChangeRequest, ScenarioRevisionKind, ZoneBand,
 };
+use crypto_domain::symbol::Side;
 use crypto_domain::transition::DurableTransitionKind as K;
 use crypto_map::lsm::geometry::compute_zone_eps;
 
-use super::advance::{build_domain_campaign, snapshot_blocking_inside, target_zone};
+use super::advance::{
+    apply_blue_sky, build_domain_campaign, snapshot_blocking_inside, target_zone,
+};
 use super::manage_error;
 use crate::kernel::campaign::StepCampaign;
 use crate::kernel::payload::ManagePayload;
@@ -27,6 +43,9 @@ pub(crate) struct PendingScenarioChange {
     pub campaign: Campaign,
     pub request: ScenarioChangeRequest,
     pub target: Option<TargetPin>,
+    /// PROMOTE after an ACCEPT with no blocking view beyond: the BLUE_SKY target applied with the
+    /// answer.
+    pub blue_sky: Option<Px>,
     pub payload: ManagePayload,
 }
 
@@ -34,6 +53,17 @@ pub(super) struct ProposedChange {
     campaign: Campaign,
     request: ScenarioChangeRequest,
     target: Option<TargetPin>,
+    blue_sky: Option<Px>,
+}
+
+/// What a PROMOTE/REPLAN decision changes (module docs).
+pub(super) enum ManagementChange {
+    /// A writer request: PROMOTE, or REPLAN onto the next blocking view.
+    Request(Box<ProposedChange>),
+    /// MGMT-04 BLUE_SKY after a T ACCEPT: T := this virtual target, campaign-local.
+    BlueSky(Px),
+    /// REPLAN keeps T and retakes the R17 snapshot; the funnel reason.
+    Keep(&'static str),
 }
 
 impl StepCampaign<'_> {
@@ -88,7 +118,7 @@ impl StepCampaign<'_> {
         campaign_id: CampaignId,
         input: &ManageInput,
         decision: &ManageDecision,
-    ) -> Result<Option<ProposedChange>, KernelError> {
+    ) -> Result<Option<ManagementChange>, KernelError> {
         let c = state
             .campaigns
             .get(&campaign_id)
@@ -103,7 +133,10 @@ impl StepCampaign<'_> {
             .ok_or_else(|| manage_error("change mark"))?;
         let campaign = build_domain_campaign(c, mark)?;
         let after_accept = decision.bundle.rule != ManageRule::R17;
-        let beyond = if after_accept {
+        // The close the walk and the R17 test read (the writer reads the step's `last_px`, the same
+        // close at a card-sTF close).
+        let close = input.target.stf_bar.map_or(mark, |bar| bar.close);
+        let from = if after_accept {
             target_zone(c)
         } else {
             ZoneBand {
@@ -111,9 +144,16 @@ impl StepCampaign<'_> {
                 hi: c.geometry.hi,
             }
         };
+        // Past the views the close has already left: passed, not skipped (the writer's rule).
+        let beyond = self.walk_passed_views(lane, c, from, close);
         let target = replan
             .then(|| self.find_target_beyond(lane, c, beyond))
             .flatten();
+        // MGMT-04 BLUE_SKY: no blocking view beyond the accepted T (module docs).
+        let blue_sky = (replan && after_accept && target.is_none())
+            .then(|| self.read_blue_sky_target(lane, c, beyond, mark))
+            .flatten()
+            .map(|band| band.lo);
         let event = c.target.and_then(|t| {
             out.events.iter().rev().find(|e| {
                 e.stf == c.stf
@@ -173,8 +213,25 @@ impl StepCampaign<'_> {
             .map_err(manage_error)?
         } else {
             let Some(target) = target else {
-                return Ok(None);
+                return Ok(match (after_accept, blue_sky) {
+                    (true, Some(px)) => Some(ManagementChange::BlueSky(px)),
+                    (true, None) => Some(ManagementChange::Keep("BLUE_SKY_NO_LEG")),
+                    (false, _) => None,
+                });
             };
+            if !after_accept {
+                if c.target.is_some_and(|t| t.view_id == target.view_id) {
+                    return Ok(Some(ManagementChange::Keep("R17_SAME_TARGET")));
+                }
+                // Not past it but not ahead either (the close inside it): T stays.
+                let ahead = match c.side {
+                    Side::Long => target.zone.lo > close,
+                    Side::Short => target.zone.hi < close,
+                };
+                if !ahead {
+                    return Ok(Some(ManagementChange::Keep("R17_TARGET_AT_PRICE")));
+                }
+            }
             let cause = event.map_or(
                 RevisionCause::MapRevision {
                     map_revision: Revision(lane.map_revision()),
@@ -183,11 +240,12 @@ impl StepCampaign<'_> {
             );
             build_replan_request(&campaign, cause, target.view_id)
         };
-        Ok(Some(ProposedChange {
+        Ok(Some(ManagementChange::Request(Box::new(ProposedChange {
             campaign,
             request,
             target,
-        }))
+            blue_sky,
+        }))))
     }
 
     pub(super) fn queue_management_change(
@@ -200,6 +258,7 @@ impl StepCampaign<'_> {
             campaign: change.campaign,
             request: change.request,
             target: change.target,
+            blue_sky: change.blue_sky,
             payload,
         });
     }
@@ -263,11 +322,16 @@ impl StepCampaign<'_> {
                     }
                     if let Some(target) = pending.target {
                         c.target = Some(target);
+                        c.mgmt.blue_sky = None;
                         c.mgmt.target_reached = false;
                         c.mgmt.pyramid_retest = None;
                         if let Some(lane) = lanes.iter().find(|l| l.symbol() == c.symbol) {
                             c.mgmt.blocking_inside = Some(snapshot_blocking_inside(lane, c));
                         }
+                    } else if let Some(px) = pending.blue_sky
+                        && let Some(lane) = lanes.iter().find(|l| l.symbol() == c.symbol)
+                    {
+                        apply_blue_sky(lane, c, px);
                     }
                     pending.payload.scenario_change_revision = Some(record.revision.to);
                     effects.push(super::ManageEffect::CancelIncreases {

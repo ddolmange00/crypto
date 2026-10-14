@@ -4,7 +4,8 @@
 //! before, never twice), at the mark of the minute closing at the settlement instant, and the
 //! ledger identities hold; a short receives the mirrored amount through the same ledger path; a
 //! MISSING settlement (no coverage, or coverage without the row) books the canon fallback 0.01 %
-//! paid at the 8h grid instant once `funding_grace` has passed, flagged `FallbackAssumed`.
+//! paid at the 8h grid instant once the fallback wait (11 min, M-7) has passed, flagged
+//! `FallbackAssumed`.
 mod kernel_fixture;
 
 use crypto_campaign::accounting::{
@@ -242,7 +243,8 @@ fn funding_of(state: &DecisionState) -> Fallible<&CampaignLedger> {
 #[test]
 fn zero_exposure_still_records_the_original_funding_selection_once() -> Fallible<()> {
     let config = synthetic_config()?;
-    let bars = flat_bars(10)?;
+    // Through 08:12: past the fallback wait (M-7).
+    let bars = flat_bars(17)?;
     let book = synthetic_book(&bars)?;
     let mut kernel = Kernel::create(
         &config,
@@ -388,14 +390,14 @@ fn a_missing_settlement_books_the_canon_fallback_at_the_8h_grid_and_is_flagged()
         ("no coverage", EMPTY_CONTEXT.clone()),
         ("coverage without the row", observed_context(false)),
     ] {
-        // Through 08:01: inside `funding_grace` (2 min) an observed row could still arrive.
-        let waiting = run_held_long(&config, &flat_bars(6)?, &context)?;
+        // Through 08:10: inside the fallback wait (11 min, M-7) an observed row could still arrive.
+        let waiting = run_held_long(&config, &flat_bars(15)?, &context)?;
         assert!(
             funding_of(&waiting)?.funding_entries().is_empty(),
-            "{name}: nothing before the grace"
+            "{name}: nothing before the wait"
         );
-        // Through 08:02: the grid instant is MISSING → fallback, paid, flagged.
-        let after = run_held_long(&config, &flat_bars(7)?, &context)?;
+        // Through 08:11: the grid instant is MISSING → fallback, paid, flagged.
+        let after = run_held_long(&config, &flat_bars(16)?, &context)?;
         let ledger = funding_of(&after)?;
         let entries = ledger.funding_entries();
         assert_eq!(entries.len(), 1, "{name}");

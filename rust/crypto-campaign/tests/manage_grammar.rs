@@ -139,6 +139,7 @@ fn base() -> Fallible<ManageInput> {
             tactical_filled_qty: Qty(0),
             round_trip_cost_px: px("0.3")?,
             pyramid_retest: None,
+            synthetic_approach: false,
         },
         checkpoint: CheckpointDecision::NotFired,
         advance: AdvanceFacts::default(),

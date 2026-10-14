@@ -20,6 +20,7 @@ use crypto_domain::ids::{CampaignId, LevelId};
 use crypto_domain::level::ApproachSide;
 use crypto_domain::num::Ts;
 use crypto_domain::symbol::{Side, Symbol};
+use crypto_domain::time::Tf;
 use serde::{Deserialize, Serialize};
 
 /// `(symbol, parent level_id, side)` of a banned re-entry.
@@ -34,6 +35,10 @@ pub struct LevelBan {
     pub banned_at: Ts,
     /// The campaign whose close set the ban (evidence).
     pub campaign_id: CampaignId,
+    /// Lane (sTF) of that campaign: only this lane's LEVEL_EXPIRE clears the ban. `None` = a ban
+    /// from before the field, cleared by any lane's expiry.
+    #[serde(default)]
+    pub stf: Option<Tf>,
 }
 
 /// The ban set of the decision state (module doc).
@@ -83,16 +88,21 @@ impl LevelBanBook {
         }
     }
 
-    /// Clears the bans of `(symbol, level_id)` (both sides): every ban on a level expiry
-    /// (`approach = None`), else the bans whose approach differs from the one now seen.
-    pub fn clear_level(
-        &mut self,
-        symbol: Symbol,
-        level_id: LevelId,
-        approach: Option<ApproachSide>,
-    ) {
+    /// Clears the bans of `(symbol, level_id)` (both sides) whose approach differs from the one
+    /// now seen: the polarity flip is re-confirmed, whichever lane saw it.
+    pub fn clear_level(&mut self, symbol: Symbol, level_id: LevelId, approach: ApproachSide) {
         self.bans.retain(|(s, level, _), ban| {
-            *s != symbol || *level != level_id || approach.is_some_and(|a| a == ban.approach)
+            *s != symbol || *level != level_id || approach == ban.approach
+        });
+    }
+
+    /// Clears the bans of `(symbol, level_id)` (both sides) on the level's expiry in the `stf`
+    /// lane: the bans set by a campaign of that lane, and bans without a lane. Another lane's view
+    /// of the level vanishing (lookback, width split, drift) leaves the level banned (2026-10-14
+    /// pre-shadow review E-7).
+    pub fn clear_level_expired(&mut self, symbol: Symbol, level_id: LevelId, stf: Tf) {
+        self.bans.retain(|(s, level, _), ban| {
+            *s != symbol || *level != level_id || ban.stf.is_some_and(|lane| lane != stf)
         });
     }
 
@@ -140,7 +150,9 @@ pub(crate) fn update_level_bans(
     for event in &out.events {
         let level_id = event.view_id.level_id;
         match event.kind {
-            K::LevelExpire => state.level_bans.clear_level(symbol, level_id, None),
+            K::LevelExpire => state
+                .level_bans
+                .clear_level_expired(symbol, level_id, event.stf),
             K::LevelApproach | K::Touch => {
                 let approach = lanes
                     .iter()
@@ -148,7 +160,7 @@ pub(crate) fn update_level_bans(
                     .and_then(|l| l.lsm.read_track(event.view_id))
                     .map(|track| track.state.a);
                 if let Some(approach) = approach {
-                    state.level_bans.clear_level(symbol, level_id, Some(approach));
+                    state.level_bans.clear_level(symbol, level_id, approach);
                 }
             }
             _ => {}
@@ -196,6 +208,7 @@ pub fn record_closed_level_bans(
             approach: campaign.card.kind.approach_side(),
             banned_at: at,
             campaign_id: campaign.campaign_id,
+            stf: Some(campaign.stf),
         };
         state.level_bans.record_ban(key, ban, cap);
     }
@@ -252,6 +265,7 @@ mod tests {
             approach,
             banned_at: Ts(at),
             campaign_id: CampaignId(campaign),
+            stf: None,
         }
     }
 
@@ -280,15 +294,30 @@ mod tests {
         book.record_ban(SOL_SHORT, ban(ApproachSide::Below, 10, 1), 8);
         let other = (Symbol::SOL, LevelId(8), Side::Short);
         book.record_ban(other, ban(ApproachSide::Below, 11, 2), 8);
-        book.clear_level(Symbol::SOL, LevelId(7), Some(ApproachSide::Below));
+        book.clear_level(Symbol::SOL, LevelId(7), ApproachSide::Below);
         assert!(book.is_banned(&SOL_SHORT));
-        book.clear_level(Symbol::XRP, LevelId(7), Some(ApproachSide::Above));
+        book.clear_level(Symbol::XRP, LevelId(7), ApproachSide::Above);
         assert!(book.is_banned(&SOL_SHORT));
-        book.clear_level(Symbol::SOL, LevelId(7), Some(ApproachSide::Above));
+        book.clear_level(Symbol::SOL, LevelId(7), ApproachSide::Above);
         assert!(!book.is_banned(&SOL_SHORT));
         assert!(book.is_banned(&other));
-        book.clear_level(Symbol::SOL, LevelId(8), None);
+        book.clear_level_expired(Symbol::SOL, LevelId(8), Tf::H1);
         assert!(book.is_empty());
+    }
+
+    /// E-7: a ban set by a 1H campaign survives the level's expiry in the 15m and 4H lanes and
+    /// clears on the 1H lane's expiry.
+    #[test]
+    fn ban_clears_only_on_the_expiry_of_its_own_lane() {
+        let mut book = LevelBanBook::default();
+        let mut h1 = ban(ApproachSide::Below, 10, 1);
+        h1.stf = Some(Tf::H1);
+        book.record_ban(SOL_SHORT, h1, 8);
+        book.clear_level_expired(Symbol::SOL, LevelId(7), Tf::M15);
+        book.clear_level_expired(Symbol::SOL, LevelId(7), Tf::H4);
+        assert!(book.is_banned(&SOL_SHORT));
+        book.clear_level_expired(Symbol::SOL, LevelId(7), Tf::H1);
+        assert!(!book.is_banned(&SOL_SHORT));
     }
 
     /// The cap evicts the oldest ban; the checkpoint form restores equal and a snapshot above the

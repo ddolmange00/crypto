@@ -41,7 +41,8 @@
 //! - A carry-over attempt is refused on either axis: a `stage_fraction` other than the planned
 //!   share, or a granted risk `q × u` above `R0_plan × s_stage` (plus the D-57 carry below).
 //! - D-57 ① SCOUT carry (T83 amended, the one carry the canon allows): a SCOUT grant the caller
-//!   marks as cancelled by TRIGGERED ([`CampaignBudget::mark_scout_carry`]) adds, at its release,
+//!   marks as cancelled by TRIGGERED or as expired by its time box (D-2 ⓐ, 2026-10-14)
+//!   ([`CampaignBudget::mark_scout_carry`]) adds, at its release,
 //!   the unfilled part of `floor(floor(R0_plan × s_SCOUT) × w_leg)` (one-leg SCOUT: `w = 1`) to the
 //!   CONFIRMATION budget, once, only while CONFIRMATION is still `Open`; it never reaches
 //!   CONVICTION or PYRAMID. A partially filled leg carries its unfilled remainder, `floor(leg share
@@ -481,8 +482,9 @@ impl CampaignBudget {
         Ok(())
     }
 
-    /// D-57 ①: the open SCOUT grant `reservation_id` was cancelled by TRIGGERED; at its release the
-    /// unfilled remainder of its leg share of the SCOUT budget carries to CONFIRMATION (module doc).
+    /// D-57 ①: the open SCOUT grant `reservation_id` was cancelled by TRIGGERED or its time box ran
+    /// out (D-2 ⓐ); at its release the unfilled remainder of its leg share of the SCOUT budget
+    /// carries to CONFIRMATION (module doc).
     /// Another kind of grant, or a grant already released, is ignored (nothing left to carry).
     pub fn mark_scout_carry(&mut self, reservation_id: ReservationId) {
         if self

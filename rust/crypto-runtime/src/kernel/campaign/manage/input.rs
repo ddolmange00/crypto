@@ -43,6 +43,10 @@ pub(super) struct EvalMemo {
     pub decided_at: Ts,
     /// Failed MGMT-03 conditions per PYRAMID path read (funnel "why no add").
     pub pyramid_blocks: super::advance::PyramidBlocksRead,
+    /// A due BLUE_SKY APPROACH (L-3): `Some(true)` = read as this evaluation's T event (the
+    /// virtual target lies ahead of the mark), `Some(false)` = the mark already reached it (no
+    /// TACTICAL rests there), `None` = none due or no mark to judge it.
+    pub blue_sky_approach: Option<bool>,
 }
 
 impl StepCampaign<'_> {
@@ -66,7 +70,28 @@ impl StepCampaign<'_> {
         let stf_bar = self.read_stf_bar(lane, c, stf_close);
         let mark = lane.read_mark_close_at(self.at);
         let position = self.build_position_facts(state, c, avg)?;
-        let target = self.build_target_facts(lane, c, out, stf_bar, avg)?;
+        // The BLUE_SKY APPROACH: once after the target is set, and again at a card-sTF close while
+        // no TACTICAL rests on it and it is not reached (a later CancelIncreases — a revised
+        // scenario basis — removes the TACTICAL, and a virtual target has no new episode to
+        // approach again); at most one per close.
+        let rearm = stf_close && position.tactical_resting_qty.0 == 0 && !c.mgmt.target_reached;
+        let blue_sky_approach = c
+            .mgmt
+            .blue_sky
+            .filter(|sky| c.target.is_none() && (sky.approach_due || rearm))
+            .and_then(|sky| {
+                mark.map(|m| match c.side {
+                    Side::Long => sky.px > m,
+                    Side::Short => sky.px < m,
+                })
+            });
+        let target = self.build_target_facts(
+            lane,
+            c,
+            out,
+            (stf_bar, blue_sky_approach == Some(true)),
+            avg,
+        )?;
         let pullback_trigger = stf_bar.and_then(|_| self.read_pullback_trigger(lane, c, avg));
         let (thesis, htf_flip, new_stf_trail_swing, stf_swing_observed) = self.build_thesis_facts(
             lane,
@@ -88,11 +113,14 @@ impl StepCampaign<'_> {
                 mark,
                 pullback_resume: thesis.continuation.pullback_resume,
                 runner_qty: Qty(position.inventory.0 - position.tactical_resting_qty.0),
+                events: &out.events,
+                stf_close_px: stf_bar.map(|bar| bar.close),
             },
         )?;
         // A campaign without a pinned T view gets no T events (the card's SB/RF approach-origin T1
-        // has no LSM track): T counts as reached once the mark reaches the near edge of that T1 or
-        // the resting TACTICAL filled there — the same meaning as TOUCH for a pinned view.
+        // and the BLUE_SKY virtual target have no LSM track): T counts as reached once the mark
+        // reaches the near edge of that T or the resting TACTICAL filled there — the same meaning
+        // as TOUCH for a pinned view.
         let pinless_reached = c.target.is_none()
             && (c.step_facts.tactical_filled.0 > 0
                 || mark.is_some_and(|m| match c.side {
@@ -120,6 +148,7 @@ impl StepCampaign<'_> {
                     | TEvent::RetestHold
                     | TEvent::BreakFail
             ) || pinless_reached,
+            blue_sky_approach,
         };
         let input = ManageInput {
             permissions: crypto_scenario::bundle::management::ManagementPermissions::DENIED,
@@ -222,12 +251,35 @@ impl StepCampaign<'_> {
         Ok((facts, htf_flip, new_stf_trail_swing, stf_swing_observed))
     }
 
+    /// M-6 (2026-10-14 pre-shadow review): the price a reducing maker of `side` rests at without
+    /// crossing — long the BOOK ask, short the bid; without a BOOK one tick beyond the last 1m close
+    /// (the entry touch rule). The T1_NEAR_REJECT limit takes the better of it and its floor;
+    /// before, no touch was read and the floor priced the maker through the market.
+    fn read_reduce_touch(&self, lane: &SymbolLane<'_>, side: Side) -> Option<Px> {
+        if let Some(quote) = lane.read_best_quote(self.at) {
+            return Some(match side {
+                Side::Long => quote.ask,
+                Side::Short => quote.bid,
+            });
+        }
+        let bars = &lane.feed.m1.bars;
+        let end = bars.partition_point(|bar| bar.available_at <= self.at);
+        let close = bars[..end].last()?.bar.close;
+        let tick = self.config.specs.get(&lane.symbol())?.tick;
+        match side {
+            Side::Long => close.checked_add(tick).ok(),
+            Side::Short => close.checked_sub(tick).ok(),
+        }
+    }
+
+    /// `blue_sky_approach`: a due BLUE_SKY APPROACH ahead of the mark is this evaluation's T
+    /// event (`EvalMemo::blue_sky_approach`).
     fn build_target_facts(
         &self,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
         out: &SymbolStepOut,
-        stf_bar: Option<StfBar>,
+        (stf_bar, blue_sky_approach): (Option<StfBar>, bool),
         avg: Px,
     ) -> Result<TargetFacts, KernelError> {
         let (zone, eps) = super::facts::read_target_band(c);
@@ -235,7 +287,15 @@ impl StepCampaign<'_> {
         let rate = self.config.policies.fees.maker.0 + self.config.policies.fees.taker.0;
         let per_unit = (i128::from(avg.0) * i128::from(rate) + i128::from(E8) - 1) / i128::from(E8);
         let c_rt = Px(i64::try_from(per_unit).map_err(manage_error)? + slip.0);
-        let event = self.read_t_event(c, out, stf_bar, zone)?;
+        let event = self.read_t_event(c, out, stf_bar, zone, blue_sky_approach)?;
+        // MGMT-02 한 봉 다중 관통: the views accepted with T at this close (2026-10-14 independent
+        // review: the ACCEPT floor read T only, the kernel never filled them).
+        let also_accepted = match (event, stf_bar) {
+            (TEvent::Accept, Some(bar)) => {
+                self.read_accepted_chain(lane, c, &out.events, zone, bar.close)
+            }
+            _ => Vec::new(),
+        };
         Ok(TargetFacts {
             event,
             alignment: super::facts::management_alignment(c),
@@ -243,12 +303,13 @@ impl StepCampaign<'_> {
             zone,
             eps,
             a_pin_f64: c.geometry.a_f64,
-            also_accepted: Vec::new(),
+            also_accepted,
             stf_bar,
-            best_opposite: None,
+            best_opposite: self.read_reduce_touch(lane, c.side),
             tactical_filled_qty: c.step_facts.tactical_filled,
             round_trip_cost_px: c_rt,
             pyramid_retest: self.read_pyramid_retest(c, stf_bar, event),
+            synthetic_approach: blue_sky_approach && event == TEvent::Approach,
         })
     }
 
@@ -299,6 +360,7 @@ impl StepCampaign<'_> {
         out: &SymbolStepOut,
         stf_bar: Option<StfBar>,
         zone: crypto_domain::scenario::ZoneBand,
+        blue_sky_approach: bool,
     ) -> Result<TEvent, KernelError> {
         if let Some(target) = c.target {
             let event = out
@@ -310,6 +372,11 @@ impl StepCampaign<'_> {
             if let Some(event) = event {
                 return Ok(event);
             }
+        }
+        // MGMT-04 BLUE_SKY "가상 목표에 TACTICAL": the virtual target emits no APPROACH of its own,
+        // so the evaluation after it was set reads one (L-3).
+        if blue_sky_approach {
+            return Ok(TEvent::Approach);
         }
         if let Some(bar) = stf_bar
             && evaluate_near_reject(

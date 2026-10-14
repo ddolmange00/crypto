@@ -2,7 +2,8 @@
 //! 증거금 물리 한도 · RISK-02 · RISK-03; ARCHITECTURE §1-3 row `allocate`, called by runtime step ⑨;
 //! T23 T73). No IO.
 //!
-//! Candidates are admitted greedily in `crypto_scenario::arbitrate::admission_key` order under the
+//! Candidates are admitted greedily in (entry-score expected R descending, D-8 ⓐ engine v63;
+//! `crypto_scenario::arbitrate::admission_key`) order under the
 //! joint feasibility of the admitted set: the physical margin line `Σ isolated margin + Σ expected
 //! fees ≤ Equity_snapshot` (`feasibility::assess_margin_capacity` over the committed and admitted
 //! claims; loser → `CAPACITY_RANKED_OUT{rank, remaining margin}`) and the summed
@@ -33,6 +34,10 @@ use crate::feasibility::{FeasibilityError, MarginClaim, assess_margin_capacity};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AllocationCandidate {
     pub key: AdmissionKey,
+    /// D-8 ⓐ (engine v63, 2026-10-14 pre-shadow review S-6): the stage's entry-score expected R
+    /// (e8); a higher one is admitted first. `None` reads 0 (PYRAMID adds, unscored arms — all
+    /// `None` is the admission-key order exactly).
+    pub expected_r_e8: Option<i64>,
     pub request: CapitalRequest,
     pub qty: Qty,
     pub claim: MarginClaim,
@@ -48,14 +53,30 @@ impl AllocationCandidate {
     ) -> AllocationCandidate {
         AllocationCandidate {
             key: admission_key(card),
+            expected_r_e8: None,
             request,
             qty,
             claim,
         }
     }
 
-    fn order_key(&self) -> (AdmissionKey, CampaignId, LayerId, Digest32) {
+    /// The candidate with the stage's entry-score expected R (D-8 ⓐ).
+    pub fn with_expected_r(mut self, expected_r_e8: Option<i64>) -> AllocationCandidate {
+        self.expected_r_e8 = expected_r_e8;
+        self
+    }
+
+    fn order_key(
+        &self,
+    ) -> (
+        std::cmp::Reverse<i64>,
+        AdmissionKey,
+        CampaignId,
+        LayerId,
+        Digest32,
+    ) {
         (
+            std::cmp::Reverse(self.expected_r_e8.unwrap_or(0)),
             self.key,
             self.request.campaign_id,
             self.request.layer_id,

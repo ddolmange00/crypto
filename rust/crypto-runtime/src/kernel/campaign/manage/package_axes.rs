@@ -144,13 +144,14 @@ impl StepCampaign<'_> {
             .thesis
             .as_ref()
             .filter(|thesis| {
+                // Ownership only. The thesis is pinned to the live track at first fill
+                // (`thesis::pin_thesis`); a card re-bound to a new TOUCH between posting and that
+                // fill pins a band other than the sized geometry. Comparing the two bit for bit
+                // left every required axis Unknown for the rest of the campaign (2026-10-14
+                // pre-shadow review M-2). The thesis band is checked against its own track at
+                // every snapshot (`pinned thesis geometry drift`).
                 thesis.campaign_id == c.campaign_id
                     && thesis.card_kind == c.card.kind
-                    && thesis.geom.lo == c.geometry.lo
-                    && thesis.geom.hi == c.geometry.hi
-                    && thesis.geom.mid == c.geometry.mid
-                    && thesis.geom.eps == c.geometry.eps
-                    && thesis.geom.a_f64.to_bits() == c.geometry.a_f64.to_bits()
                     && thesis.track.state.track_id == c.card.track_id
                     && thesis.pinned_episode.stf == c.stf
             })
