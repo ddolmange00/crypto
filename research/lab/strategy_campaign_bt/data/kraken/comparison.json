@@ -12,11 +12,11 @@
     "malformed_rows": 0
    },
    "store_15m": {
-    "rows": 3679,
+    "rows": 3680,
     "first_ts": 1785127500,
-    "last_ts": 1789535700,
+    "last_ts": 1789536600,
     "first_iso": "2026-07-27T04:45:00Z",
-    "last_iso": "2026-09-16T05:15:00Z"
+    "last_iso": "2026-09-16T05:30:00Z"
    },
    "overlap": {
     "start_ts": 1785127500,
@@ -38,11 +38,11 @@
     "malformed_rows": 0
    },
    "store_15m": {
-    "rows": 4707,
+    "rows": 4708,
     "first_ts": 1785127500,
-    "last_ts": 1789535700,
+    "last_ts": 1789536600,
     "first_iso": "2026-07-27T04:45:00Z",
-    "last_iso": "2026-09-16T05:15:00Z"
+    "last_iso": "2026-09-16T05:30:00Z"
    },
    "overlap": {
     "start_ts": 1785127500,
@@ -64,11 +64,11 @@
     "malformed_rows": 0
    },
    "store_15m": {
-    "rows": 3679,
+    "rows": 3680,
     "first_ts": 1785127500,
-    "last_ts": 1789535700,
+    "last_ts": 1789536600,
     "first_iso": "2026-07-27T04:45:00Z",
-    "last_iso": "2026-09-16T05:15:00Z"
+    "last_iso": "2026-09-16T05:30:00Z"
    },
    "overlap": {
     "start_ts": 1785127500,
@@ -90,11 +90,11 @@
     "malformed_rows": 0
    },
    "store_15m": {
-    "rows": 3679,
+    "rows": 3680,
     "first_ts": 1785127500,
-    "last_ts": 1789535700,
+    "last_ts": 1789536600,
     "first_iso": "2026-07-27T04:45:00Z",
-    "last_iso": "2026-09-16T05:15:00Z"
+    "last_iso": "2026-09-16T05:30:00Z"
    },
    "overlap": {
     "start_ts": 1785127500,
