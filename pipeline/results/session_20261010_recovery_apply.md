@@ -165,3 +165,12 @@
 - 운영(release `b5752955…`): 06:07 기동 → 기동 checkpoint commit 직후 `retired superseded files=6 bytes=151,620,101 kept=3`(212 MB → 93 MB). 06:12 재기동 → 최신(seq 2754)에서 복구, 실시간 복귀, 다시 1개 퇴역. 체크포인트 디렉터리 93 MB(파일 3개)로 고정, Z5 95 MB(3.1%).
 - 주의: 실행 중인 상주가 `crypto-runtime.exe`를 잠가 release 링크가 실패한다(06:00 os error 5) → release 빌드 전 상주 정지.
 
+
+## 10-12 옛 계보 보관본 체크포인트 정리
+- 대상: `data/runtime_v3_archive/*/checkpoints/` 및 `position-analysis/`의 `<64hex>.cpipc`(상주 자동 정리와 같은 범위). 14개 계보 126개 파일, 9,277,100,174 B.
+- 순서: 계보별 `checkpoints/retired.jsonl`에 먼저 기록(reason `SUPERSEDED_LINEAGE_ARCHIVE`, fsync) → 삭제 → README에 한 줄 덧붙임.
+- 남긴 것: 원장, tape·lake_tape·archive_tier·readmodel, `checkpoints/original`, `*.packed`, 매니페스트.
+- 결과: 보관 폴더 15.5GB → 5.9GB. `maintain --plan`의 미분류 바이트 75.27GB → 65.99GB. 운영 계보(`data/runtime_v3`)는 손대지 않았고 상주 정상.
+- 손대지 않은 것: Arm A `data/auto_trade_runtime`(쓰는 코드가 남아 있음, LG0 선행 조건 미충족), 보관본 Tape 약 5GB(삭제 승인 없음).
+- 10-12 Arm A LG1 일부: `data/backups/learning_pre_compaction_20260903_135617.sqlite3`(342,413,312 B + 빈 WAL 0 B·shm 32,768 B, sha256 = 본 파일 f28442fffdb54ae123e690603c9e33f1d62ea5ce63a35c26b26c8ade69e6c610, 2026-09-03 압축 전 백업, 원본 `learning.sqlite3` 존재) 삭제. ARCH LG1 GARBAGE 목록 항목.
+- Arm A 나머지는 보류: `ollama_desk_brief.sqlite3` 8.3GB는 빈 페이지 1개뿐인 실데이터(desk_evidence 11,597행)이고 `scripts/ops/crypto_desk.py`가 읽는다. `runtime.sqlite3` 등은 증가 0이며 정석 경로는 LG7(Parquet 봉인 뒤 원본 제거). C: 여유 16%로 LG1·LG2 시점(10%) 전.

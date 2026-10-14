@@ -1,0 +1,1122 @@
+{
+  "arch_mismatches": [],
+  "arch_overrides": [
+    {
+      "arch_class": "DERIVED(월 1개 = SOR)",
+      "policy_class": "SOR_PERMANENT",
+      "reason": "ARCH 클래스 칸 'DERIVED(월 1개 = SOR)': 보관 대상은 월 체크포인트 1개(SOR)뿐이라 행 클래스 = SOR_PERMANENT. 일 체크포인트 30일 삭제는 정비 태스크의 별도 TTL 동작",
+      "store_id": "b"
+    },
+    {
+      "arch_class": "study = DERIVED · artifact = SOR",
+      "policy_class": "SOR_PERMANENT",
+      "reason": "ARCH 클래스 칸 'study = DERIVED · artifact = SOR': 스키마 v1은 행당 클래스 1개라 원본을 지우지 않는 SOR_PERMANENT(artifact)를 택함. study 정리는 gc 계획",
+      "store_id": "q"
+    },
+    {
+      "arch_class": "원 클래스 유지",
+      "policy_class": "SOR_PERMANENT",
+      "reason": "ARCH 클래스 칸 '원 클래스 유지': 사본마다 원 행 클래스(<CLASS> 디렉터리)를 유지하고, 행 클래스는 원본을 지우지 않는 SOR_PERMANENT",
+      "store_id": "s"
+    },
+    {
+      "arch_class": "—",
+      "policy_class": "BUILD_ARTIFACT",
+      "reason": "ARCH 클래스 칸 '—': 보관·정리 대상이 아닌 예약 파일(부팅 시 runtime이 생성, W5에서 runtime이 해제)이라 원본 제거 규칙이 가장 엄격한 보관 불가 클래스 BUILD_ARTIFACT",
+      "store_id": "t"
+    }
+  ],
+  "archives": [
+    {
+      "legacy_bytes": 21553264,
+      "prefix": "data/archive",
+      "shares": [
+        {
+          "bytes": 28153792,
+          "origin": "h",
+          "partial": false,
+          "zone": "Z2"
+        },
+        {
+          "bytes": 292336461,
+          "origin": "x",
+          "partial": false,
+          "zone": null
+        },
+        {
+          "bytes": 346566,
+          "origin": "y",
+          "partial": false,
+          "zone": null
+        }
+      ],
+      "store_id": "s"
+    }
+  ],
+  "budget": {
+    "cap_bytes": 82141249536,
+    "partial": true,
+    "status": "partial",
+    "used_bytes": 27266492474
+  },
+  "clean": true,
+  "defects": [],
+  "policy_id": "storage-policy-v1",
+  "rows": [
+    {
+      "alarm_bytes": 1073741824,
+      "bytes": 1368340,
+      "cap_bytes": null,
+      "class": "SOR_PERMANENT",
+      "consumer_exempt": false,
+      "id": "a",
+      "name": "원장",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z5"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 3199809352,
+      "cap_bytes": null,
+      "class": "SOR_PERMANENT",
+      "consumer_exempt": false,
+      "id": "b",
+      "name": "체크포인트",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z5"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 4936884,
+      "cap_bytes": 52428800,
+      "class": "EPHEMERAL",
+      "consumer_exempt": false,
+      "id": "c",
+      "name": "readmodel",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z6"
+    },
+    {
+      "alarm_bytes": 65536,
+      "bytes": 27630,
+      "cap_bytes": 1048576,
+      "class": "SOR_PERMANENT",
+      "consumer_exempt": false,
+      "id": "d",
+      "name": "holdout 원장",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": null
+    },
+    {
+      "alarm_bytes": 65536,
+      "bytes": 28672,
+      "cap_bytes": 52428800,
+      "class": "SOR_PERMANENT",
+      "consumer_exempt": false,
+      "id": "e",
+      "name": "운영자 inbox",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z5"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 1734307086,
+      "cap_bytes": null,
+      "class": "ROLLUP_PERMANENT",
+      "consumer_exempt": false,
+      "id": "f",
+      "name": "레이크 H1·롤업",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z1"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 38057589,
+      "cap_bytes": null,
+      "class": "EPHEMERAL",
+      "consumer_exempt": false,
+      "id": "g",
+      "name": "레이크 staging",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z7"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 497316644,
+      "cap_bytes": null,
+      "class": "RAW_ROLLING",
+      "consumer_exempt": false,
+      "id": "h",
+      "name": "Tape(활성)",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z2"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 33162243,
+      "cap_bytes": null,
+      "class": "RAW_ROLLING",
+      "consumer_exempt": false,
+      "id": "i",
+      "name": "봉인 Tape",
+      "shared": [
+        {
+          "counted_in": "i",
+          "location": "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>-part=<seg>.parquet"
+        }
+      ],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z2"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 0,
+      "cap_bytes": null,
+      "class": "EVALUATION_WINDOW",
+      "consumer_exempt": false,
+      "id": "j",
+      "name": "soak Tape 보류",
+      "shared": [
+        {
+          "counted_in": "i",
+          "location": "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet"
+        },
+        {
+          "counted_in": "i",
+          "location": "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>-part=<seg>.parquet"
+        }
+      ],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z3"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 0,
+      "cap_bytes": null,
+      "class": "EVENT_SLICE",
+      "consumer_exempt": false,
+      "id": "k",
+      "name": "사건 슬라이스",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z4"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 0,
+      "cap_bytes": null,
+      "class": "EPHEMERAL",
+      "consumer_exempt": false,
+      "id": "l",
+      "name": "trace(퍼널·why-not)",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z6"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 415391,
+      "cap_bytes": 367001600,
+      "class": "EPHEMERAL",
+      "consumer_exempt": false,
+      "id": "m",
+      "name": "로그",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z6"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 0,
+      "cap_bytes": null,
+      "class": "SOR_PERMANENT",
+      "consumer_exempt": false,
+      "id": "n",
+      "name": "LLM outbox",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z5"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 0,
+      "cap_bytes": 67108864,
+      "class": "EPHEMERAL",
+      "consumer_exempt": false,
+      "id": "o",
+      "name": "LLM inbox",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": null
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 0,
+      "cap_bytes": null,
+      "class": "DERIVED_REBUILDABLE",
+      "consumer_exempt": false,
+      "id": "p",
+      "name": "재생 run",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z9"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 158141940,
+      "cap_bytes": null,
+      "class": "SOR_PERMANENT",
+      "consumer_exempt": false,
+      "id": "q",
+      "name": "연구 study · artifact",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z10"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 274450,
+      "cap_bytes": 52428800,
+      "class": "DERIVED_REBUILDABLE",
+      "consumer_exempt": false,
+      "id": "r",
+      "name": "DuckDB 카탈로그",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z1"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 321170458,
+      "cap_bytes": 17179869184,
+      "class": "SOR_PERMANENT",
+      "consumer_exempt": false,
+      "id": "s",
+      "name": "보관 계층(로컬)",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": null
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 0,
+      "cap_bytes": 2147483648,
+      "class": "BUILD_ARTIFACT",
+      "consumer_exempt": true,
+      "id": "t",
+      "name": "ballast",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z8"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 20971234660,
+      "cap_bytes": 8589934592,
+      "class": "BUILD_ARTIFACT",
+      "consumer_exempt": true,
+      "id": "u",
+      "name": "Rust 빌드 산출",
+      "shared": [],
+      "status": "over_cap",
+      "unmeasured": [],
+      "zone": "Z11"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 593105958,
+      "cap_bytes": 3221225472,
+      "class": "BUILD_ARTIFACT",
+      "consumer_exempt": true,
+      "id": "v",
+      "name": "도구체인 캐시",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [
+        {
+          "location": "<uv cache>",
+          "reason": "no_fixed_prefix"
+        },
+        {
+          "location": "<pnpm store>",
+          "reason": "no_fixed_prefix"
+        },
+        {
+          "location": "ui/desk/node_modules/lightweight-charts",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/svelte",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/svelte-check",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/typescript",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/vite",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/@sveltejs/vite-plugin-svelte",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/vitefu@1.1.3_vite@8.3.0/node_modules/vite",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/vite@8.3.0/node_modules/lightningcss",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/vite@8.3.0/node_modules/picomatch",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/vite@8.3.0/node_modules/postcss",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/vite@8.3.0/node_modules/rolldown",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/vite@8.3.0/node_modules/tinyglobby",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/typescript@7.0.2/node_modules/@typescript/typescript-win32-x64",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/tinyglobby@0.2.17/node_modules/fdir",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/tinyglobby@0.2.17/node_modules/picomatch",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/acorn",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/aria-query",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/axobject-query",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/clsx",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/devalue",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/esm-env",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/esrap",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/is-reference",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/locate-character",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/magic-string",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/zimmerframe",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/@types/estree",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/@sveltejs/acorn-typescript",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/@jridgewell/remapping",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte@5.57.1/node_modules/@jridgewell/sourcemap-codec",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_985af3382ec55b97166da858c3c47474/node_modules/chokidar",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_985af3382ec55b97166da858c3c47474/node_modules/fdir",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_985af3382ec55b97166da858c3c47474/node_modules/picocolors",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_985af3382ec55b97166da858c3c47474/node_modules/sade",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_985af3382ec55b97166da858c3c47474/node_modules/svelte",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_985af3382ec55b97166da858c3c47474/node_modules/typescript",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_985af3382ec55b97166da858c3c47474/node_modules/@sveltejs/load-config",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_985af3382ec55b97166da858c3c47474/node_modules/@jridgewell/trace-mapping",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_21adca7c218645b318b43a19cb6b3341/node_modules/chokidar",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_21adca7c218645b318b43a19cb6b3341/node_modules/fdir",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_21adca7c218645b318b43a19cb6b3341/node_modules/picocolors",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_21adca7c218645b318b43a19cb6b3341/node_modules/sade",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_21adca7c218645b318b43a19cb6b3341/node_modules/svelte",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_21adca7c218645b318b43a19cb6b3341/node_modules/typescript",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_21adca7c218645b318b43a19cb6b3341/node_modules/@sveltejs/load-config",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/svelte-check@4.7.6_picomatc_21adca7c218645b318b43a19cb6b3341/node_modules/@jridgewell/trace-mapping",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/sade@1.8.1/node_modules/mri",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/rolldown@1.2.9/node_modules/@rolldown/binding-win32-x64-msvc",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/rolldown@1.2.9/node_modules/@rolldown/pluginutils",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/rolldown@1.2.9/node_modules/@oxc-project/types",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/postcss@8.5.28/node_modules/nanoid",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/postcss@8.5.28/node_modules/picocolors",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/postcss@8.5.28/node_modules/source-map-js",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/acorn",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/aria-query",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/axobject-query",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/chokidar",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/clsx",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/deepmerge",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/detect-libc",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/devalue",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/esm-env",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/esrap",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/fancy-canvas",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/fdir",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/is-reference",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/lightningcss",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/lightningcss-win32-x64-msvc",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/locate-character",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/magic-string",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/mri",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/nanoid",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/obug",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/picocolors",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/picomatch",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/postcss",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/readdirp",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/rolldown",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/sade",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/source-map-js",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/tinyglobby",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/vitefu",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/zimmerframe",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@types/estree",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@sveltejs/acorn-typescript",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@sveltejs/load-config",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@rolldown/binding-win32-x64-msvc",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@rolldown/pluginutils",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@oxc-project/types",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@jridgewell/gen-mapping",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@jridgewell/remapping",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@jridgewell/resolve-uri",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@jridgewell/sourcemap-codec",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/node_modules/@jridgewell/trace-mapping",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/magic-string@1.4.2/node_modules/@jridgewell/sourcemap-codec",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/magic-string@0.30.21/node_modules/@jridgewell/sourcemap-codec",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/lightweight-charts@5.2.1/node_modules/fancy-canvas",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/lightningcss@1.33.0/node_modules/detect-libc",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/lightningcss@1.33.0/node_modules/lightningcss-win32-x64-msvc",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/is-reference@3.0.3/node_modules/@types/estree",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/fdir@6.5.0_picomatch@4.0.7/node_modules/picomatch",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/esrap@2.4.0/node_modules/@jridgewell/sourcemap-codec",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/chokidar@4.0.3/node_modules/readdirp",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@sveltejs+vite-plugin-svelte@7.3.1_svelte@5.57.1_vite@8.3.0/node_modules/deepmerge",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@sveltejs+vite-plugin-svelte@7.3.1_svelte@5.57.1_vite@8.3.0/node_modules/magic-string",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@sveltejs+vite-plugin-svelte@7.3.1_svelte@5.57.1_vite@8.3.0/node_modules/obug",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@sveltejs+vite-plugin-svelte@7.3.1_svelte@5.57.1_vite@8.3.0/node_modules/svelte",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@sveltejs+vite-plugin-svelte@7.3.1_svelte@5.57.1_vite@8.3.0/node_modules/vite",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@sveltejs+vite-plugin-svelte@7.3.1_svelte@5.57.1_vite@8.3.0/node_modules/vitefu",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@sveltejs+acorn-typescript@1.0.13_acorn@8.18.0/node_modules/acorn",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@jridgewell+trace-mapping@0.3.31/node_modules/@jridgewell/resolve-uri",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@jridgewell+trace-mapping@0.3.31/node_modules/@jridgewell/sourcemap-codec",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@jridgewell+remapping@2.3.5/node_modules/@jridgewell/gen-mapping",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@jridgewell+remapping@2.3.5/node_modules/@jridgewell/trace-mapping",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@jridgewell+gen-mapping@0.3.13/node_modules/@jridgewell/sourcemap-codec",
+          "reason": "link"
+        },
+        {
+          "location": "ui/desk/node_modules/.pnpm/@jridgewell+gen-mapping@0.3.13/node_modules/@jridgewell/trace-mapping",
+          "reason": "link"
+        }
+      ],
+      "zone": "Z12"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 0,
+      "cap_bytes": 5368709120,
+      "class": "BUILD_ARTIFACT",
+      "consumer_exempt": true,
+      "id": "w",
+      "name": "pytest basetemp(저장소 밖)",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [
+        {
+          "location": "C:/pt/<고정 이름>",
+          "reason": "outside_root"
+        }
+      ],
+      "zone": null
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 586083,
+      "cap_bytes": 10737418240,
+      "class": "SOR_PERMANENT",
+      "consumer_exempt": false,
+      "id": "x",
+      "name": "Arm A 레거시 증거 export",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": null
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 217851,
+      "cap_bytes": 10737418240,
+      "class": "RAW_ROLLING",
+      "consumer_exempt": false,
+      "id": "y",
+      "name": "레거시 진단 export",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": null
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 6100300,
+      "cap_bytes": 41943040,
+      "class": "DERIVED_REBUILDABLE",
+      "consumer_exempt": false,
+      "id": "z",
+      "name": "데스크 피드",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z6"
+    },
+    {
+      "alarm_bytes": null,
+      "bytes": 79173,
+      "cap_bytes": 104857600,
+      "class": "DERIVED_REBUILDABLE",
+      "consumer_exempt": false,
+      "id": "ab",
+      "name": "데스크 백테스트",
+      "shared": [],
+      "status": "ok",
+      "unmeasured": [],
+      "zone": "Z6"
+    }
+  ],
+  "summary": {
+    "arch_mismatch": 0,
+    "exempt": 4,
+    "no_consumer": 0,
+    "other_defects": 0,
+    "overrides": 4,
+    "unattributed_bytes": 67035242372,
+    "unbounded": 0,
+    "unowned": 0
+  },
+  "unattributed": {
+    "bytes": 67035242372,
+    "entries": [
+      {
+        "bytes": 53757518454,
+        "path": "data/auto_trade_runtime"
+      },
+      {
+        "bytes": 342446080,
+        "path": "data/backups"
+      },
+      {
+        "bytes": 7049216,
+        "path": "data/desk_jobs"
+      },
+      {
+        "bytes": 115281920,
+        "path": "data/direction_feed"
+      },
+      {
+        "bytes": 20668076,
+        "path": "data/reference"
+      },
+      {
+        "bytes": 3446124239,
+        "path": "data/replay"
+      },
+      {
+        "bytes": 2028770351,
+        "path": "data/replay_archive"
+      },
+      {
+        "bytes": 106058,
+        "path": "data/runtime_v3"
+      },
+      {
+        "bytes": 7295724714,
+        "path": "data/runtime_v3_archive"
+      },
+      {
+        "bytes": 21553264,
+        "path": "data/archive/pt_legacy_20260923"
+      }
+    ],
+    "links": []
+  },
+  "zones": [
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 10737418240,
+      "id": "Z1",
+      "name": "레이크 H1 봉(Binance 5심볼 1m + Kraken 과거) · 롤업 · mark · funding · OI · premiumIndex · 거시 · 카탈로그",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "f",
+        "r"
+      ],
+      "used_bytes": 1734581536
+    },
+    {
+      "archive_bytes": 28153792,
+      "cap_bytes": 9663676416,
+      "id": "Z2",
+      "name": "Tape 활성 + 봉인 30일 롤링(일 300MB 가정)",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "h",
+        "i",
+        "s:h"
+      ],
+      "used_bytes": 558632679
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 1610612736,
+      "id": "Z3",
+      "name": "soak Tape 5일 보류분",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "j"
+      ],
+      "used_bytes": 0
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 3221225472,
+      "id": "Z4",
+      "name": "사건 슬라이스(연 상한, 보관분 포함)",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "k"
+      ],
+      "used_bytes": 0
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 3221225472,
+      "id": "Z5",
+      "name": "원장 · 체크포인트 · inbox · LLM outbox(보관분 포함)",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "a",
+        "b",
+        "e",
+        "n"
+      ],
+      "used_bytes": 3201206364
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 2147483648,
+      "id": "Z6",
+      "name": "readmodel · 로그 · trace",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "c",
+        "l",
+        "m",
+        "z",
+        "ab"
+      ],
+      "used_bytes": 11531748
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 5368709120,
+      "id": "Z7",
+      "name": "정비 스테이징 헤드룸",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "g"
+      ],
+      "used_bytes": 38057589
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 2147483648,
+      "id": "Z8",
+      "name": "ballast",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "t"
+      ],
+      "used_bytes": 0
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 21474836480,
+      "id": "Z9",
+      "name": "재생 run LRU",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "p"
+      ],
+      "used_bytes": 0
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 10737418240,
+      "id": "Z10",
+      "name": "연구 study 2개",
+      "partial": false,
+      "status": "ok",
+      "stores": [
+        "q"
+      ],
+      "used_bytes": 158141940
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 8589934592,
+      "id": "Z11",
+      "name": "rust/target",
+      "partial": false,
+      "status": "over_cap",
+      "stores": [
+        "u"
+      ],
+      "used_bytes": 20971234660
+    },
+    {
+      "archive_bytes": 0,
+      "cap_bytes": 3221225472,
+      "id": "Z12",
+      "name": "도구체인 캐시(python/.venv · uv cache · node_modules · pnpm store)",
+      "partial": true,
+      "status": "partial",
+      "stores": [
+        "v"
+      ],
+      "used_bytes": 593105958
+    }
+  ]
+}

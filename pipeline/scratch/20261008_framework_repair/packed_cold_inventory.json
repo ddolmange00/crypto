@@ -1,0 +1,444 @@
+{
+  "status": "READ_ONLY_WAL_AWARE_INVENTORY_NOT_COLD_PUBLICATION_OR_RESTORE",
+  "seconds": 9.125,
+  "ledger": {
+    "genesis_run_key": "a122dda611a7a8f78a618588a7c7ef4aeba66450f41d95b03edc62236dba56dd",
+    "rows_comparison_sha256": "4c11b1e1e10fd7b96156c566c6c93020829bd07e9b9568660f4c3dc8d43719bd",
+    "tail": {
+      "physical_last_seq": 1519,
+      "chain_ordinal": 1475,
+      "chain_head": "8c4fb3272e5d0b4d0243b01eb6a6c5304bdcc81373d5cdd2aed48aca41d06f9b"
+    },
+    "checkpoint": {
+      "ledger_physical_seq": 1519,
+      "chain_ordinal": 1475,
+      "chain_head": "8c4fb3272e5d0b4d0243b01eb6a6c5304bdcc81373d5cdd2aed48aca41d06f9b",
+      "file": {
+        "bytes": 10349133,
+        "path": "data/runtime_v3/checkpoints/cc6b2ec3bf7d0499ceddc5057c9e726dc09d195520d5de102d2ba7134e0f58db.cpipc",
+        "sha256": "cc6b2ec3bf7d0499ceddc5057c9e726dc09d195520d5de102d2ba7134e0f58db"
+      }
+    },
+    "verification": "RAW_ORIGINAL_PENDING_NATIVE_VERIFICATION"
+  },
+  "receipts": 14,
+  "physical_files": 14,
+  "inventory_files": 59,
+  "inventory_bytes": 3183028983,
+  "original_db_and_wal_hashes_unchanged": true,
+  "files": [
+    {
+      "relative": "data/runtime_v3/checkpoints/packed_catalog.v1.json",
+      "role": "b",
+      "sha256": "ef3405593b5f3455c0318c823a458dbea252339aa24bd01a719f058169238151",
+      "bytes": 9555,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/1da41b12eb2bc3285598148b814bbec59ad8d79356d8aac00b2dc631f606c01b.cpipc.packed",
+      "role": "b",
+      "sha256": "ea4010df8bd43f49c62f8c57d334e4ce6428f78dc2a7b19610599c2b6ccb4006",
+      "bytes": 2053041,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/06411debcdbddb5100314ab9cc23f3dacd9cfe6fd885ad4654a8c58592dd9e3d.cpipc",
+      "role": "b",
+      "sha256": "ca183d70220500cfafae429c5bb54f0b2d2a9486ab2ba4ea577fc6c71939f36b",
+      "bytes": 86993776,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/348d126755607dcf9786bc415cbd8757e026e841225a22dd2be0cc3670cacffe.cpipc.packed",
+      "role": "b",
+      "sha256": "2f3aced50386ce3dd9294dd9ef217d5cf4694e91772e752cb52cf8d5e5c75c6c",
+      "bytes": 2332404,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/95af94ef8c464d12981d9572d931e05ca78dd86283961781021f5f73e94084c8.cpipc",
+      "role": "b",
+      "sha256": "bc410314d479b3d7963143950e62675e7db3393935e5c55bf66bafa3c7fe161f",
+      "bytes": 87420736,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/4f6033bfe9e50feddb1fe15d4c8ccccc7645e50e95cbdc46e003f5fc25c3e88d.cpipc.packed",
+      "role": "b",
+      "sha256": "ae51c130f4003b7f67f8a01196497833e7a18bc42f1b6e1b08408e815f4d27ad",
+      "bytes": 2150508,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/2c64176aa23c471bcdc18ff9570bd93f9f9199a590c89a3a93d62a0b7beb8ea5.cpipc",
+      "role": "b",
+      "sha256": "1ce2f729108a3df9ae5860cb23b59e92cfb30adab8a7e5192b1a0fcf28b6f486",
+      "bytes": 87349776,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/5c912d1e72828449f93b19b4cfbd794a2ffc679ba541a6e359fdaa6ef000f61e.cpipc.packed",
+      "role": "b",
+      "sha256": "1d8ae87bac6c561493c8796c0de258c92fc0d35e82d66276927ebdf1e3680ba2",
+      "bytes": 2285737,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/6df2ddcc01f684e2a0bc9989c8425f3f3656e984ecab8b0461607a3797a06644.cpipc.packed",
+      "role": "b",
+      "sha256": "55b32d4ccc7d5bd5da18239a82b54a622e86a1b614d1fea77d49c1b136d7bac2",
+      "bytes": 2297133,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/83544855a8dd633a27659e0b1d9aaede4a9eb26debe551870c37eec5ff3d772e.cpipc.packed",
+      "role": "b",
+      "sha256": "2a31200968bc8d9c40ec5ee9ede91a6c75af59bd906979064a2e4ad1df5ca31c",
+      "bytes": 2079772,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/860ec53cb2ddca8af59652818634a6b8c2aaf252ff34625b531651c83c0a2321.cpipc.packed",
+      "role": "b",
+      "sha256": "259be26fa117ae78ee355c9d2da06fe7bf9a9be2996903980b37e1c83712a018",
+      "bytes": 2297611,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/8a90bed79f1dce0da0a1a49b76bafc07fd7401e311327b5e4b2775ff4d15dfad.cpipc.packed",
+      "role": "b",
+      "sha256": "12e64ef876307474d96b4bc4274dfcf16f9adef21ffdade0bfd4b9379f12a87b",
+      "bytes": 2159266,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/90458a4fe3d0c572f1386106b00ffc39c6a216146d89134247314eea114183a2.cpipc.packed",
+      "role": "b",
+      "sha256": "f18b789e26f0f13d7f897d559c84f25a154d7a4f7b480abc8fbec5afb6ffbaec",
+      "bytes": 2181423,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/a0cbefcb46233ea6de1815abf06715c91375ff002911389af12c3fa69ecd8bd1.cpipc.packed",
+      "role": "b",
+      "sha256": "e9e2661aac38b1a460a82671bdae2306753995f516a03c68bc4e00b6e27e964c",
+      "bytes": 215398,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/30f2bfe77afcc49d7ec1b8328598ebb4b3f6924a888cbd1b9b1c29f2267ba1a5.cpipc",
+      "role": "b",
+      "sha256": "fb243bb1086cf1f25510ae233c6342943bcb7a7c722a711a2dbc7b2f33ac4072",
+      "bytes": 78029568,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/b347dc8b529fd99a93d953dabb828b96e7ecd08d5514d04006d95151cf2c2a1a.cpipc.packed",
+      "role": "b",
+      "sha256": "d4b401762356ccdedea64fa7f73b2d803867988e696186384cf007596122466d",
+      "bytes": 2287000,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/c0e6c36b24a14e6e208ac7da76cf60444e6aed96b1f8e2e084a6383c21b5a5bb.cpipc.packed",
+      "role": "b",
+      "sha256": "aa12e59812ddfca7d5f307b1da50f4a53ce39ce44b5452a1c11106d4a2d2f8ac",
+      "bytes": 2076463,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/d7a71a05de8c607d3934472b6a6b289f4ac044faad787a600580481fa8fdc12c.cpipc.packed",
+      "role": "b",
+      "sha256": "4600c6366dea7c733f37f4992f5152f4abfd588c24c6d20797b00502db232822",
+      "bytes": 2226937,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/e6afa7a2e365dc09803b1fd4cf57deae3649a5e355b2655f4f58ead5a6ff1b96.cpipc.packed",
+      "role": "b",
+      "sha256": "845639dd88c4d4e47345beb7e414a50cd1ce5bf0be3f850b12252b966523024c",
+      "bytes": 2082109,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/a0cbefcb46233ea6de1815abf06715c91375ff002911389af12c3fa69ecd8bd1.cpipc",
+      "role": "b",
+      "sha256": "c3f03f99796eac285ff5405d0206a0fc37bbbc1d0807c57cd6ce37665c73f283",
+      "bytes": 78031680,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/08a31563f19c8cd808e1d93e1b8a8c22bc836e5ffc4b1e6c5b7c18160f8f9431.cpipc",
+      "role": "b",
+      "sha256": "5682be6ba7dd74965bf271da5532cf0ce5f89d7e18ed61d2127a304111d80f83",
+      "bytes": 81538720,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/e38bcca9f9af74180477838eb706772721c080b94804b29fcd1f17820364b3c2.cpipc",
+      "role": "b",
+      "sha256": "8b4f9f22375bfe313eed6b96b745cad5e9af95034a758b3a2a2fea3b56833911",
+      "bytes": 84322928,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/92d2dd6d4e33ce3dc57fcba2520024cabe100c824845f50ca123502a5d06116f.cpipc",
+      "role": "b",
+      "sha256": "89458f9605136cf69b609c642f0cc238c005e4e13f1e0a928168f3847e2f0ba2",
+      "bytes": 87293072,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/b3ec130c1ada9486bca5254a79c7833ea3c12f400764dd9e5d984bee9e68fd59.cpipc",
+      "role": "b",
+      "sha256": "9cd5b3d0fa2840213532f455b8fa239e43f0015c237f52cc549fb7e834c8d2ed",
+      "bytes": 88137472,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/332520657042f0ce6d0f85960efcd4f699f3660d2120b2fd60bd8a582c562301.cpipc",
+      "role": "b",
+      "sha256": "7ab727901dc449c7f6e4ea6804564a8f1ec2551e7856894722fa2df8936788fc",
+      "bytes": 88217936,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/f314bd8023f18c12de06d658b55bedb1c9a632d6282e04bb201490d87c9df19d.cpipc",
+      "role": "b",
+      "sha256": "58c3e9cb6e9e353210a8fd6621b966b5bdb932f375faf8877b753f1851351a69",
+      "bytes": 88189216,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/394d7cdf4bcda79bb186e136509373d308e6d8e8760a80da82ed2fec6a4a69ba.cpipc",
+      "role": "b",
+      "sha256": "ae93eff4a754a0493258bac5c08988b91f6b28a013c62b3b6d275594c41e5209",
+      "bytes": 85751312,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/ea3ac0fe2409bf225df473d661e4271c166b9031c19713a136365e1d49186c06.cpipc",
+      "role": "b",
+      "sha256": "3b11232f1f1880da81c75066a698e1d62739d6f401f2f0a36a8ed8258e11ef41",
+      "bytes": 86070576,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/e4f259a8d89568eb981f21cca564c0dba0186055f764feeedde36a96203b33f8.cpipc",
+      "role": "b",
+      "sha256": "c8bbf81b1d0e776ef20112e9b2b796aecdfa2eae66375bf2bfcf928b60070c45",
+      "bytes": 86354656,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/a74b301d854b571368c8bd5f8b67a2da60844be95d9bf0a1265f074c7ab6de57.cpipc",
+      "role": "b",
+      "sha256": "cfe9679e6fcbd88556f4577da68ba5b0322f52d7422a42a9792dc11a552e2760",
+      "bytes": 86645040,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/bfa167e85bd2dcd23f799133664255f7018d3f91830777547ef197343a2dafc1.cpipc",
+      "role": "b",
+      "sha256": "ef8a5782e66049721d1a76d3840b2aeff1caaa00c8fc6ffa09dc8fa00fcc8e5d",
+      "bytes": 86927744,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/4de975df2b7f95ca95c93553f355ee67050f28254c3da527f53b71e9b6f49e82.cpipc",
+      "role": "b",
+      "sha256": "599d551c565c84be14ca2becc8b9b3c8da8204ef27d0fcac221e28cb176d8e1f",
+      "bytes": 87239200,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/1da41b12eb2bc3285598148b814bbec59ad8d79356d8aac00b2dc631f606c01b.cpipc",
+      "role": "b",
+      "sha256": "fc3a2179d9e03904b4c972dfe7f42f12a5d4d6a32f90ff4b9c102ac9ea830d4a",
+      "bytes": 86982512,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/e6afa7a2e365dc09803b1fd4cf57deae3649a5e355b2655f4f58ead5a6ff1b96.cpipc",
+      "role": "b",
+      "sha256": "69b3198e08678d62fe3fcdc8cbe14819b0ad7dfe7637ad76baeddab9359fe487",
+      "bytes": 87011472,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/83544855a8dd633a27659e0b1d9aaede4a9eb26debe551870c37eec5ff3d772e.cpipc",
+      "role": "b",
+      "sha256": "9644768786b514e9e03a558a80ccd27b2f4a037ee9710f9ab57a886824edc07a",
+      "bytes": 87008592,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/c0e6c36b24a14e6e208ac7da76cf60444e6aed96b1f8e2e084a6383c21b5a5bb.cpipc",
+      "role": "b",
+      "sha256": "58163164769ff55301debd7c4563ba45766ac9aec904ad3a12d5d3f530426294",
+      "bytes": 87005328,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/8a90bed79f1dce0da0a1a49b76bafc07fd7401e311327b5e4b2775ff4d15dfad.cpipc",
+      "role": "b",
+      "sha256": "0996b78488929ea7febec95c566012f39e0736e8bd8af09fd635fae9471f7fc4",
+      "bytes": 87086272,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/8b4cf2cacb5abf6cd094cf49477b33056f1370b7398e1d4a069c352bfb1746b3.cpipc",
+      "role": "b",
+      "sha256": "6fc6dfa482ccb5c091a4912f7672e29f08c8f60b4c61a9de537586badff85364",
+      "bytes": 87183392,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/6be0b7945c455b48b6be5ffc652b3afa8cd91677a4382ec0ba23479e3f76fccd.cpipc",
+      "role": "b",
+      "sha256": "6b8e0990acdc32e350f23309e4c2ead41a5ebcbb682eb2623d19095b5a9a54d7",
+      "bytes": 87322448,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/4f6033bfe9e50feddb1fe15d4c8ccccc7645e50e95cbdc46e003f5fc25c3e88d.cpipc",
+      "role": "b",
+      "sha256": "f852132c59bfe3c6a82ac51944fef3d818fade50c0f2713a498099b4ecefe38e",
+      "bytes": 87346256,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/b347dc8b529fd99a93d953dabb828b96e7ecd08d5514d04006d95151cf2c2a1a.cpipc",
+      "role": "b",
+      "sha256": "8ae4fdfbbdfd0d7fac70391dddcbd70be8218956dda8b878d36e94693d47d868",
+      "bytes": 87480544,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/5c912d1e72828449f93b19b4cfbd794a2ffc679ba541a6e359fdaa6ef000f61e.cpipc",
+      "role": "b",
+      "sha256": "b0ea7b1775999498bf68693d6d19c6e9548f6697a633742e7c1cc9192a906686",
+      "bytes": 87481440,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/6b668a66b237a432c57f6e51aed45a4622a66551404ca21eb6aa7aa5eeb43804.cpipc",
+      "role": "b",
+      "sha256": "28235b4425dafc10b305f2a77c4898c1d1ca0411e50a16e7a68f3a301be9b22e",
+      "bytes": 87415136,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/90458a4fe3d0c572f1386106b00ffc39c6a216146d89134247314eea114183a2.cpipc",
+      "role": "b",
+      "sha256": "b21e1e2563ed2ab01e4f999893ed65dffdd8b70d160b40f19765f9af38e48feb",
+      "bytes": 87321184,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/348d126755607dcf9786bc415cbd8757e026e841225a22dd2be0cc3670cacffe.cpipc",
+      "role": "b",
+      "sha256": "67bc6b0fdcdd2111e7866883e4d2a41b7f26c7822781bd5e4036ac9ae1b94af1",
+      "bytes": 87468800,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/d7a71a05de8c607d3934472b6a6b289f4ac044faad787a600580481fa8fdc12c.cpipc",
+      "role": "b",
+      "sha256": "f04294e8b4f57c1d76ef8c821af0b7c076d9573beb93382cb170b53cb22b113b",
+      "bytes": 87365600,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/860ec53cb2ddca8af59652818634a6b8c2aaf252ff34625b531651c83c0a2321.cpipc",
+      "role": "b",
+      "sha256": "8b9c61b5a7293b82de65a2c6c36d05dba074b103f58bb4d664c2a7fc77a73576",
+      "bytes": 87435968,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/6df2ddcc01f684e2a0bc9989c8425f3f3656e984ecab8b0461607a3797a06644.cpipc",
+      "role": "b",
+      "sha256": "d8efd76ed45742505d55eee38558624b52b937b27f8e18fd8ae96f2a4aa6d0a4",
+      "bytes": 87435328,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/8087f7695997add712fb336f892866d86935b174d5bacd6373cc5a90fbfd0d0d.cpipc",
+      "role": "b",
+      "sha256": "ee64272b9a152e6a67af2d92930ee520957bddadc6b6cef166a1148ca230e821",
+      "bytes": 87605936,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/fe035c0407a8613a853cccf46a2c84ae8ca7f2b2c5b42253eb8027fe4da92b9a.cpipc",
+      "role": "b",
+      "sha256": "81d8bf04648797b371c74e077512c88fa27c04b7ea5912f275fcb06ca6fe42ff",
+      "bytes": 87599408,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/1ffd3c4e9521bd28ba31c34e9259d6b3a548dbe882165689153fcf0cece5b4e4.cpipc",
+      "role": "b",
+      "sha256": "9199d5be31361c5ad34c899f9a0c4ffe17f12c2113f4eadf79613105e4f01f25",
+      "bytes": 87654016,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/bd150dcc62b071c847c7bf12a510f6256c1047a3aa3e820ca03fcf19de4885e9.cpipc",
+      "role": "b",
+      "sha256": "3c4be341eb451eeaa251c865339206148232d521d30da0f84053505c23ae5004",
+      "bytes": 1663501,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/0341fdffa04518a772108cbc03c4262b46e17140c416956c8ddff97e72508c1f.cpipc",
+      "role": "b",
+      "sha256": "3b529cfbcdd21544aee264cf6b0f35bf48df9df6aefaf715298139df94846f31",
+      "bytes": 2083040,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/363fb4deee7e35ca73155393d8fb596501847435a8854d567dce29fb9068bc36.cpipc",
+      "role": "b",
+      "sha256": "282b15fc32c5a12da5c110fc9209e19b92de126c3fd6b83ee15263b3f1af9b81",
+      "bytes": 1985226,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/356dcc665a6d44e482b82b6e0bf9669e5ab985d4adcfbf2c024ea8a5e014b184.cpipc",
+      "role": "b",
+      "sha256": "1a33a83a812b7b7de6be52a5ee27e4cef47eecc456ded09c27a86a5d9ee73370",
+      "bytes": 2008300,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/3b75dc98f3ac9bb971fad342a6a0138a665ec71b365f6a3d9a2fb39cb945b3eb.cpipc",
+      "role": "b",
+      "sha256": "70127728a3766b55fe1f7f82c0b425bca501737ada93f3e6a5c7c578309d797e",
+      "bytes": 2010557,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/d66f3e869ebfa74b4f6a13dbdb7db9bdbe6030f884722ddef1f634ff3feb1032.cpipc",
+      "role": "b",
+      "sha256": "d0f9ac656e2422064c7db004d7619be3743ed787c7329f627b277362f283d8fd",
+      "bytes": 10229445,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/65a38faf82269ca81b1a75b6008da6e2d736ce17dac8f97726f2dc2043defc69.cpipc",
+      "role": "b",
+      "sha256": "76e771c5bdb001e60e078f47c9094b212a10a11276f7685de8b6a5194b3984bc",
+      "bytes": 10242384,
+      "sqlite": false
+    },
+    {
+      "relative": "data/runtime_v3/checkpoints/cc6b2ec3bf7d0499ceddc5057c9e726dc09d195520d5de102d2ba7134e0f58db.cpipc",
+      "role": "b",
+      "sha256": "c07a70258217ada0cd43b1dff9db8527dea2c5908b68ef9db5da78120573fa8b",
+      "bytes": 10349133,
+      "sqlite": false
+    }
+  ]
+}

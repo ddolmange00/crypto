@@ -1,0 +1,24 @@
+{
+  "run_key": "a122dda611a7a8f78a618588a7c7ef4aeba66450f41d95b03edc62236dba56dd",
+  "started_at_us": 1791472983977438,
+  "ended_at_us": 1791473037051836,
+  "stop_reason": "RecorderEnded",
+  "phase": "FAILED",
+  "confirmed_phase": "Market",
+  "decision_at_us": 1791428288292035,
+  "committed_cuts": 3058,
+  "pending_events": 12,
+  "decision_hash": "8c4fb3272e5d0b4d0243b01eb6a6c5304bdcc81373d5cdd2aed48aca41d06f9b",
+  "kill_epoch": 1,
+  "authority_mode": "Entries",
+  "checkpoint_writes": 0,
+  "runtime_error": "malformed frame: lineage (T27): recorder suffix reconciliation: malformed frame: recorder checkpoint: step batch: kernel state sections: checkpoint limit: file bytes",
+  "ledger_tail": {
+    "seq": 1520,
+    "kind": "Checkpoint",
+    "chain_seq": 1475,
+    "chain_head": "8C4FB3272E5D0B4D0243B01EB6A6C5304BDCC81373D5CDD2AED48ACA41D06F9B"
+  },
+  "elapsed_seconds": 53.074398,
+  "measured_at": "2026-10-09T00:24:53.085138+09:00"
+}

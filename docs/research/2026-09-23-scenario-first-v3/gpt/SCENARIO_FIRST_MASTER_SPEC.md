@@ -645,3 +645,15 @@ Python audit 보강 회귀는 직전 105 PASS 유지.
 중요: 아직 LevelBook structure_ahead / confirmed swing pivot 탐색 자체는 Rust에 포팅하지 않았다.
 현재 structural_stop 함수는 이미 해석된 backing anchor edge + ATR을 입력받는 순수 판정 vertical slice다.
 다음은 그 두 producer를 포팅한 뒤 Golden disposition과 직접 대조한다.
+
+<!-- 2026-10-15: §32는 이 파일을 gpt/로 옮긴 뒤 GPT 세션이 저장소 루트에 새로 만든 SCENARIO_FIRST_MASTER_SPEC.md에 덧붙였던 것을 여기로 합쳤다. -->
+## 32. structure_ahead + confirmed pivot producer Rust port — 2026-09-23
+
+Python structural_stop이 소비하던 두 핵심 producer를 Rust vertical slice로 추가했다.
+- structure_ahead: side 방향 필터, distance=0 held polarity, near-level TF 예외, min-TF, excluded anchor id, distance/id 결정론 tie-break.
+- confirmed_swing_lows/highs: 좌우 k strict pivot, equal-high/low abstain, right-k closed confirmation(no-lookahead).
+- 이 producer 출력은 앞서 포팅한 structural_stop verdict에 바로 연결 가능하다.
+- Rust 회귀: 20 PASS.
+
+Golden 원장에서 structure_conflict:no_room 실표본도 재확인했다.
+다음 단계는 Golden TSV/SQLite의 실제 level/anchor/candle fixture를 Rust 구조체로 직접 읽혀 disposition parity를 batch 집계하는 것이다.

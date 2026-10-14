@@ -1,0 +1,5 @@
+read-only recovery phase=original-owners elapsed_ms=15394
+read-only recovery phase=tape-range elapsed_ms=32704
+native recovery checkpoint=1519 phase=artifact-authentication-and-decode elapsed_ms=49124
+native recovery checkpoint=1519 phase=owner-restoration elapsed_ms=7902
+native recovery checkpoint=1519 phase=tape-and-durable-suffix elapsed_ms=78110 observed_cuts=3058 applied_suffix_rows=0
