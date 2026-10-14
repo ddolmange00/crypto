@@ -121,6 +121,8 @@
 
 ### 병합하지 않은 브랜치·worktree (10-15 확인)
 
+> **10-15 정리로 처리됨**(정민님 "미커밋 전부 커밋하거나 정리"): `4ec3e04a`는 병합(`85af5c84`), 나머지 worktree·브랜치는 삭제(백업 `data/backups/cleanup_20261015/`). 상세 = `session_20261015_worktree_cleanup.md`. 아래 표는 그 전 판정 기록이다.
+
 | 대상 | 내용 | 판정 |
 |---|---|---|
 | `data/kraken-ingest-20260916` · `feature/lab-r6-validation`(`4ec3e04a`) | 09-16 LAB Kraken 재표본 수정(입력 순서·빈 버킷, manifest 재생성 + 무결성 시험) | **본 트리에 없음.** worktree가 아니라 별도 연구 브랜치이고, LAB 코드 변경은 정민님 결정 사항(AGENTS §11). 병합하면 무결성 시험을 다시 돌려야 해 시험 단계에서 결정 |
