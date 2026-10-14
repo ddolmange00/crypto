@@ -1,0 +1,40 @@
+{
+  "tf": "15m",
+  "window": {
+    "start_open_ms": 1786554000000,
+    "end_open_ms": 1789533000000
+  },
+  "step_ms": 900000,
+  "source": "data/auto_trade_runtime/candle_history.sqlite3?mode=ro table candle_history_v1 (closed bars only)",
+  "gap_policy": "common contiguous window; no imputation; venue gaps excluded by window choice",
+  "assets": {
+    "BTCUSDT": {
+      "file": "BTCUSDT_15m.csv",
+      "rows": 3311,
+      "sha256": "989557e680ffe0d94cc1714467a7befd3e66e3f38c31bb91a38279b1bee820fe",
+      "first_open_ms": 1786554000000,
+      "last_open_ms": 1789533000000
+    },
+    "ETHUSDT": {
+      "file": "ETHUSDT_15m.csv",
+      "rows": 3311,
+      "sha256": "7025ba3d86c1c2404e7d47f55ada17ff735604742b7b6505eecbc139481c93af",
+      "first_open_ms": 1786554000000,
+      "last_open_ms": 1789533000000
+    },
+    "SOLUSDT": {
+      "file": "SOLUSDT_15m.csv",
+      "rows": 3311,
+      "sha256": "2ccae8309a0c3027efc36c6bb9d1000852958f5117e38a56a50e92f45de2c55a",
+      "first_open_ms": 1786554000000,
+      "last_open_ms": 1789533000000
+    },
+    "XRPUSDT": {
+      "file": "XRPUSDT_15m.csv",
+      "rows": 3311,
+      "sha256": "b6c60ad5a176c0cc01c20ed25b4092bc50743081599515c3c2b2a7b1f5f5e6e3",
+      "first_open_ms": 1786554000000,
+      "last_open_ms": 1789533000000
+    }
+  }
+}

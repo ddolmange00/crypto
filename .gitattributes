@@ -9,3 +9,5 @@ tests/v3/fixtures/** -text
 # LAB frozen evidence (ledgers, CE1 results with source sha256 manifests) stays byte-exact on every checkout (2026-10-15).
 research/lab/strategy_campaign_bt/alpha/**/*.json -text
 research/lab/results/** -text
+research/lab/strategy_campaign_bt/data/frozen/** -text
+research/lab/strategy_campaign_bt/data/c1_golden*.json -text
