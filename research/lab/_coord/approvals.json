@@ -1,0 +1,61 @@
+{
+  "description": "R0 approval queue. Only the representative approves (decided_by). Workers request; R0 records. Gated tasks dispatch ONLY with an APPROVED item.",
+  "items": {
+    "A-001": {
+      "decided_at": "2026-09-16T06:12:12Z",
+      "decided_by": "representative",
+      "id": "A-001",
+      "kind": "prereg",
+      "note": "phase2_prereg_v1.md SUBMITTED 2026-09-16, not effective until approval. No backtests under it; no OOS opened. | ON_HOLD: F1/F2/F3 FIX done but test_c1_golden_parity_holds fails on chronology change; R6 independent re-audit of FIX not complete. Unblock order: R6 re-audit PASS, approved chronology spec, golden fixture v2 plus provenance refresh, full LAB regression green. R1 Phase-2 execution stays BLOCKED until then.",
+      "requested_at": "2026-09-16T05:53:00Z",
+      "requested_by": "R1",
+      "state": "ON_HOLD",
+      "subject": "Phase-2 preregistration v1 effectiveness"
+    },
+    "A-002": {
+      "decided_at": null,
+      "decided_by": null,
+      "id": "A-002",
+      "kind": "artifact",
+      "note": "T-R6-002 execution audit needs the checkout that actually contains research/lab/r3_execution. Do not run until resolved.",
+      "requested_at": "2026-09-16T06:12:18Z",
+      "requested_by": "R0",
+      "state": "PENDING",
+      "subject": "R3 execution artifact branch/worktree resolution"
+    },
+    "A-003": {
+      "decided_at": null,
+      "decided_by": null,
+      "id": "A-003",
+      "kind": "acceptance",
+      "note": "Accept only after: R6 re-audit PASS, approved chronology spec, golden fixture v2 plus provenance refresh, full LAB regression green.",
+      "requested_at": "2026-09-16T06:12:24Z",
+      "requested_by": "R0",
+      "state": "PENDING",
+      "subject": "FIX evidence acceptance (F1/F2/F3 infra erratum)"
+    },
+    "A-004": {
+      "decided_at": "2026-09-16T06:23:35Z",
+      "decided_by": "representative",
+      "id": "A-004",
+      "kind": "gate",
+      "note": "Approve only after C-T-FIX-002 UNVERIFIED artifact exists with scope F3-only plus f1_f2_untouched attested. | decision: C-T-FIX-002 UNVERIFIED filed with scope plus untouched attestations and R0-measured suites (5/7/58+1). Enabling R6 F3-only re-audit per direction 2026-09-16.",
+      "requested_at": "2026-09-16T06:19:10Z",
+      "requested_by": "R0",
+      "state": "APPROVED",
+      "subject": "F3 remediation evidence filed (C-T-FIX-002) — enable R6 re-audit"
+    },
+    "A-005": {
+      "decided_at": "2026-09-16T06:31:43Z",
+      "decided_by": "representative",
+      "id": "A-005",
+      "kind": "spec",
+      "note": "Approve the F1 execution-chronology spec abstracted from FIX plus R6 audits (next-open fill, signal-bar ATR, entry_time, tripwires). Golden v2 is generated under it as a NEW file with provenance; old golden byte-identical. | decision: SPEC PINNED verbatim: F1 chronology specification (APPROVED 2026-09-16, representative): (1) signal이 bar close에서 확정되는 경우 earliest executable fill은 next bar open이다. (2) signal bar의 high/low는 신규 포지션의 stop/target/exit 판정에 사용할 수 없다. (3) ATR 등 reference 값은 decision timestamp 이전에 확정된 정보만 사용한다. (4) 이 승인은 전략/파라미터/threshold 변경 승인이 아니다. | spec_sha256=35f97ac9ae72ee5bf01f6153141415568bf6a0cb7fe91c26f3afa3ea1960c3d6",
+      "requested_at": "2026-09-16T06:29:15Z",
+      "requested_by": "R0",
+      "state": "APPROVED",
+      "subject": "F1 chronology specification approval (basis for golden v2)"
+    }
+  },
+  "version": 1
+}

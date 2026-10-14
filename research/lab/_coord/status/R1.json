@@ -1,0 +1,35 @@
+{
+  "artifacts": [
+    "research/lab/strategy_campaign_bt/alpha/zoo/FREEZE.md",
+    "research/lab/strategy_campaign_bt/alpha/zoo/LEDGER_ZOO.md",
+    "research/lab/strategy_campaign_bt/alpha/zoo/ledger_zoo.json",
+    "research/lab/strategy_campaign_bt/alpha/zoo/phase2_prereg_v1.md"
+  ],
+  "blocked_by": [
+    "approval:A-001(ON_HOLD)",
+    "re-audit-chain:A-003"
+  ],
+  "branch": null,
+  "commit_hash": null,
+  "created_at": "2026-09-16T05:53:00Z",
+  "current_task": "T-R1-002",
+  "needs_approval": {
+    "items": [
+      "A-001"
+    ],
+    "required": true
+  },
+  "next_action": "A-001 ON_HOLD. A-005 spec APPROVED; golden v2 pending, then regression green, then A-003/A-001 review. Phase-2 BLOCKED. Guard: no A-003/A-001 approval, no Phase2 before regression green.",
+  "seq": 7,
+  "state": "WAITING_APPROVAL",
+  "tests": {
+    "basetemp": "C:/pt/zoofinal",
+    "failed": 0,
+    "passed": 31,
+    "ran_at": "2026-09-16T00:00:00Z",
+    "suite": "research/lab/strategy_campaign_bt/tests (at freeze)"
+  },
+  "updated_at": "2026-09-16T06:31:51Z",
+  "worker_id": "R1",
+  "worktree": null
+}

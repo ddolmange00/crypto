@@ -1,0 +1,6 @@
+[
+  {"alpha_id": "A1", "asset": "BTCUSDT", "side": "LONG", "entry_bar": 0, "exit_bar": 5, "pnl_net": 10.0},
+  {"alpha_id": "A1", "asset": "ETHUSDT", "side": "LONG", "entry_bar": 6, "exit_bar": 10, "pnl_net": -4.0},
+  {"alpha_id": "A2", "asset": "BTCUSDT", "side": "SHORT", "entry_bar": 2, "exit_bar": 7, "pnl_net": -6.0},
+  {"alpha_id": "A2", "asset": "SOLUSDT", "side": "LONG", "entry_bar": 6, "exit_bar": 9, "pnl_net": 8.0}
+]

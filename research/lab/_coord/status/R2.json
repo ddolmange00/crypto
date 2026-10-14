@@ -1,0 +1,31 @@
+{
+  "artifacts": [
+    "research/lab/strategy_campaign_bt/data/kraken/manifest.json",
+    "research/lab/strategy_campaign_bt/data/kraken/inventory.json",
+    "research/lab/strategy_campaign_bt/data/kraken/comparison.json",
+    "research/lab/_coord/completions/C-T-R2-001.json",
+    "research/lab/_coord/completions/C-T-R2-002.json"
+  ],
+  "blocked_by": [],
+  "branch": "data/kraken-ingest-20260916",
+  "commit_hash": "4ec3e04a",
+  "created_at": "2026-09-16T05:53:00Z",
+  "current_task": null,
+  "needs_approval": {
+    "items": [],
+    "required": false
+  },
+  "next_action": "resample-v2 (input-order + empty buckets, transform v2) measured 16/16 by R0. Idle otherwise.",
+  "seq": 2,
+  "state": "DONE",
+  "tests": {
+    "basetemp": "C:/pt/r0ki",
+    "failed": 0,
+    "passed": 16,
+    "ran_at": "2026-09-16T06:30:00Z",
+    "suite": "research/lab/strategy_campaign_bt/tests/test_kraken_integrity.py"
+  },
+  "updated_at": "2026-09-16T06:04:04Z",
+  "worker_id": "R2",
+  "worktree": null
+}

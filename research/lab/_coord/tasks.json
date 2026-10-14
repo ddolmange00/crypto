@@ -1,0 +1,192 @@
+{
+  "description": "R0 task queue. Dispatch is gated by r0/deps.py: depends_on rules must be SATISFIED and approval_required tasks need an APPROVED item. Violations hard-fail.",
+  "tasks": {
+    "T-FIX-001": {
+      "approval_item": "A-003",
+      "approval_required": true,
+      "completion_artifact": null,
+      "created_at": "2026-09-16T06:12:24Z",
+      "depends_on": [],
+      "id": "T-FIX-001",
+      "note": "Record-only: cross-ownership engine change, no R0 proposal on file. Evidence UNVERIFIED, never auto-promoted.",
+      "owner": "EXT",
+      "status": "BLOCKED",
+      "title": "F1/F2/F3 infra-erratum FIX by parallel lane (fills/baseline/portfolio/validate/pipeline/runner plus 7 erratum tests)",
+      "updated_at": "2026-09-16T06:12:24Z"
+    },
+    "T-FIX-002": {
+      "acceptance": {
+        "f1_f2_untouched": true,
+        "scope": "F3-only"
+      },
+      "approval_item": "A-003",
+      "approval_required": true,
+      "completion_artifact": "research/lab/_coord/completions/C-T-FIX-002.json",
+      "created_at": "2026-09-16T06:19:22Z",
+      "depends_on": [],
+      "id": "T-FIX-002",
+      "note": "Evidence C-T-FIX-002 filed UNVERIFIED; VERIFIED by re-audit C-T-R6-004 (F3 PASS) 2026-09-16. Awaiting chain (spec A-005, golden v2, regression) then A-003 acceptance.",
+      "owner": "EXT",
+      "status": "BLOCKED",
+      "title": "F3-only remediation (sparse rho gate): fix the R6 BLOCKER, leave F1/F2 untouched",
+      "updated_at": "2026-09-16T06:29:32Z"
+    },
+    "T-GOLDEN-V2": {
+      "acceptance": {
+        "old_golden_preserved": true,
+        "provenance_recorded": true
+      },
+      "approval_item": "A-005",
+      "approval_required": true,
+      "completion_artifact": null,
+      "created_at": "2026-09-16T06:29:15Z",
+      "depends_on": [],
+      "id": "T-GOLDEN-V2",
+      "note": "NEW FILE ONLY (e.g. data/c1_golden_v2.json). NEVER modify, overwrite, or delete data/c1_golden.json. Record spec hash, code hash, dataset provenance. Submit UNVERIFIED. Change reason: F1 chronology erratum (C-T-FIX-001, session_20260916_lab_infra_erratum_fix.md, spec A-005 sha256:35f97ac9ae72). Old golden baseline sha256=142ffec86196b4fda822cfe0d6c135f26e703d6dd201c4218c4be49192a01dfb bytes=23196.",
+      "owner": "EXT",
+      "status": "QUEUED",
+      "title": "Generate golden fixture v2 under approved F1 chronology spec (new file only)",
+      "updated_at": "2026-09-16T06:31:43Z"
+    },
+    "T-R0-001": {
+      "approval_required": false,
+      "completion_artifact": null,
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [],
+      "id": "T-R0-001",
+      "owner": "R0",
+      "status": "ACTIVE",
+      "title": "R0 control-plane bootstrap + evidence verification",
+      "updated_at": "2026-09-16T05:53:00Z"
+    },
+    "T-R1-001": {
+      "approval_required": false,
+      "completion_artifact": "research/lab/_coord/completions/C-T-R1-001.json",
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [],
+      "id": "T-R1-001",
+      "owner": "R1",
+      "status": "DONE",
+      "title": "Alpha Zoo Phase 1 screening (frozen: NO DISCOVERY / PROVISIONAL)",
+      "updated_at": "2026-09-16T05:53:00Z"
+    },
+    "T-R1-002": {
+      "approval_item": "A-001",
+      "approval_required": true,
+      "completion_artifact": null,
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [
+        "D1"
+      ],
+      "id": "T-R1-002",
+      "owner": "R1",
+      "status": "WAITING_APPROVAL",
+      "title": "Phase-2 preregistration v1 (SUBMITTED, not effective)",
+      "updated_at": "2026-09-16T05:53:00Z"
+    },
+    "T-R1-P2-001": {
+      "approval_item": "A-001",
+      "approval_required": true,
+      "completion_artifact": null,
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [
+        "D1"
+      ],
+      "id": "T-R1-P2-001",
+      "owner": "R1",
+      "status": "QUEUED",
+      "title": "Phase-2 research-era runs under approved prereg",
+      "updated_at": "2026-09-16T05:53:00Z"
+    },
+    "T-R2-001": {
+      "approval_required": false,
+      "completion_artifact": "research/lab/_coord/completions/C-T-R2-001.json",
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [],
+      "id": "T-R2-001",
+      "owner": "R2",
+      "status": "DONE",
+      "title": "Kraken OHLCVT ingest infra + integrity gates",
+      "updated_at": "2026-09-16T05:53:00Z"
+    },
+    "T-R3-001": {
+      "approval_required": false,
+      "completion_artifact": "research/lab/_coord/completions/C-T-R3-001.json",
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [],
+      "id": "T-R3-001",
+      "owner": "R3",
+      "status": "DONE",
+      "title": "Execution-realism workspace (fee/VIP/BNB/rebate, 3 profiles, attribution)",
+      "updated_at": "2026-09-16T05:53:00Z"
+    },
+    "T-R4-001": {
+      "approval_item": null,
+      "approval_required": true,
+      "completion_artifact": null,
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [
+        "D3"
+      ],
+      "id": "T-R4-001",
+      "owner": "R4",
+      "status": "QUEUED",
+      "title": "Portfolio analysis on validated-alpha trade stream (GATED: no qualifying alpha)",
+      "updated_at": "2026-09-16T05:53:00Z"
+    },
+    "T-R6-001": {
+      "approval_required": false,
+      "completion_artifact": "research/lab/_coord/completions/C-T-R6-001.json",
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [],
+      "id": "T-R6-001",
+      "owner": "R6",
+      "status": "DONE",
+      "title": "Adversarial validation sweep (read-only, 12 items)",
+      "updated_at": "2026-09-16T05:53:00Z"
+    },
+    "T-R6-002": {
+      "approval_item": "A-002",
+      "approval_required": true,
+      "completion_artifact": null,
+      "created_at": "2026-09-16T05:53:00Z",
+      "depends_on": [
+        "D2"
+      ],
+      "id": "T-R6-002",
+      "note": "BLOCKED/MISSING_ARTIFACT: r3_execution tree absent on current checkout.",
+      "owner": "R6",
+      "status": "BLOCKED",
+      "title": "Execution-attribution audit against R3 profiles (enabled by D2)",
+      "updated_at": "2026-09-16T06:12:18Z"
+    },
+    "T-R6-003": {
+      "approval_item": null,
+      "approval_required": false,
+      "completion_artifact": "research/lab/_coord/completions/C-T-R6-003.json",
+      "created_at": "2026-09-16T06:12:32Z",
+      "depends_on": [],
+      "id": "T-R6-003",
+      "note": "Actionable now: manual dispatch. Read-only re-audit, no fixes.",
+      "owner": "R6",
+      "status": "DONE",
+      "title": "R6 independent re-audit of F1/F2/F3 FIX (chronology change, golden parity fallout, evidence C-T-FIX-001)",
+      "updated_at": "2026-09-16T06:19:02Z"
+    },
+    "T-R6-004": {
+      "acceptance": {},
+      "approval_item": "A-004",
+      "approval_required": true,
+      "completion_artifact": "research/lab/_coord/completions/C-T-R6-004.json",
+      "created_at": "2026-09-16T06:19:28Z",
+      "depends_on": [],
+      "id": "T-R6-004",
+      "note": "Runs only after F3 remediation evidence filed. PASS gates golden v2, regression, Phase2 chain.",
+      "owner": "R6",
+      "status": "DONE",
+      "title": "R6 re-audit of F3 remediation (evidence C-T-FIX-002)",
+      "updated_at": "2026-09-16T06:29:09Z"
+    }
+  },
+  "version": 1
+}

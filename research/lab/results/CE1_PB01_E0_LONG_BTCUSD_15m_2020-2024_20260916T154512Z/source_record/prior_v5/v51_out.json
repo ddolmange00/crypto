@@ -1,0 +1,480 @@
+{
+ "splits": {
+  "TRAIN": [
+   "2021-09-03",
+   "2024-08-13"
+  ],
+  "VAL": [
+   "2024-08-13",
+   "2025-08-06"
+  ],
+  "TEST": [
+   "2025-08-06",
+   "2026-07-30"
+  ]
+ },
+ "compare": {
+  "C-E1 LONG-ONLY": {
+   "eqT": 209.28,
+   "mult": 2.0928,
+   "cagr": 0.1625,
+   "maxDD": 0.3897,
+   "n": 71,
+   "bull_n": 71,
+   "bear_n": 0,
+   "avgHold_d": 6.2,
+   "medHold_d": 5.0,
+   "longPnL": 96.93,
+   "shortPnL": 0,
+   "winrate": 0.437,
+   "avgW": 7.566,
+   "avgL": 3.44,
+   "payoff": 2.199,
+   "expectancy": 1.3652,
+   "regime": {
+    "BULL": {
+     "n": 71,
+     "sumret": 0.9693
+    },
+    "BEAR": {
+     "n": 0,
+     "sumret": 0
+    },
+    "RANGE": {
+     "n": 0,
+     "sumret": 0
+    }
+   },
+   "ignored": 0,
+   "reasons": {
+    "REGIME": 71
+   },
+   "splits": {
+    "TRAIN": {
+     "eqT": 158.5,
+     "mult": 1.585,
+     "cagr": 0.1694,
+     "maxDD": 0.3897,
+     "n": 42,
+     "bull_n": 42,
+     "bear_n": 0,
+     "avgHold_d": 6.4,
+     "medHold_d": 5.7,
+     "longPnL": 64.88,
+     "shortPnL": 0,
+     "winrate": 0.405,
+     "avgW": 9.785,
+     "avgL": 4.059,
+     "payoff": 2.411,
+     "expectancy": 1.5448,
+     "regime": {
+      "BULL": {
+       "n": 42,
+       "sumret": 0.6488
+      },
+      "BEAR": {
+       "n": 0,
+       "sumret": 0
+      },
+      "RANGE": {
+       "n": 0,
+       "sumret": 0
+      }
+     },
+     "ignored": 0,
+     "reasons": {
+      "REGIME": 42
+     }
+    },
+    "VAL": {
+     "eqT": 139.52,
+     "mult": 1.3952,
+     "cagr": 0.4045,
+     "maxDD": 0.1089,
+     "n": 15,
+     "bull_n": 15,
+     "bear_n": 0,
+     "avgHold_d": 6.7,
+     "medHold_d": 5.2,
+     "longPnL": 36.73,
+     "shortPnL": 0,
+     "winrate": 0.533,
+     "avgW": 6.579,
+     "avgL": 2.271,
+     "payoff": 2.897,
+     "expectancy": 2.4488,
+     "regime": {
+      "BULL": {
+       "n": 15,
+       "sumret": 0.3673
+      },
+      "BEAR": {
+       "n": 0,
+       "sumret": 0
+      },
+      "RANGE": {
+       "n": 0,
+       "sumret": 0
+      }
+     },
+     "ignored": 0,
+     "reasons": {
+      "REGIME": 15
+     }
+    },
+    "TEST": {
+     "eqT": 94.63,
+     "mult": 0.9463,
+     "cagr": -0.0547,
+     "maxDD": 0.1647,
+     "n": 14,
+     "bull_n": 14,
+     "bear_n": 0,
+     "avgHold_d": 5.1,
+     "medHold_d": 4.3,
+     "longPnL": -4.68,
+     "shortPnL": 0,
+     "winrate": 0.429,
+     "avgW": 2.593,
+     "avgL": 2.53,
+     "payoff": 1.025,
+     "expectancy": -0.3346,
+     "regime": {
+      "BULL": {
+       "n": 14,
+       "sumret": -0.0468
+      },
+      "BEAR": {
+       "n": 0,
+       "sumret": 0
+      },
+      "RANGE": {
+       "n": 0,
+       "sumret": 0
+      }
+     },
+     "ignored": 0,
+     "reasons": {
+      "REGIME": 14
+     }
+    }
+   }
+  },
+  "C-E1 LONG/SHORT": {
+   "eqT": 156.49,
+   "mult": 1.5649,
+   "cagr": 0.0956,
+   "maxDD": 0.3596,
+   "n": 140,
+   "bull_n": 71,
+   "bear_n": 69,
+   "avgHold_d": 6.1,
+   "medHold_d": 5.2,
+   "longPnL": 96.93,
+   "shortPnL": -16.3,
+   "winrate": 0.386,
+   "avgW": 6.94,
+   "avgL": 3.42,
+   "payoff": 2.029,
+   "expectancy": 0.5759,
+   "regime": {
+    "BULL": {
+     "n": 71,
+     "sumret": 0.9693
+    },
+    "BEAR": {
+     "n": 69,
+     "sumret": -0.163
+    },
+    "RANGE": {
+     "n": 0,
+     "sumret": 0
+    }
+   },
+   "ignored": 0,
+   "reasons": {
+    "REGIME": 140
+   },
+   "splits": {
+    "TRAIN": {
+     "eqT": 173.16,
+     "mult": 1.7316,
+     "cagr": 0.2051,
+     "maxDD": 0.3357,
+     "n": 81,
+     "bull_n": 42,
+     "bear_n": 39,
+     "avgHold_d": 6.3,
+     "medHold_d": 5.7,
+     "longPnL": 64.88,
+     "shortPnL": 17.23,
+     "winrate": 0.395,
+     "avgW": 8.298,
+     "avgL": 3.744,
+     "payoff": 2.217,
+     "expectancy": 1.0137,
+     "regime": {
+      "BULL": {
+       "n": 42,
+       "sumret": 0.6488
+      },
+      "BEAR": {
+       "n": 39,
+       "sumret": 0.1723
+      },
+      "RANGE": {
+       "n": 0,
+       "sumret": 0
+      }
+     },
+     "ignored": 0,
+     "reasons": {
+      "REGIME": 81
+     }
+    },
+    "VAL": {
+     "eqT": 90.22,
+     "mult": 0.9022,
+     "cagr": -0.0996,
+     "maxDD": 0.3395,
+     "n": 28,
+     "bull_n": 15,
+     "bear_n": 13,
+     "avgHold_d": 5.5,
+     "medHold_d": 5.0,
+     "longPnL": 36.73,
+     "shortPnL": -42.63,
+     "winrate": 0.321,
+     "avgW": 5.872,
+     "avgL": 3.092,
+     "payoff": 1.899,
+     "expectancy": -0.2105,
+     "regime": {
+      "BULL": {
+       "n": 15,
+       "sumret": 0.3673
+      },
+      "BEAR": {
+       "n": 13,
+       "sumret": -0.4263
+      },
+      "RANGE": {
+       "n": 0,
+       "sumret": 0
+      }
+     },
+     "ignored": 0,
+     "reasons": {
+      "REGIME": 28
+     }
+    },
+    "TEST": {
+     "eqT": 100.17,
+     "mult": 1.0017,
+     "cagr": 0.0017,
+     "maxDD": 0.2422,
+     "n": 31,
+     "bull_n": 14,
+     "bear_n": 17,
+     "avgHold_d": 5.9,
+     "medHold_d": 5.0,
+     "longPnL": -4.68,
+     "shortPnL": 9.09,
+     "winrate": 0.419,
+     "avgW": 4.336,
+     "avgL": 2.887,
+     "payoff": 1.502,
+     "expectancy": 0.1422,
+     "regime": {
+      "BULL": {
+       "n": 14,
+       "sumret": -0.0468
+      },
+      "BEAR": {
+       "n": 17,
+       "sumret": 0.0909
+      },
+      "RANGE": {
+       "n": 0,
+       "sumret": 0
+      }
+     },
+     "ignored": 0,
+     "reasons": {
+      "REGIME": 31
+     }
+    }
+   }
+  },
+  "EMA-LC": {
+   "full": {
+    "eqT": 151.34,
+    "mult": 1.5134,
+    "cagr": 0.0881,
+    "maxDD": 0.5835,
+    "entries": 99
+   },
+   "splits": {
+    "TRAIN": {
+     "eqT": 120.73,
+     "mult": 1.2073,
+     "cagr": 0.0661,
+     "maxDD": 0.5835,
+     "entries": 59
+    },
+    "VAL": {
+     "eqT": 149.85,
+     "mult": 1.4985,
+     "cagr": 0.5105,
+     "maxDD": 0.2232,
+     "entries": 19
+    },
+    "TEST": {
+     "eqT": 83.65,
+     "mult": 0.8365,
+     "cagr": -0.1665,
+     "maxDD": 0.2797,
+     "entries": 21
+    }
+   }
+  },
+  "BTC-BH": {
+   "full": {
+    "mult": 1.2897,
+    "maxDD": 0.7708
+   }
+  }
+ },
+ "VAL_attr": {
+  "n": 15,
+  "sumret": 36.73,
+  "monthly": {
+   "2024-09": {
+    "n": 1,
+    "sumret": 3.81
+   },
+   "2024-10": {
+    "n": 1,
+    "sumret": 2.43
+   },
+   "2024-11": {
+    "n": 3,
+    "sumret": 20.72
+   },
+   "2024-12": {
+    "n": 1,
+    "sumret": -2.77
+   },
+   "2025-01": {
+    "n": 2,
+    "sumret": 1.48
+   },
+   "2025-03": {
+    "n": 1,
+    "sumret": -1.62
+   },
+   "2025-05": {
+    "n": 3,
+    "sumret": 14.1
+   },
+   "2025-06": {
+    "n": 1,
+    "sumret": -4.24
+   },
+   "2025-07": {
+    "n": 2,
+    "sumret": 2.82
+   }
+  },
+  "worst10": [
+   {
+    "exit": "2025-06-13",
+    "ret": -4.24,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 3.0,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2025-01-08",
+    "ret": -3.01,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 4.5,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2024-12-19",
+    "ret": -2.77,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 3.3,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2024-11-26",
+    "ret": -2.08,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 5.2,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2025-03-27",
+    "ret": -1.62,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 2.8,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2025-07-05",
+    "ret": -1.59,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 2.2,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2024-11-01",
+    "ret": -0.58,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 4.0,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2025-05-26",
+    "ret": 0.08,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 5.2,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2024-10-23",
+    "ret": 2.43,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 9.3,
+    "reason": "REGIME"
+   },
+   {
+    "exit": "2024-09-30",
+    "ret": 3.81,
+    "ereg": "BULL",
+    "exit_regime": "RANGE",
+    "hold_d": 13.2,
+    "reason": "REGIME"
+   }
+  ],
+  "reasons": {
+   "REGIME": 15
+  },
+  "exit_regime": {
+   "BULL": 0,
+   "BEAR": 0,
+   "RANGE": 15
+  }
+ }
+}

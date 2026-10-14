@@ -1,0 +1,60 @@
+{
+  "version": "target-integration-v0.2-research",
+  "selection": {
+    "start": 1577836800,
+    "end": 1735689600,
+    "as_of": 1789603200,
+    "symbols": [
+      "BTCUSDT"
+    ],
+    "timeframes": [
+      "5m",
+      "15m",
+      "1h",
+      "4h",
+      "1d"
+    ],
+    "availability": "BACKFILL_CLOSE_ASSUMPTION",
+    "venue": "BINANCE_SPOT",
+    "max_rows": 1000000,
+    "read_seconds": 90.0
+  },
+  "created_at": "2026-09-17T02:14:32.083278+00:00",
+  "mode": "replay",
+  "strategy": "A",
+  "side": 1,
+  "source_hashes": {
+    "__init__.py": "43b363b9c1c39a6e784142f8537a22bb517b13fc6f080861375e83bd69d64b16",
+    "adapters.py": "c3ac446bff4d9b0a9bcac6d02f02f430db3bde4ebf4c4a8b89cb5500b8be5c97",
+    "catalog.py": "5adacb2e908469d2190f7ccdf8c5900fe19b3e1d8549d2855e5e35058b737b43",
+    "fast_price_events.py": "13ec346746783ad3a42c751ac402964cc91ffb199df041d9afd01bd31f222345",
+    "integration/__init__.py": "128146082b075e2ee709f353cec8bdee5534b6563a9b99f4098e8a9bf9f32ca1",
+    "integration/activation.py": "d577b6653c2e0f02ae407a862166cbe57d2b104061ea0c4c66bc33e9dbc92134",
+    "integration/connect.py": "e8af629338081bc5498f839dadc18257214b4d6e27e4fe839865ace8239ae62c",
+    "integration/data_reader.py": "9ddb44ac837cf59f12f34ad808af54b32b23bbaf3c7edb2fa59b2db64115770f",
+    "integration/execution.py": "3eed3f0342162d4c5dd88049c9b0d8ee6e60603b605c7f5a7840534c4eeee9a9",
+    "integration/hot_cache.py": "553db15eff37ec4f5b817a39df3c9888a69fb270a97b4115eecd624319b734df",
+    "integration/management_feed.py": "c111c33ba50a63ff349f9f7b6c07ebe83e726fcbb34a89195efd145b904c3ca1",
+    "integration/pipeline.py": "33a53fd575f10e79178adee247f6ecbf5c80074a4e2c30000f5d112b6e17d92f",
+    "integration/relative_strength.py": "7645cbad2675130ed51490cdb02e00ed519ef9cfa554be6afa9ee1615af934cf",
+    "integration/test_integration.partial_20260917.py": "6bf528c9fc4bea7713dea691824c466c1f1b3058465999ebf495b537c2e67755",
+    "integration/test_integration.py": "867c328a8d80311352ee659b48774f49822305dc4ab6cbc1d7a28416ca234ba0",
+    "integration/timeframes.py": "52a5740bd2aa6e2ad9b8c38d40d03f9f3182b3e5472f90f1f6dcb1574ce21d5a",
+    "legacy_bridge.py": "59c0b97354d2f5d9d71971af72f79c3a8738a8ad722906c6661cbc6856f74eef",
+    "management.py": "8f7dd5700cdbfcf99ac4a70ac16ac5448516c1980e9faf757ce115b94df4438c",
+    "market_facts.py": "568404c5b72297624828dceee718d6d57c7ae06471af797785c4d9fc7ee6c5f8",
+    "models.py": "fdac4b49bad3d91134634f12b1a49a84a0ed7e608c814dc73ec732f1c973777c",
+    "price_events.py": "08b1919006fb7060bec7e0a1b49fe87e9482af05539ee9b02aa92a9fcc78746e",
+    "risk.py": "23a7443adb44e1e734137fad39f37c96e262ed6116395e8d9c138aee8627d7ca",
+    "rolling_market_facts.py": "6329754baf84af69b54d517cab2fadb0cf92f063cddf10d948d72f1aaee06815",
+    "run.py": "f60f3a16ceab6658dd97b072b3c80d98c7aa852c9ca120919d5fb44603cfae73",
+    "scenarios.py": "ca730c08ee6362a74d10616ce551c95399cd454d8680e8ff51d23415a2bbb4cb",
+    "simulator.py": "3352af74f7f938e23a651a4ebb946237c8f33755be251eaaaea1b0d9bd2e7a82",
+    "test_contracts.py": "f006ccdb3265782c2d38cb345e7c66615581c69ddc7b23e3c40c459a8288df4c",
+    "verify.py": "4c640250e121f22f7869a9652e205782486a37894fccfebd6e7eb6525892aa0c"
+  },
+  "commit": "f8138077fa25ab49d22938daa0ee0afa7ada3ff5",
+  "market_db": "C:\\Users\\ddolm\\orca\\data\\bars\\crypto.sqlite3",
+  "source_db_writes": 0,
+  "status": "COMPLETED"
+}

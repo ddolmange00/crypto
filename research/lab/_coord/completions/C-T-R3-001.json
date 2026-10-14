@@ -1,0 +1,1 @@
+{"evidence": {"commit": "fc7c398f87e773301a63e3b571e604689d55fa4f", "pointers": ["pipeline/results/session_20260916_r3_execution.md", "research/lab/r3_execution"], "suite_passed": 24, "test_suite": "research/lab/r3_execution/tests"}, "id": "C-T-R3-001", "produced_at": "2026-09-16T05:53:00Z", "result": "PASS", "schema_version": 1, "task_id": "T-R3-001", "worker": "R3"}

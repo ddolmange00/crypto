@@ -1,0 +1,29 @@
+{
+  "artifacts": [
+    "research/lab/_coord/registry.json",
+    "research/lab/_coord/tasks.json",
+    "research/lab/_coord/dependencies.json"
+  ],
+  "blocked_by": [],
+  "branch": "data/kraken-ingest-20260916",
+  "commit_hash": null,
+  "created_at": "2026-09-16T05:53:00Z",
+  "current_task": "T-R0-001",
+  "needs_approval": {
+    "items": [],
+    "required": false
+  },
+  "next_action": "A-005 APPROVED (spec pinned). Next: T-GOLDEN-V2 manual dispatch on order. Guard: no A-003/A-001 approval, no Phase2 before golden-v2 plus regression green.",
+  "seq": 7,
+  "state": "RUNNING",
+  "tests": {
+    "basetemp": null,
+    "failed": 0,
+    "passed": 0,
+    "ran_at": null,
+    "suite": null
+  },
+  "updated_at": "2026-09-16T06:31:51Z",
+  "worker_id": "R0",
+  "worktree": null
+}

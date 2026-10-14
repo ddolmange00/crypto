@@ -1,0 +1,28 @@
+{
+  "strategy": "C-E1 / PB01",
+  "management": "E0",
+  "side": "LONG",
+  "source": "local Kraken spot XBTUSD native 15m",
+  "start": "2020-01-01",
+  "end_inclusive": "2024-12-31",
+  "quantity_btc": 1,
+  "initial_cash_reference_usd": 10000.0,
+  "fees_bps_per_side": 5.0,
+  "slippage_bps_per_side": 2.0,
+  "funding_per_bar": 0,
+  "leverage_or_shared_capital": false,
+  "grade": "IN_SAMPLE_RESEARCH_DIAGNOSTIC_NOT_PHASE2_OR_OOS",
+  "selection": "One existing strategy and management; no parameter search; excludes reserved 2025 final OOS",
+  "gap_policy": "Observed bars as-is; no imputation; original engine uses observed-bar index",
+  "source_hashes": {
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\adapters\\c_e1.py": "6b040bc03fac5c4c57ce42116fbda3a1de45858046f7e258dd5defd0b382fc35",
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\playbooks\\pb01.py": "f9b3805966f70ce4e3efec339cb80cd3f38c0b255f5e7c07ebacb4b63b5afc7a",
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\config.py": "8f2628ce91486199fd98a2d4241820feaeb9ff24c7d02917044ac2bc0dc338fb",
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\experiments\\baseline.py": "ead9573ca8b0dc38dd3e674412cdf791f231743c6645c0d6402514017582ac0f",
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\data\\c1_golden.json": "142ffec86196b4fda822cfe0d6c135f26e703d6dd201c4218c4be49192a01dfb",
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\data\\c1_golden_v2.json": "b3df8e6f5b52b91bbe12bea0d00ae79932a9c4a885efb5c11ddb2df930bfbd77",
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\alpha\\parity.py": "471ce3533f18e4b676be446ad0e40f021da595ef3416fb6aab1b0a0908040da5",
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\_coord\\approvals.json": "fbbcf50b9fe5886e62770954811ecdf5808516594fdf33f598b3d370e529a259",
+    "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\_coord\\tasks.json": "6f1aad3a8690c34d3470851cddbbae090cccd161224794231d9174524741ba0f"
+  }
+}

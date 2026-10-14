@@ -1,0 +1,31 @@
+{
+  "artifacts": [
+    "pipeline/results/session_20260916_lab_r6_validation.md",
+    "research/lab/_coord/completions/C-T-R6-001.json",
+    "4ec3e04a resample-v2 (fixes R6 L2 input-order + empty-bucket reporting)",
+    "research/lab/_coord/completions/C-T-R6-003.json (F1 PASS, F2 PASS, F3 BLOCKER)",
+    "research/lab/_coord/completions/C-T-R6-004.json (F3 PASS, BLOCKER RESOLVED)"
+  ],
+  "blocked_by": [],
+  "branch": "feature/lab-r6-validation",
+  "commit_hash": null,
+  "created_at": "2026-09-16T05:53:00Z",
+  "current_task": null,
+  "needs_approval": {
+    "items": [],
+    "required": false
+  },
+  "next_action": "T-GOLDEN-V2 READY in EXT lane (A-005 spec approved). New file only; old golden immutable. Awaiting dispatch order.",
+  "seq": 10,
+  "state": "DONE",
+  "tests": {
+    "basetemp": "C:/pt/r0v12",
+    "failed": 0,
+    "passed": 12,
+    "ran_at": "2026-09-16T06:45:00Z",
+    "suite": "f3_joint_gate(5) + infra_erratum(7)"
+  },
+  "updated_at": "2026-09-16T06:32:04Z",
+  "worker_id": "R6",
+  "worktree": null
+}

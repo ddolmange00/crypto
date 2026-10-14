@@ -1,0 +1,100 @@
+{
+  "status": "COMPLETED",
+  "spec": {
+    "strategy": "C-E1 / PB01",
+    "management": "E0",
+    "side": "LONG",
+    "source": "local Kraken spot XBTUSD native 15m",
+    "start": "2020-01-01",
+    "end_inclusive": "2024-12-31",
+    "quantity_btc": 1,
+    "initial_cash_reference_usd": 10000.0,
+    "fees_bps_per_side": 5.0,
+    "slippage_bps_per_side": 2.0,
+    "funding_per_bar": 0,
+    "leverage_or_shared_capital": false,
+    "grade": "IN_SAMPLE_RESEARCH_DIAGNOSTIC_NOT_PHASE2_OR_OOS",
+    "selection": "One existing strategy and management; no parameter search; excludes reserved 2025 final OOS",
+    "gap_policy": "Observed bars as-is; no imputation; original engine uses observed-bar index",
+    "source_hashes": {
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\adapters\\c_e1.py": "6b040bc03fac5c4c57ce42116fbda3a1de45858046f7e258dd5defd0b382fc35",
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\playbooks\\pb01.py": "f9b3805966f70ce4e3efec339cb80cd3f38c0b255f5e7c07ebacb4b63b5afc7a",
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\config.py": "8f2628ce91486199fd98a2d4241820feaeb9ff24c7d02917044ac2bc0dc338fb",
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\experiments\\baseline.py": "ead9573ca8b0dc38dd3e674412cdf791f231743c6645c0d6402514017582ac0f",
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\data\\c1_golden.json": "142ffec86196b4fda822cfe0d6c135f26e703d6dd201c4218c4be49192a01dfb",
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\data\\c1_golden_v2.json": "b3df8e6f5b52b91bbe12bea0d00ae79932a9c4a885efb5c11ddb2df930bfbd77",
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\strategy_campaign_bt\\alpha\\parity.py": "471ce3533f18e4b676be446ad0e40f021da595ef3416fb6aab1b0a0908040da5",
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\_coord\\approvals.json": "fbbcf50b9fe5886e62770954811ecdf5808516594fdf33f598b3d370e529a259",
+      "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\_coord\\tasks.json": "6f1aad3a8690c34d3470851cddbbae090cccd161224794231d9174524741ba0f"
+    }
+  },
+  "observed_bars": 175196,
+  "expected_bars": 175392,
+  "missing_bars": 196,
+  "gap_events": 61,
+  "max_gap_minutes": 405.0,
+  "observed_rows_sha256": "b2f03e47c462c44b6c0e8de674929942072229fe0ae2a1fbf03c67c8320ffe36",
+  "signals": 5842,
+  "campaigns": 1362,
+  "closed_trades": 1362,
+  "wins_net": 422,
+  "losses_net": 940,
+  "win_rate_net": 0.30983847283406757,
+  "profit_factor_net": 0.6385844955165443,
+  "closed_net_pnl_usd": -116438.29944916643,
+  "ledger_realized_gross_usd": -66425.43115000128,
+  "fees_usd": 50012.86829916507,
+  "funding_usd": 0.0,
+  "end_open_mtm_usd": 0.0,
+  "total_net_pnl_usd": -116438.29944916636,
+  "reference_end_equity_usd": -106438.29944916636,
+  "capital_constrained": false,
+  "open_layers_end": 0,
+  "years": [
+    {
+      "year": 2020,
+      "closed_trades": 267,
+      "net_pnl_usd": -5469.697710727759,
+      "wins_net": 94
+    },
+    {
+      "year": 2021,
+      "closed_trades": 297,
+      "net_pnl_usd": -61634.7790185433,
+      "wins_net": 85
+    },
+    {
+      "year": 2022,
+      "closed_trades": 256,
+      "net_pnl_usd": -9080.10206905259,
+      "wins_net": 84
+    },
+    {
+      "year": 2023,
+      "closed_trades": 268,
+      "net_pnl_usd": -10418.826457685534,
+      "wins_net": 80
+    },
+    {
+      "year": 2024,
+      "closed_trades": 274,
+      "net_pnl_usd": -29834.894193157244,
+      "wins_net": 79
+    }
+  ],
+  "timing_seconds": {
+    "data_load": 0.7963801000150852,
+    "equivalence_check": 0.10695589997339994,
+    "signal_preparation": 0.6742694000131451,
+    "backtest": 0.16579410000122152,
+    "load_plus_calculation": 1.6364436000294518
+  },
+  "source_and_approvals_unchanged": true,
+  "artifact_dir": "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\results\\CE1_PB01_E0_LONG_BTCUSD_15m_2020-2024_20260916T175236Z",
+  "limitations": [
+    "Fixed 1 BTC without cash/margin constraints: PnL is NOT investable portfolio return.",
+    "Single long-only E0; no averaging/pyramiding or full management comparison.",
+    "Gaps are not filled; original engine counts observed bars.",
+    "Original E0 simulation assumptions preserved; not a production-parity/OOS approval."
+  ]
+}

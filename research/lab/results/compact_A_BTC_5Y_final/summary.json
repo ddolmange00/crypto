@@ -1,0 +1,88 @@
+{
+  "grade": "PRICE_ONLY_RESEARCH_REPLAY",
+  "strategy": "A",
+  "side": 1,
+  "counts": {
+    "base_bars": 525703,
+    "activated": 207,
+    "management_TARGET_REACHED": 196,
+    "one_slot_deferred": 13,
+    "management_EXPANSION_INVALID": 221,
+    "management_STRUCTURE_ADVANCE": 401,
+    "management_RESUME": 190,
+    "management_OPPOSING_PLAYBOOK_EVENT": 82,
+    "management_OPPOSING_SETUP": 82,
+    "management_OPPOSING_INVALIDATED": 13,
+    "management_RECLAIM": 13,
+    "management_ACCEPT": 13,
+    "management_RETEST_HOLD": 4,
+    "management_TACTICAL_INVALID": 12
+  },
+  "activation": {
+    "BTCUSDT": {
+      "events": 13613,
+      "setups": 646,
+      "expired_or_invalid": 322,
+      "activated": 207,
+      "target_distance_below_cost": 117,
+      "gap_reset": 16,
+      "context_not_ready": 36
+    }
+  },
+  "rs": {},
+  "frames": {
+    "BTCUSDT": {
+      "5m": 525703,
+      "15m": 175232,
+      "1h": 43801,
+      "4h": 10936,
+      "1d": 1811,
+      "gaps": 16
+    }
+  },
+  "derived_parity": {
+    "15m_built": 175232,
+    "15m_compared": 175232,
+    "1h_built": 43801,
+    "1h_compared": 43801,
+    "4h_built": 10936,
+    "4h_compared": 10936,
+    "1d_built": 1811,
+    "1d_compared": 1811
+  },
+  "derived_mismatches": [],
+  "portfolio": {
+    "closed_campaigns": 194,
+    "campaign_profit_factor": 0.5476545625792144,
+    "grade": "OFFLINE_PRICE_ONLY_RESEARCH",
+    "closed_tranches": 695,
+    "terminal_equity": 8586.539762687158,
+    "max_drawdown_close_to_close": 0.1656839881207709,
+    "profit_factor_tranche_diagnostic": 0.603105902712922,
+    "open_tranches": 0,
+    "fees": 729.4211186855467,
+    "liquidation": null,
+    "funding": null,
+    "profile": {
+      "initial_cash": 10000.0,
+      "campaign_risk_seed": 100.0,
+      "gross_limit_multiple": 1.0,
+      "quantity_step": 1e-05,
+      "min_notional": 5.0,
+      "fill_fraction": 1.0,
+      "funding_model": "EXCLUDED_PRICE_ONLY"
+    }
+  },
+  "limitations": [
+    "No original PIT revision proof; explicit historical-close assumption.",
+    "No futures funding, margin, liquidation or shared multiasset portfolio.",
+    "MTF/RS thresholds are unoptimized research seeds."
+  ],
+  "timing_seconds": {
+    "read": 1.1473551999952178,
+    "total": 16.37518319999799
+  },
+  "cache_hit": true,
+  "real_market_backtest_executed": true,
+  "source_code_unchanged_during_run": true
+}

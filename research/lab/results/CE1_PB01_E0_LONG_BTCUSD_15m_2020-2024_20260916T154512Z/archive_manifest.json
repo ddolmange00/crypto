@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "organized_at_utc": "2026-09-16T16:07:41.344140+00:00",
+  "original_run_id": "20260916T154512Z",
+  "operation": "non_destructive_copy_and_document",
+  "preferred_result_root": "research/lab/results",
+  "destination": "C:\\Users\\ddolm\\orca\\crypto\\research\\lab\\results\\CE1_PB01_E0_LONG_BTCUSD_15m_2020-2024_20260916T154512Z",
+  "source_result_directory": "C:\\Users\\ddolm\\orca\\crypto\\pipeline\\results\\session_20260916T154512Z_lab_5y_actual",
+  "head": "4ec3e04ac4accaa1e270dd5f011dee3e223b5cb3",
+  "original_results_preserved": true,
+  "original_artifact_copies": [
+    {
+      "source": "C:\\Users\\ddolm\\orca\\crypto\\pipeline\\results\\session_20260916T154512Z_lab_5y_actual\\summary.json",
+      "destination_relative": "summary.json",
+      "sha256": "6cb77fe36794f4726c4479344343cd50ec0a42c19884e19c17ec2cb593d35084",
+      "byte_identical": true
+    },
+    {
+      "source": "C:\\Users\\ddolm\\orca\\crypto\\pipeline\\results\\session_20260916T154512Z_lab_5y_actual\\run_spec.json",
+      "destination_relative": "run_spec.json",
+      "sha256": "b7c9f8ef35ec6d804cd91dde0b6c2509ee1c51b6490dfddca39a340bd3f8c1eb",
+      "byte_identical": true
+    },
+    {
+      "source": "C:\\Users\\ddolm\\orca\\crypto\\pipeline\\results\\session_20260916T154512Z_lab_5y_actual\\trades.csv",
+      "destination_relative": "trades.csv",
+      "sha256": "7ce12943a69347906c90cb5125a22cbaf1d7f3d091e86a71ec388eed499ff893",
+      "byte_identical": true
+    },
+    {
+      "source": "C:\\Users\\ddolm\\orca\\crypto\\pipeline\\results\\session_20260916T154512Z_lab_5y_actual\\gaps.json",
+      "destination_relative": "gaps.json",
+      "sha256": "49cd3f65d7a4bec8a685e5c1c012f364daa5e57dc359eebd8f2332f6f54d6f53",
+      "byte_identical": true
+    },
+    {
+      "source": "C:\\Users\\ddolm\\orca\\crypto\\pipeline\\results\\session_20260916T154512Z_lab_5y_actual\\reproduce.py",
+      "destination_relative": "source_record/reproduce_original.py",
+      "sha256": "526514884c069f9bbe98bde56154341f351e877ac7eef7cd2e572a208349f186",
+      "byte_identical": true
+    },
+    {
+      "source": "C:\\Users\\ddolm\\orca\\crypto\\pipeline\\results\\session_20260916T154512Z_lab_5y_actual.md",
+      "destination_relative": "source_record/original_report.md",
+      "sha256": "eab943e977ba06366062180202bb6cd0adf76cc1178b05e8c6a8d1d31d363b05",
+      "byte_identical": true
+    }
+  ],
+  "artifact_content_checks": {
+    "trade_rows": true,
+    "wins": true,
+    "losses": true,
+    "net_pnl": true,
+    "fees": true,
+    "gap_count": true,
+    "missing_count": true
+  },
+  "source_snapshot_sha256": {
+    "adapters/c_e1.py": "6b040bc03fac5c4c57ce42116fbda3a1de45858046f7e258dd5defd0b382fc35",
+    "playbooks/pb01.py": "f9b3805966f70ce4e3efec339cb80cd3f38c0b255f5e7c07ebacb4b63b5afc7a",
+    "state/market_state.py": "07b35cb11c8fbd1178918412c579d45733239dcf6ea23263b810fa960989f333",
+    "data/causal.py": "ca0a7da705f89165fe41c9509b535503b619366cc181dd468238343b4477c22a",
+    "config.py": "8f2628ce91486199fd98a2d4241820feaeb9ff24c7d02917044ac2bc0dc338fb",
+    "experiments/baseline.py": "ead9573ca8b0dc38dd3e674412cdf791f231743c6645c0d6402514017582ac0f",
+    "execution/fills.py": "b6a665a9f45fe18f754637e6714c71889dd9a4aa852e7ae734fc881e69a61ec3",
+    "execution/costs.py": "9ebf5e1a3611685188b6b21fed9b9e3b47d005da97dc8cb8b3abbb93cf5a7f36",
+    "execution/accounting.py": "da9e33f24f9f70559f9c4add06b690cf729811a5884501cebe928328fbe7785b"
+  },
+  "protected_source_and_approvals_unchanged": true,
+  "tracked_diff_unchanged": true,
+  "replay_executed_during_organization": false,
+  "runner_syntax_check": "PASS (compile only, not executed)",
+  "runner_packaging_changes": [
+    "Move future import to start: correct pre-existing SyntaxError",
+    "Resolve repository root from saved script location",
+    "Write new runs under research/lab/results, not pipeline/results"
+  ],
+  "result_values_changed": false,
+  "files": {
+    "gaps.json": {
+      "bytes": 1774,
+      "sha256": "49cd3f65d7a4bec8a685e5c1c012f364daa5e57dc359eebd8f2332f6f54d6f53"
+    },
+    "REPORT.md": {
+      "bytes": 11321,
+      "sha256": "f02e825e28b62e9c325405489212862927b2abcc314e0c1d919e88d365b0455c"
+    },
+    "reproduce.py": {
+      "bytes": 12303,
+      "sha256": "fd98730a2baec1eb227927473ac75d16b459da78f3fc00ce4ff0ffe5f906a561"
+    },
+    "run_spec.json": {
+      "bytes": 2112,
+      "sha256": "b7c9f8ef35ec6d804cd91dde0b6c2509ee1c51b6490dfddca39a340bd3f8c1eb"
+    },
+    "source_record/original_report.md": {
+      "bytes": 2459,
+      "sha256": "eab943e977ba06366062180202bb6cd0adf76cc1178b05e8c6a8d1d31d363b05"
+    },
+    "source_record/reproduce_original.py": {
+      "bytes": 12374,
+      "sha256": "526514884c069f9bbe98bde56154341f351e877ac7eef7cd2e572a208349f186"
+    },
+    "source_snapshot/adapters/c_e1.py": {
+      "bytes": 2570,
+      "sha256": "6b040bc03fac5c4c57ce42116fbda3a1de45858046f7e258dd5defd0b382fc35"
+    },
+    "source_snapshot/config.py": {
+      "bytes": 1147,
+      "sha256": "8f2628ce91486199fd98a2d4241820feaeb9ff24c7d02917044ac2bc0dc338fb"
+    },
+    "source_snapshot/data/causal.py": {
+      "bytes": 1708,
+      "sha256": "ca0a7da705f89165fe41c9509b535503b619366cc181dd468238343b4477c22a"
+    },
+    "source_snapshot/execution/accounting.py": {
+      "bytes": 811,
+      "sha256": "da9e33f24f9f70559f9c4add06b690cf729811a5884501cebe928328fbe7785b"
+    },
+    "source_snapshot/execution/costs.py": {
+      "bytes": 483,
+      "sha256": "9ebf5e1a3611685188b6b21fed9b9e3b47d005da97dc8cb8b3abbb93cf5a7f36"
+    },
+    "source_snapshot/execution/fills.py": {
+      "bytes": 1692,
+      "sha256": "b6a665a9f45fe18f754637e6714c71889dd9a4aa852e7ae734fc881e69a61ec3"
+    },
+    "source_snapshot/experiments/baseline.py": {
+      "bytes": 14776,
+      "sha256": "ead9573ca8b0dc38dd3e674412cdf791f231743c6645c0d6402514017582ac0f"
+    },
+    "source_snapshot/playbooks/pb01.py": {
+      "bytes": 3294,
+      "sha256": "f9b3805966f70ce4e3efec339cb80cd3f38c0b255f5e7c07ebacb4b63b5afc7a"
+    },
+    "source_snapshot/state/market_state.py": {
+      "bytes": 1097,
+      "sha256": "07b35cb11c8fbd1178918412c579d45733239dcf6ea23263b810fa960989f333"
+    },
+    "summary.json": {
+      "bytes": 4392,
+      "sha256": "6cb77fe36794f4726c4479344343cd50ec0a42c19884e19c17ec2cb593d35084"
+    },
+    "trades.csv": {
+      "bytes": 221833,
+      "sha256": "7ce12943a69347906c90cb5125a22cbaf1d7f3d091e86a71ec388eed499ff893"
+    }
+  }
+}

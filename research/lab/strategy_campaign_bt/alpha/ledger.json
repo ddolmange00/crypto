@@ -1,0 +1,1187 @@
+{
+  "status": "SCREENING ONLY \u2014 no alpha discovery claimed; holdout untouched (see run_final.py)",
+  "evidence": "REAL_RESEARCH",
+  "dataset_id": "6dc28f2bb80ee8808e6248e42a7bb1e34005b838a3568c7c7a52302ccc8f5826",
+  "harness": {
+    "bars_per_year": 35040,
+    "rho_gate": 0.4,
+    "splits": [
+      "TRAIN",
+      "VAL",
+      "TEST"
+    ]
+  },
+  "ceiling": {
+    "BTCUSDT": {
+      "base_ev": 35888.32672999992,
+      "variants": [
+        {
+          "name": "O_size",
+          "component": "sizing",
+          "uplift": 78635.8718449999,
+          "ev": 114524.19857499983
+        },
+        {
+          "name": "O_side",
+          "component": "side_selection",
+          "uplift": 46575.565270000014,
+          "ev": 82463.89199999993
+        },
+        {
+          "name": "O_exit",
+          "component": "exit",
+          "uplift": 45750.94367999999,
+          "ev": 81639.27040999991
+        },
+        {
+          "name": "O_entry",
+          "component": "entry",
+          "uplift": 39760.561090000025,
+          "ev": 75648.88781999995
+        },
+        {
+          "name": "O_filter",
+          "component": "filtering",
+          "uplift": 28498.36340999999,
+          "ev": 64386.69013999991
+        },
+        {
+          "name": "O_regime",
+          "component": "regime",
+          "uplift": 9016.557090000024,
+          "ev": 44904.883819999945
+        }
+      ]
+    },
+    "ETHUSDT": {
+      "base_ev": 672.3176919999993,
+      "variants": [
+        {
+          "name": "O_size",
+          "component": "sizing",
+          "uplift": 2465.0316175000003,
+          "ev": 3137.3493094999994
+        },
+        {
+          "name": "O_exit",
+          "component": "exit",
+          "uplift": 2062.2228630000004,
+          "ev": 2734.5405549999996
+        },
+        {
+          "name": "O_side",
+          "component": "side_selection",
+          "uplift": 2002.043093000002,
+          "ev": 2674.360785000001
+        },
+        {
+          "name": "O_entry",
+          "component": "entry",
+          "uplift": 1916.9030370000028,
+          "ev": 2589.220729000002
+        },
+        {
+          "name": "O_filter",
+          "component": "filtering",
+          "uplift": 1195.1426170000009,
+          "ev": 1867.460309
+        },
+        {
+          "name": "O_regime",
+          "component": "regime",
+          "uplift": 261.5795770000003,
+          "ev": 933.8972689999996
+        }
+      ]
+    },
+    "SOLUSDT": {
+      "base_ev": 28.34236900000007,
+      "variants": [
+        {
+          "name": "O_size",
+          "component": "sizing",
+          "uplift": 98.89524549999999,
+          "ev": 127.23761450000006
+        },
+        {
+          "name": "O_entry",
+          "component": "entry",
+          "uplift": 85.28059399999992,
+          "ev": 113.622963
+        },
+        {
+          "name": "O_side",
+          "component": "side_selection",
+          "uplift": 80.93949399999988,
+          "ev": 109.28186299999996
+        },
+        {
+          "name": "O_exit",
+          "component": "exit",
+          "uplift": 78.16300700000002,
+          "ev": 106.5053760000001
+        },
+        {
+          "name": "O_filter",
+          "component": "filtering",
+          "uplift": 47.03525099999995,
+          "ev": 75.37762000000002
+        },
+        {
+          "name": "O_regime",
+          "component": "regime",
+          "uplift": 8.965781999999962,
+          "ev": 37.30815100000003
+        }
+      ]
+    },
+    "XRPUSDT": {
+      "base_ev": 0.10494797000000036,
+      "variants": [
+        {
+          "name": "O_exit",
+          "component": "exit",
+          "uplift": 2.9671499900000007,
+          "ev": 3.072097960000001
+        },
+        {
+          "name": "O_side",
+          "component": "side_selection",
+          "uplift": 2.248923330000002,
+          "ev": 2.3538713000000024
+        },
+        {
+          "name": "O_size",
+          "component": "sizing",
+          "uplift": 1.9814580050000012,
+          "ev": 2.0864059750000017
+        },
+        {
+          "name": "O_entry",
+          "component": "entry",
+          "uplift": 1.8897234100000002,
+          "ev": 1.9946713800000007
+        },
+        {
+          "name": "O_filter",
+          "component": "filtering",
+          "uplift": 1.2510066900000008,
+          "ev": 1.3559546600000012
+        },
+        {
+          "name": "O_regime",
+          "component": "regime",
+          "uplift": 0.4295341500000006,
+          "ev": 0.534482120000001
+        }
+      ]
+    },
+    "_pooled_map": [
+      {
+        "rank": 1,
+        "component": "sizing",
+        "uplift": 81201.78016600492,
+        "candidates": []
+      },
+      {
+        "rank": 2,
+        "component": "side_selection",
+        "uplift": 48660.79678033001,
+        "candidates": [
+          "A1",
+          "A4"
+        ]
+      },
+      {
+        "rank": 3,
+        "component": "exit",
+        "uplift": 47894.296699989995,
+        "candidates": [
+          "A2"
+        ]
+      },
+      {
+        "rank": 4,
+        "component": "entry",
+        "uplift": 41764.63444441004,
+        "candidates": [
+          "A1",
+          "A2"
+        ]
+      },
+      {
+        "rank": 5,
+        "component": "filtering",
+        "uplift": 29741.79228468999,
+        "candidates": [
+          "A1",
+          "A3"
+        ]
+      },
+      {
+        "rank": 6,
+        "component": "regime",
+        "uplift": 9287.531983150024,
+        "candidates": [
+          "A3"
+        ]
+      }
+    ]
+  },
+  "candidates": {
+    "A1": {
+      "name": "sweep-fade",
+      "hypothesis": "Confirmed-extreme sweeps that reclaim intrabar trap breakout traders; fading the sweep is structurally opposite to C-E1 continuation.",
+      "assets": {
+        "BTCUSDT": {
+          "standalone_ev": -6421.551530229886,
+          "n": 27,
+          "wr": 0.2222222222222222,
+          "fees": 1988.9937811441469,
+          "rho_vs_c1": 0.02951278944708816,
+          "additive_screening_only": {
+            "combined_ev": -11163.776522656244,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 0.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 46,
+              "ev_proxy": -10156.100000000006,
+              "mean": -220.7847826086958
+            },
+            "PULLBACK": {
+              "n": 50,
+              "ev_proxy": 304.50000000005093,
+              "mean": 6.090000000001019
+            },
+            "RESUME": {
+              "n": 45,
+              "ev_proxy": 10156.00000000003,
+              "mean": 225.68888888888952
+            },
+            "WEAKENING": {
+              "n": 47,
+              "ev_proxy": 5245.200000000004,
+              "mean": 111.6000000000001
+            }
+          },
+          "cost2x": -8345.361427656022,
+          "cost5x": -14306.975439685722,
+          "ablation_train": {
+            "E0": -2131.90299932991,
+            "E1": -4820.9744235892185,
+            "E2": -4820.9744235892185,
+            "E3": -6028.549228809471,
+            "E4": -6243.985113962208,
+            "E5": -6243.985113962208,
+            "E6": -23617.083174575368,
+            "E7": -23617.083174575368
+          }
+        },
+        "ETHUSDT": {
+          "standalone_ev": -54.58415292664722,
+          "n": 27,
+          "wr": 0.2962962962962963,
+          "fees": 62.58499947424643,
+          "rho_vs_c1": 0.0568260353830415,
+          "additive_screening_only": {
+            "combined_ev": 22.981893157499144,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 1,
+            "jaccard_bar": 0.003257328990228013,
+            "jaccard_signal": 0.003257328990228013
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 71,
+              "ev_proxy": -510.0199999999995,
+              "mean": -7.183380281690134
+            },
+            "PULLBACK": {
+              "n": 38,
+              "ev_proxy": 68.23000000000047,
+              "mean": 1.795526315789486
+            },
+            "RESUME": {
+              "n": 42,
+              "ev_proxy": 551.3700000000006,
+              "mean": 13.127857142857156
+            },
+            "SHOCK": {
+              "n": 1,
+              "ev_proxy": 4.079999999999927,
+              "mean": 4.079999999999927
+            },
+            "UNKNOWN": {
+              "n": 1,
+              "ev_proxy": -0.8600000000001273,
+              "mean": -0.8600000000001273
+            },
+            "WEAKENING": {
+              "n": 39,
+              "ev_proxy": 381.49000000000115,
+              "mean": 9.7817948717949
+            }
+          },
+          "cost2x": -117.45256991403949,
+          "cost5x": -406.7839702436304,
+          "ablation_train": {
+            "E0": 24.68005995585372,
+            "E1": -61.74484863406542,
+            "E2": -63.104455830954976,
+            "E3": -8.257125535166779,
+            "E4": -30.71391159545783,
+            "E5": -30.71391159545783,
+            "E6": -458.0254637996677,
+            "E7": -458.0254637996677
+          }
+        },
+        "SOLUSDT": {
+          "standalone_ev": -8.75914358611044,
+          "n": 31,
+          "wr": 0.16129032258064516,
+          "fees": 2.8674060368547996,
+          "rho_vs_c1": 0.03278863100496474,
+          "additive_screening_only": {
+            "combined_ev": -19.196775078655264,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 0.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 63,
+              "ev_proxy": -2.6399999999999437,
+              "mean": -0.041904761904761015
+            },
+            "PULLBACK": {
+              "n": 61,
+              "ev_proxy": 0.7900000000001199,
+              "mean": 0.012950819672133114
+            },
+            "RESUME": {
+              "n": 45,
+              "ev_proxy": -10.299999999999997,
+              "mean": -0.22888888888888884
+            },
+            "WEAKENING": {
+              "n": 55,
+              "ev_proxy": 12.919999999999973,
+              "mean": 0.23490909090909043
+            }
+          },
+          "cost2x": -11.952829664438468,
+          "cost5x": -21.53542693827876,
+          "ablation_train": {
+            "E0": -1.2467002431112633,
+            "E1": -6.926433660421026,
+            "E2": -6.870376247339664,
+            "E3": -6.887614547184057,
+            "E4": -6.5843298640556895,
+            "E5": -6.5843298640556895,
+            "E6": -38.55333094282287,
+            "E7": -38.55333094282287
+          }
+        },
+        "XRPUSDT": {
+          "standalone_ev": -0.2667948642538249,
+          "n": 30,
+          "wr": 0.1,
+          "fees": 0.03877771389711141,
+          "rho_vs_c1": -0.03219147557843403,
+          "additive_screening_only": {
+            "combined_ev": -0.28468625777532,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 1,
+            "jaccard_bar": 0.0030211480362537764,
+            "jaccard_signal": 0.0030211480362537764
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 75,
+              "ev_proxy": -0.16130000000000044,
+              "mean": -0.0021506666666666727
+            },
+            "PULLBACK": {
+              "n": 37,
+              "ev_proxy": -0.11260000000000059,
+              "mean": -0.003043243243243259
+            },
+            "RESUME": {
+              "n": 35,
+              "ev_proxy": -0.007899999999999685,
+              "mean": -0.00022571428571427671
+            },
+            "SHOCK": {
+              "n": 1,
+              "ev_proxy": 0.06619999999999981,
+              "mean": 0.06619999999999981
+            },
+            "WEAKENING": {
+              "n": 58,
+              "ev_proxy": 0.04170000000000096,
+              "mean": 0.0007189655172413959
+            }
+          },
+          "cost2x": -0.3084211531568144,
+          "cost5x": -0.3683999853183195,
+          "ablation_train": {
+            "E0": -0.17677073888262385,
+            "E1": -0.18660795301002508,
+            "E2": -0.18660795301002508,
+            "E3": -0.17839500422996935,
+            "E4": -0.16577638944181672,
+            "E5": -0.16577638944181672,
+            "E6": -0.8559510513059649,
+            "E7": -0.8559510513059649
+          }
+        }
+      }
+    },
+    "A2": {
+      "name": "squeeze-break",
+      "hypothesis": "Volatility-contraction (range < 0.5x median of prior 60) followed by 20-bar close-break rides expansion; trigger (contraction, not pullback).",
+      "assets": {
+        "BTCUSDT": {
+          "standalone_ev": -2992.5908765299946,
+          "n": 9,
+          "wr": 0.0,
+          "fees": 631.4239479585714,
+          "rho_vs_c1": 0.11417372605456413,
+          "additive_screening_only": {
+            "combined_ev": -7734.815868956352,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 4,
+            "jaccard_bar": 0.03508771929824561,
+            "jaccard_signal": 0.03508771929824561
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 7,
+              "ev_proxy": 2441.0999999999913,
+              "mean": 348.7285714285702
+            },
+            "WEAKENING": {
+              "n": 2,
+              "ev_proxy": -332.79999999998836,
+              "mean": -166.39999999999418
+            }
+          },
+          "cost2x": -3763.3392061199875,
+          "cost5x": -6075.586056107144,
+          "ablation_train": {
+            "E0": -2638.915917182847,
+            "E1": -2457.8228030258515,
+            "E2": -2653.319227204578,
+            "E3": -3758.4238730837496,
+            "E4": -3758.4238730837496,
+            "E5": -3758.4238730837496,
+            "E6": -3758.4238730837496,
+            "E7": -3758.4238730837496
+          }
+        },
+        "ETHUSDT": {
+          "standalone_ev": -56.088316119714364,
+          "n": 3,
+          "wr": 0.0,
+          "fees": 7.329603548285715,
+          "rho_vs_c1": 0.0006489164429843954,
+          "additive_screening_only": {
+            "combined_ev": 21.477729964432,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 0.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 3,
+              "ev_proxy": 7.0799999999994725,
+              "mean": 2.359999999999824
+            },
+            "WEAKENING": {
+              "n": 1,
+              "ev_proxy": -8.720000000000255,
+              "mean": -8.720000000000255
+            }
+          },
+          "cost2x": -64.37377933599964,
+          "cost5x": -89.23019442142868,
+          "ablation_train": {
+            "E0": -20.219325677999223,
+            "E1": -17.80744350807072,
+            "E2": -17.80744350807072,
+            "E3": -23.748260299607864,
+            "E4": -23.748260299607864,
+            "E5": -23.748260299607864,
+            "E6": -51.921840056895235,
+            "E7": -51.921840056895235
+          }
+        },
+        "SOLUSDT": {
+          "standalone_ev": 0.08908430940755352,
+          "n": 6,
+          "wr": 0.3333333333333333,
+          "fees": 0.5920424320781142,
+          "rho_vs_c1": 0.0001287689170639539,
+          "additive_screening_only": {
+            "combined_ev": -10.34854718313727,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 2,
+            "jaccard_bar": 0.01818181818181818,
+            "jaccard_signal": 0.01818181818181818
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 3,
+              "ev_proxy": 2.8000000000000114,
+              "mean": 0.9333333333333371
+            },
+            "WEAKENING": {
+              "n": 4,
+              "ev_proxy": -2.0200000000000102,
+              "mean": -0.5050000000000026
+            }
+          },
+          "cost2x": -0.5105227135391033,
+          "cost5x": -2.310062472621212,
+          "ablation_train": {
+            "E0": 3.0128885686935973,
+            "E1": 1.2582359979787725,
+            "E2": 1.2582359979787725,
+            "E3": 1.4122412681281276,
+            "E4": -0.23275986932094384,
+            "E5": -0.23275986932094384,
+            "E6": 0.6578431671041471,
+            "E7": 0.6578431671041471
+          }
+        },
+        "XRPUSDT": {
+          "standalone_ev": -0.08376927662720846,
+          "n": 6,
+          "wr": 0.16666666666666666,
+          "fees": 0.007859591536830857,
+          "rho_vs_c1": -4.041734707329991e-05,
+          "additive_screening_only": {
+            "combined_ev": -0.1016606701487035,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 1,
+            "jaccard_bar": 0.007633587786259542,
+            "jaccard_signal": 0.007633587786259542
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 2,
+              "ev_proxy": -0.012799999999999923,
+              "mean": -0.006399999999999961
+            },
+            "SHOCK": {
+              "n": 1,
+              "ev_proxy": -0.035600000000000076,
+              "mean": -0.035600000000000076
+            },
+            "WEAKENING": {
+              "n": 3,
+              "ev_proxy": 0.017400000000000082,
+              "mean": 0.005800000000000027
+            }
+          },
+          "cost2x": -0.09231035198172322,
+          "cost5x": -0.1179357953624276,
+          "ablation_train": {
+            "E0": -0.0734546375751961,
+            "E1": -0.07605441701707605,
+            "E2": -0.08027541243973246,
+            "E3": -0.07500745269862819,
+            "E4": -0.07395957826702215,
+            "E5": -0.07395957826702215,
+            "E6": -0.07395957826702215,
+            "E7": -0.07395957826702215
+          }
+        }
+      }
+    },
+    "A3": {
+      "name": "shock-fade",
+      "hypothesis": "SHOCK-stage bars over-extend; fading the shock close with the engine's fixed 2ATR/2R exits harvests reversion C-E1 never touches.",
+      "assets": {
+        "BTCUSDT": {
+          "standalone_ev": 3610.4517069905924,
+          "n": 4,
+          "wr": 0.75,
+          "fees": 297.97351290597743,
+          "rho_vs_c1": 0.1156411594108956,
+          "additive_screening_only": {
+            "combined_ev": -1131.7732854357646,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 0.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "SHOCK": {
+              "n": 4,
+              "ev_proxy": 693.3999999999942,
+              "mean": 173.34999999999854
+            }
+          },
+          "cost2x": 3324.725003212756,
+          "cost5x": 2466.8181131671063,
+          "ablation_train": {
+            "E0": 2331.576493542836,
+            "E1": 825.1534241399622,
+            "E2": 825.1534241399622,
+            "E3": 825.1534241399622,
+            "E4": 144.68578307733515,
+            "E5": 144.68578307733515,
+            "E6": 144.68578307733515,
+            "E7": 144.68578307733515
+          }
+        },
+        "ETHUSDT": {
+          "standalone_ev": -51.32110303623267,
+          "n": 3,
+          "wr": 0.3333333333333333,
+          "fees": 6.947657329146457,
+          "rho_vs_c1": 0.00016754424758944232,
+          "additive_screening_only": {
+            "combined_ev": 26.244943047913694,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 0.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "SHOCK": {
+              "n": 5,
+              "ev_proxy": -247.26000000000022,
+              "mean": -49.45200000000004
+            }
+          },
+          "cost2x": -57.94567527122672,
+          "cost5x": 28.298170524643865,
+          "ablation_train": {
+            "E0": -112.91560856842807,
+            "E1": -112.91560856842807,
+            "E2": -112.91560856842807,
+            "E3": -112.91560856842807,
+            "E4": -112.91560856842807,
+            "E5": -112.91560856842807,
+            "E6": -96.46081597185912,
+            "E7": -96.46081597185912
+          }
+        },
+        "SOLUSDT": {
+          "standalone_ev": 5.397698522989231,
+          "n": 5,
+          "wr": 0.6,
+          "fees": 0.4756806144393429,
+          "rho_vs_c1": 0.0006929518965595927,
+          "additive_screening_only": {
+            "combined_ev": -5.0399329695555934,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 0.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "SHOCK": {
+              "n": 9,
+              "ev_proxy": 4.229999999999976,
+              "mean": 0.4699999999999973
+            }
+          },
+          "cost2x": 5.0223504433433845,
+          "cost5x": 3.1664039202969434,
+          "ablation_train": {
+            "E0": 2.700806826906046,
+            "E1": 2.6306838483942556,
+            "E2": 2.6306838483942556,
+            "E3": 2.1677221713234758,
+            "E4": -0.21495589388177905,
+            "E5": -0.21495589388177905,
+            "E6": 0.06972068158393085,
+            "E7": 0.06972068158393085
+          }
+        },
+        "XRPUSDT": {
+          "standalone_ev": -0.02790622741849802,
+          "n": 6,
+          "wr": 0.3333333333333333,
+          "fees": 0.008670239516807999,
+          "rho_vs_c1": -3.12113431652762e-06,
+          "additive_screening_only": {
+            "combined_ev": -0.04579762093999307,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 0.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "SHOCK": {
+              "n": 8,
+              "ev_proxy": -0.013699999999999823,
+              "mean": -0.001712499999999978
+            }
+          },
+          "cost2x": -0.03724217179842526,
+          "cost5x": -0.06525686714303447,
+          "ablation_train": {
+            "E0": 0.011456234722572844,
+            "E1": -0.06995388713949069,
+            "E2": -0.06995388713949069,
+            "E3": -0.02929986956587527,
+            "E4": -0.008226534586356138,
+            "E5": -0.008226534586356138,
+            "E6": -0.013619502578876563,
+            "E7": -0.013619502578876563
+          }
+        }
+      }
+    },
+    "A4": {
+      "name": "anti-c1-probe",
+      "hypothesis": "DIAGNOSTIC PROBE, not an alpha claim: fade every C-E1 signal. Profitable => C-E1 edge sign is negative on this harness.",
+      "assets": {
+        "BTCUSDT": {
+          "standalone_ev": 2912.372624925836,
+          "n": 22,
+          "wr": 0.5,
+          "fees": 1620.568780219855,
+          "rho_vs_c1": -0.03958947116830143,
+          "additive_screening_only": {
+            "combined_ev": -1829.8523675005208,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 1.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 78,
+              "ev_proxy": -53085.59999999994,
+              "mean": -680.5846153846146
+            },
+            "RESUME": {
+              "n": 6,
+              "ev_proxy": 916.6000000000131,
+              "mean": 152.76666666666884
+            },
+            "WEAKENING": {
+              "n": 25,
+              "ev_proxy": 4918.500000000007,
+              "mean": 196.7400000000003
+            }
+          },
+          "cost2x": 1386.2545249839823,
+          "cost5x": -4440.696263881132,
+          "ablation_train": {
+            "E0": 933.1986844593175,
+            "E1": -685.8858260483503,
+            "E2": -1016.3615596411764,
+            "E3": -497.97522216601465,
+            "E4": -827.3552544359318,
+            "E5": -827.3552544359318,
+            "E6": -10488.84828951475,
+            "E7": -10488.84828951475
+          }
+        },
+        "ETHUSDT": {
+          "standalone_ev": -85.81797968050523,
+          "n": 18,
+          "wr": 0.3888888888888889,
+          "fees": 42.443994249587455,
+          "rho_vs_c1": -0.2439009537559529,
+          "additive_screening_only": {
+            "combined_ev": -8.251933596358867,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 1.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 76,
+              "ev_proxy": -1185.9499999999996,
+              "mean": -15.60460526315789
+            },
+            "RESUME": {
+              "n": 15,
+              "ev_proxy": 53.2800000000002,
+              "mean": 3.5520000000000134
+            },
+            "WEAKENING": {
+              "n": 24,
+              "ev_proxy": 82.59000000000015,
+              "mean": 3.441250000000006
+            }
+          },
+          "cost2x": -122.13121030035836,
+          "cost5x": -111.7995175938504,
+          "ablation_train": {
+            "E0": -112.21198884684418,
+            "E1": -149.23674528559786,
+            "E2": -168.985904693438,
+            "E3": -186.2019843483431,
+            "E4": -189.81156891064893,
+            "E5": -189.81156891064893,
+            "E6": -201.66200925243538,
+            "E7": -201.66200925243538
+          }
+        },
+        "SOLUSDT": {
+          "standalone_ev": -3.5850123166565027,
+          "n": 20,
+          "wr": 0.4,
+          "fees": 1.829301931971314,
+          "rho_vs_c1": 0.0337487797759199,
+          "additive_screening_only": {
+            "combined_ev": -14.022643809201327,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 1.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 61,
+              "ev_proxy": -43.550000000000026,
+              "mean": -0.7139344262295086
+            },
+            "RESUME": {
+              "n": 6,
+              "ev_proxy": -2.4200000000000017,
+              "mean": -0.4033333333333336
+            },
+            "WEAKENING": {
+              "n": 38,
+              "ev_proxy": 4.05999999999996,
+              "mean": 0.10684210526315684
+            }
+          },
+          "cost2x": -4.256630140291236,
+          "cost5x": -10.442398323357338,
+          "ablation_train": {
+            "E0": -6.986167564447896,
+            "E1": -1.7633825411867292,
+            "E2": -2.1665175067792006,
+            "E3": -2.047418434109204,
+            "E4": -1.5306224675259728,
+            "E5": -1.5306224675259728,
+            "E6": -16.125498528359458,
+            "E7": -16.125498528359458
+          }
+        },
+        "XRPUSDT": {
+          "standalone_ev": -0.12619242717482848,
+          "n": 20,
+          "wr": 0.3,
+          "fees": 0.026118084247201426,
+          "rho_vs_c1": -0.0013798496574419093,
+          "additive_screening_only": {
+            "combined_ev": -0.14408382069632353,
+            "note": "additive EV, no shared-capital interaction modelled"
+          },
+          "overlap": {
+            "same_bar_same_side": 0,
+            "jaccard_bar": 1.0,
+            "jaccard_signal": 0.0
+          },
+          "regime": {
+            "ADVANCE": {
+              "n": 79,
+              "ev_proxy": -0.678800000000001,
+              "mean": -0.008592405063291151
+            },
+            "RESUME": {
+              "n": 13,
+              "ev_proxy": 0.1929000000000004,
+              "mean": 0.01483846153846157
+            },
+            "WEAKENING": {
+              "n": 34,
+              "ev_proxy": 0.1524000000000002,
+              "mean": 0.004482352941176476
+            }
+          },
+          "cost2x": -0.14926033827578067,
+          "cost5x": -0.22552537199408107,
+          "ablation_train": {
+            "E0": -0.14998370913053805,
+            "E1": 0.006143512746348279,
+            "E2": 0.006143512746348279,
+            "E3": 0.008876243962731678,
+            "E4": -0.009225308711393154,
+            "E5": -0.009225308711393154,
+            "E6": -0.30661390431123436,
+            "E7": -0.30661390431123436
+          }
+        }
+      }
+    }
+  },
+  "portfolio": {
+    "TRAIN": {
+      "C1_only": {
+        "ev": -3217.1379766598966,
+        "counts": {
+          "trades": 57,
+          "open_at_end": 0,
+          "skipped_exposure": 0,
+          "skipped_conflict": 0,
+          "mtm": 0,
+          "equity": 6782.862023340103
+        },
+        "fees": 1102.9417986239398,
+        "curve": {
+          "terminal_multiple": 0.6782862023340104,
+          "cagr": -0.9997304489445159,
+          "mdd": 0.3845812397647947,
+          "equity_end": 6782.862023340103
+        }
+      },
+      "combined": {
+        "A1": {
+          "ev": -5481.412085145881,
+          "counts": {
+            "trades": 134,
+            "open_at_end": 0,
+            "skipped_exposure": 0,
+            "skipped_conflict": 25,
+            "mtm": 0,
+            "equity": 4518.587914854119
+          },
+          "fees": 2291.15150072012,
+          "curve": {
+            "terminal_multiple": 0.4518587914854119,
+            "cagr": -0.9999999503811082,
+            "mdd": 0.7492555419930336,
+            "equity_end": 4518.587914854119
+          }
+        },
+        "A2": {
+          "ev": -5870.190755905351,
+          "counts": {
+            "trades": 74,
+            "open_at_end": 0,
+            "skipped_exposure": 0,
+            "skipped_conflict": 1,
+            "mtm": 0,
+            "equity": 4129.809244094649
+          },
+          "fees": 1658.563508880075,
+          "curve": {
+            "terminal_multiple": 0.41298092440946493,
+            "cagr": -0.9999999926143132,
+            "mdd": 0.5870631440597034,
+            "equity_end": 4129.809244094649
+          }
+        },
+        "A3": {
+          "ev": -2115.9392607099708,
+          "counts": {
+            "trades": 68,
+            "open_at_end": 0,
+            "skipped_exposure": 0,
+            "skipped_conflict": 5,
+            "mtm": 0,
+            "equity": 7884.060739290029
+          },
+          "fees": 1254.705943933033,
+          "curve": {
+            "terminal_multiple": 0.788406073929003,
+            "cagr": -0.9934841815906013,
+            "mdd": 0.3519682993312267,
+            "equity_end": 7884.060739290029
+          }
+        }
+      }
+    },
+    "VAL": {
+      "C1_only": {
+        "ev": -1457.9764925683794,
+        "counts": {
+          "trades": 22,
+          "open_at_end": 1,
+          "skipped_exposure": 0,
+          "skipped_conflict": 0,
+          "mtm": 0.012019439999999992,
+          "equity": 8542.02350743162
+        },
+        "fees": 486.7875331818147,
+        "curve": {
+          "terminal_multiple": 0.8542023507431621,
+          "cagr": -0.9997615068024428,
+          "mdd": 0.14579809526488544,
+          "equity_end": 8542.02350743162
+        }
+      },
+      "combined": {
+        "A1": {
+          "ev": -3241.0774296866184,
+          "counts": {
+            "trades": 58,
+            "open_at_end": 1,
+            "skipped_exposure": 0,
+            "skipped_conflict": 10,
+            "mtm": 0.012019439999999992,
+            "equity": 6758.922570313382
+          },
+          "fees": 1296.1404018111054,
+          "curve": {
+            "terminal_multiple": 0.6758922570313382,
+            "cagr": -0.9999999990107019,
+            "mdd": 0.42561414746367027,
+            "equity_end": 6758.922570313382
+          }
+        },
+        "A2": {
+          "ev": -1850.5751725850077,
+          "counts": {
+            "trades": 29,
+            "open_at_end": 1,
+            "skipped_exposure": 0,
+            "skipped_conflict": 2,
+            "mtm": 0.012019439999999992,
+            "equity": 8149.424827414992
+          },
+          "fees": 570.5429455298665,
+          "curve": {
+            "terminal_multiple": 0.8149424827414993,
+            "cagr": -0.9999802346620205,
+            "mdd": 0.1850579616115869,
+            "equity_end": 8149.424827414992
+          }
+        },
+        "A3": {
+          "ev": -114.84924435448374,
+          "counts": {
+            "trades": 27,
+            "open_at_end": 1,
+            "skipped_exposure": 0,
+            "skipped_conflict": 0,
+            "mtm": 0.012019439999999992,
+            "equity": 9885.150755645516
+          },
+          "fees": 569.7242209071245,
+          "curve": {
+            "terminal_multiple": 0.9885150755645516,
+            "cagr": -0.4574205589776712,
+            "mdd": 0.1449941341759293,
+            "equity_end": 9885.150755645516
+          }
+        }
+      }
+    },
+    "TEST": {
+      "C1_only": {
+        "ev": -963.0576597885993,
+        "counts": {
+          "trades": 23,
+          "open_at_end": 2,
+          "skipped_exposure": 0,
+          "skipped_conflict": 0,
+          "mtm": 0.29097878000000366,
+          "equity": 9036.9423402114
+        },
+        "fees": 564.2521666151911,
+        "curve": {
+          "terminal_multiple": 0.90369423402114,
+          "cagr": -0.9952989377107481,
+          "mdd": 0.13740273777807147,
+          "equity_end": 9036.9423402114
+        }
+      },
+      "combined": {
+        "A1": {
+          "ev": -2537.3330760217223,
+          "counts": {
+            "trades": 59,
+            "open_at_end": 3,
+            "skipped_exposure": 0,
+            "skipped_conflict": 10,
+            "mtm": 0.9407027800000098,
+            "equity": 7462.666923978278
+          },
+          "fees": 1294.9295198778946,
+          "curve": {
+            "terminal_multiple": 0.7462666923978277,
+            "cagr": -0.9999998128381907,
+            "mdd": 0.2906327513197031,
+            "equity_end": 7462.666923978278
+          }
+        },
+        "A2": {
+          "ev": -1698.2339908921258,
+          "counts": {
+            "trades": 28,
+            "open_at_end": 4,
+            "skipped_exposure": 0,
+            "skipped_conflict": 7,
+            "mtm": 1.6152410799998829,
+            "equity": 8301.766009107874
+          },
+          "fees": 726.8643956533414,
+          "curve": {
+            "terminal_multiple": 0.8301766009107874,
+            "cagr": -0.9999473191912329,
+            "mdd": 0.2025644688969698,
+            "equity_end": 8301.766009107874
+          }
+        },
+        "A3": {
+          "ev": -859.3491411302675,
+          "counts": {
+            "trades": 26,
+            "open_at_end": 2,
+            "skipped_exposure": 0,
+            "skipped_conflict": 0,
+            "mtm": 0.29097878000000366,
+            "equity": 9140.650858869732
+          },
+          "fees": 566.9339067634678,
+          "curve": {
+            "terminal_multiple": 0.9140650858869732,
+            "cagr": -0.9913999899725802,
+            "mdd": 0.13740273777807147,
+            "equity_end": 9140.650858869732
+          }
+        }
+      }
+    }
+  }
+}

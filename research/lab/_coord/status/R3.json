@@ -1,0 +1,32 @@
+{
+  "artifacts": [
+    "research/lab/r3_execution/fee_schedule.py",
+    "research/lab/r3_execution/execution_profiles.py",
+    "research/lab/r3_execution/fill_realism.py",
+    "research/lab/r3_execution/funding_schedule.py",
+    "research/lab/r3_execution/attribution.py",
+    "research/lab/_coord/completions/C-T-R3-001.json"
+  ],
+  "blocked_by": [],
+  "branch": "feature/lab-r3-execution",
+  "commit_hash": "fc7c398f87e773301a63e3b571e604689d55fa4f",
+  "created_at": "2026-09-16T05:53:00Z",
+  "current_task": null,
+  "needs_approval": {
+    "items": [],
+    "required": false
+  },
+  "next_action": "Tree absent on current checkout (branch data/kraken-ingest-20260916 predates R3 commit). Last evidence: fc7c398f, 24 passed. No action until checkout containing R3.",
+  "seq": 2,
+  "state": "DONE",
+  "tests": {
+    "basetemp": "C:/pt/r3exec2",
+    "failed": 0,
+    "passed": 24,
+    "ran_at": "2026-09-16T00:00:00Z",
+    "suite": "research/lab/r3_execution/tests"
+  },
+  "updated_at": "2026-09-16T06:04:04Z",
+  "worker_id": "R3",
+  "worktree": null
+}
