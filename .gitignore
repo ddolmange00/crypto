@@ -94,3 +94,16 @@ rust/target/
 # v3 desk (ui/desk): Node deps and live-preview generated data
 ui/desk/node_modules/
 ui/desk/preview-live/
+
+# 2026-10-15 정리(정민님 "미커밋 전부 커밋하거나 정리"): 작업 임시물·연구 산출물은 커밋하지 않는다
+# (docs/research/2026-09-23-scenario-first-v3/12_data_bloat_rootcause.md ③). 문서가 인용한 근거 파일만 -f로 추적한다
+# (pipeline/scratch/20261008_framework_repair/ 근거 12개 · research/lab/results/ 의 CE1 동결 결과와 compact_A_BTC_5Y_final).
+pipeline/scratch/
+pipeline/results/**/*.stderr.txt
+research/lab/**/*.zip
+research/lab/**/target/
+research/lab/cache/
+research/lab/study/results/
+research/lab/results/*
+!research/lab/results/CE1_*/
+!research/lab/results/compact_A_BTC_5Y_final/
