@@ -135,7 +135,7 @@ fn native_live_rates_are_pit_exact_deduplicated_and_survive_authenticated_checkp
         let before = bar_step(&bars[0])?;
         tape.append(&encode_step(&before)?)?;
         kernel.step(&before.batch, &before.payloads)?;
-        assert!(kernel.state().funding_sources.get(&Symbol::BTC).is_none());
+        assert!(!kernel.state().funding_sources.contains_key(&Symbol::BTC));
         let receipt = Ts(SETTLEMENT + 10 * Dur::SECOND.0);
         let observed = funding_step(&bars[1], rate, Dur(8 * HOUR), receipt, 1)?;
         tape.append(&encode_step(&observed)?)?;

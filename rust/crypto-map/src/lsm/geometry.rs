@@ -119,6 +119,17 @@ pub fn is_range_touching(range: &PriceRange, lo: Px, hi: Px) -> bool {
     range.low <= hi && range.high >= lo
 }
 
+/// The side a bar lying wholly outside `[lo, hi]` left the band to; `None` while it touches.
+pub fn read_departure_side(range: &PriceRange, lo: Px, hi: Px) -> Option<ApproachSide> {
+    if range.low > hi {
+        Some(ApproachSide::Above)
+    } else if range.high < lo {
+        Some(ApproachSide::Below)
+    } else {
+        None
+    }
+}
+
 /// The whole bar lies outside `[lo, hi]` on the approach side (L16 separation).
 pub fn is_range_outside_on_side(range: &PriceRange, lo: Px, hi: Px, a: ApproachSide) -> bool {
     match a {

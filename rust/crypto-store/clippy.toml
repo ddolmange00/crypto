@@ -1,0 +1,6 @@
+# Test-code allowances, the same three lines the six kernel crates carry (their determinism
+# disallow-lists stay kernel-only: this crate owns IO, clocks and threads). Production code keeps
+# the workspace `unwrap_used`/`expect_used`/`panic` deny (2026-10-20, v63 `clippy --tests` gate).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

@@ -381,7 +381,7 @@ impl TapeWriter {
         self.next_seq
     }
 
-    /// Earliest actual unsealed hour, only after every source closed and close+2m.
+    /// Earliest actual unsealed hour, only after every source closed and close + `TAPE_SEAL_GRACE`.
     /// This checks cached native metadata only. A torn original blocks later hours;
     /// an active source, grace wait, or in-flight job has no dispatchable candidate yet.
     pub fn next_closed_unsealed_hour(&self, now: Ts) -> Result<Option<SegmentId>, TapeError> {
@@ -718,7 +718,7 @@ impl TapeWriter {
         }
         if hour.hour >= 24 || now < super::sealed::hour_ready_at(hour)? {
             return Err(TapeError::Policy(
-                "Tape hour has not reached close+2m".into(),
+                "Tape hour has not reached close + TAPE_SEAL_GRACE".into(),
             ));
         }
         let already_sealed = self

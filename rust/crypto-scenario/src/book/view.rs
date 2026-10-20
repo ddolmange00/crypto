@@ -51,7 +51,12 @@ impl ScenarioBook {
             return Ok(None);
         };
         let card = &entry.card;
-        let ttl_deadline = compute_ttl_deadline(card.scenario_tf, card.created_at, card.ttl_bars)?;
+        // D-80: the TTL origin is the first fill when the book kept it (`apply_fills`, policy
+        // `card.scout_ttl_from_fill`), else the creation — the same origin `apply_ttl` expires on,
+        // so a card the book holds ARMED is never past its deadline for the entry layer
+        // (2026-10-19 pre-build review: a late SCOUT's CONFIRMATION was refused as TtlElapsed).
+        let ttl_from = entry.first_fill_at.unwrap_or(card.created_at);
+        let ttl_deadline = compute_ttl_deadline(card.scenario_tf, ttl_from, card.ttl_bars)?;
         Ok(Some(CardContext {
             card,
             package_review: entry.package_review.as_ref(),

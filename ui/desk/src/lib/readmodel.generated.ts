@@ -122,6 +122,19 @@ export interface CapitalRow {
   mark_e8?: string | null
   ordinal?: number | null
   source_ref?: string | null
+  package_id?: string | null
+  trades?: number | null
+  wins?: number | null
+  losses?: number | null
+  win_rate_e8?: string | null
+  profit_factor_e8?: string | null
+  expectancy_e16?: string | null
+  gross_profit_e16?: string | null
+  gross_loss_e16?: string | null
+  long_exposure_e16?: string | null
+  short_exposure_e16?: string | null
+  net_exposure_e16?: string | null
+  gross_exposure_e16?: string | null
 }
 
 export interface CardbookRow {
@@ -178,6 +191,16 @@ export interface CardbookRow {
   plan_scope?: string | null
   ttl_bars?: number | null
   reason?: string | null
+  anchor_line?: string | null
+  score_playbook?: string | null
+  score_regime?: string | null
+  score_p_e8?: string | null
+  score_expected_r_e8?: string | null
+  score_grade?: string | null
+  score_features?: string | null
+  score_stage?: string | null
+  score_enter?: boolean | null
+  score_at_us?: number | null
 }
 
 export interface DerivsRow {
@@ -401,6 +424,7 @@ export interface MapRow {
   swing_pivots?: number | null
   period_levels?: number | null
   volume_nodes?: number | null
+  members_m15?: number | null
 }
 
 export interface OrdersRow {
@@ -499,6 +523,13 @@ export interface WhynotRow {
   cost_e16?: string | null
   net_room_e8?: string | null
   room_verdict?: string | null
+  day_kst?: string | null
+  entries?: number | null
+  cards_created?: number | null
+  target_min?: number | null
+  below_target?: boolean | null
+  day_complete?: boolean | null
+  top_blocks?: string | null
 }
 
 export interface ReadmodelRows {

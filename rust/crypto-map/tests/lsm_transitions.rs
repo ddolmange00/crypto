@@ -130,10 +130,15 @@ fn range_cases() -> Vec<Case> {
             )
         },
         Case {
-            setup: |t| t.progress.awaiting_departure = true,
+            // Born guessing the far side (`a` flipped): the harness's `a` check then holds only
+            // if the departure resets `a` to the side the bar left to (2026-10-19 review).
+            setup: |t| {
+                t.progress.awaiting_departure = true;
+                t.state.a = flip(t.state.a);
+            },
             check: |t, _| !t.progress.awaiting_departure,
             ..case(
-                "G-4 IDLE: a bar away from the band ends the wait, still silent",
+                "G-4 IDLE: a bar away from the band ends the wait, still silent; the side it left to is the approach side",
                 LsmRow::L01,
                 Idle,
                 Input::Minute(Ohlc(9860, 9870, 9855, 9865)),

@@ -165,11 +165,20 @@ pub fn compute_near_reject_price(
 ) -> Result<Px, NumError> {
     let back = compute_a_distance(policy.near_reject.floor_a, a_pin)?;
     let floor = stop_outward(move_favourable(side, close, Px(-back.0))?, tick, side)?;
-    Ok(match (side, best_opposite) {
-        (_, None) => floor,
-        (Side::Long, Some(ask)) => floor.max(ask),
-        (Side::Short, Some(bid)) => floor.min(bid),
-    })
+    Ok(compute_uncrossed_reduce_price(side, floor, best_opposite))
+}
+
+/// M-6 maker rule of a reducing limit of a `side` campaign: long `max(px, best_ask)`, short
+/// `min(px, best_bid)` — a resting reduce never prices through the market; `best_opposite` is the
+/// BOOK touch, else one tick beyond the last available 1m close (`TargetFacts::best_opposite`);
+/// `None` leaves `px`. 2026-10-19: also the TACTICAL limit — a TACTICAL at a T the price already
+/// passed (long 110.2 with the mark at 115) was booked as a maker at 110.2.
+pub fn compute_uncrossed_reduce_price(side: Side, px: Px, best_opposite: Option<Px>) -> Px {
+    match (side, best_opposite) {
+        (_, None) => px,
+        (Side::Long, Some(ask)) => px.max(ask),
+        (Side::Short, Some(bid)) => px.min(bid),
+    }
 }
 
 /// A break-type T event (CLOSE_BREAK · ACCEPT · ACCEPT(RETEST_HOLD)) of the target track is a

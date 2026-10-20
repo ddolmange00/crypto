@@ -172,11 +172,11 @@ fn d58_losing_emergency_close_bans_the_level_until_an_opposite_approach() -> Fal
     );
     after
         .level_bans
-        .clear_level(Symbol::BTC, LevelId(11), Some(ApproachSide::Above));
+        .clear_level(Symbol::BTC, LevelId(11), ApproachSide::Above);
     assert!(after.level_bans.is_banned(&key), "same-side approach keeps it");
     after
         .level_bans
-        .clear_level(Symbol::BTC, LevelId(11), Some(ApproachSide::Below));
+        .clear_level(Symbol::BTC, LevelId(11), ApproachSide::Below);
     assert_eq!(
         assess_new_campaign(&after, policy, new_campaign(99, Side::Long, 11), &none),
         None

@@ -153,6 +153,41 @@ fn original_whynot_has_unknown_candidate_fields_and_partial_upgrade_is_refused()
     );
     Ok(())
 }
+/// 2026-10-19 generation: the surface deploys first and reads the engine's previous generation
+/// (map 35 · cardbook 53 · whynot 45 · capital 28 columns) with the appended columns as null; any
+/// other truncation of those axes is still refused.
+#[test]
+fn previous_generation_of_the_20261019_columns_reads_null_and_partial_upgrade_is_refused()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new("gen-20261019")?;
+    let reader = ReadmodelReader::new(&fixture.root, ReaderLimits::default());
+    for (axis, previous) in [
+        ("map", 35),
+        ("cardbook", 53),
+        ("whynot", 45),
+        ("capital", 28),
+    ] {
+        let schema = format!("readmodel.{axis}.v1");
+        fixture.publish_axis(axis, 1, "1", &schema, Some(previous))?;
+        let old = reader.load(axis)?;
+        for column in &columns(axis).ok_or("schema")?[previous..] {
+            assert!(old.rows[0][column.name].is_null(), "{axis}.{}", column.name);
+        }
+        fixture.publish_axis(axis, 2, "1", &schema, None)?;
+        assert_eq!(reader.load(axis)?.generation, 2);
+        // One column short of the previous generation (map 36 is the whole current schema).
+        fixture.publish_axis(axis, 3, "1", &schema, Some(previous - 1))?;
+        assert_eq!(
+            reader
+                .load(axis)
+                .err()
+                .ok_or("partial upgrade accepted")?
+                .code,
+            "SCHEMA_UNSUPPORTED"
+        );
+    }
+    Ok(())
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);

@@ -241,14 +241,14 @@ pub(crate) fn compute_dvol_change(
         .iter()
         .rev()
         .take_while(|row| at.0 - (row.at.0 + policy.bar.0) <= policy.max_age.0)
-        .find(|row| is_readable(*row))?;
+        .find(|row| is_readable(row))?;
     let target = now.at.0.checked_sub(policy.window.0)?;
     let end = series.partition_point(|row| row.at.0 <= target);
     let then = series[..end]
         .iter()
         .rev()
         .take_while(|row| target - row.at.0 <= policy.bar.0)
-        .find(|row| is_readable(*row))?;
+        .find(|row| is_readable(row))?;
     compute_change(i128::from(now.close_e8), i128::from(then.close_e8))
 }
 

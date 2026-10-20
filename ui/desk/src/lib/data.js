@@ -69,7 +69,7 @@ async function loadFeed(D) {
 // (MO1·W1·D1·H4·H1, highest first) and per producer (swing pivots · period levels · volume nodes).
 // Generations before v60 have no strength columns: every field is null and `members` is null.
 const count = v => v == null || !Number.isFinite(Number(v)) ? null : Number(v);
-const MEMBER_TFS = [['MO1', 'members_mo1'], ['W1', 'members_w1'], ['D1', 'members_d1'], ['H4', 'members_h4'], ['H1', 'members_h1']];
+const MEMBER_TFS = [['MO1', 'members_mo1'], ['W1', 'members_w1'], ['D1', 'members_d1'], ['H4', 'members_h4'], ['H1', 'members_h1'], ['M15', 'members_m15']];
 export function viewStrength(r) {
   const known = MEMBER_TFS.filter(([, k]) => count(r[k]) != null);
   return { topTf: r.top_tf ?? null, members: known.length ? known.map(([tf, k]) => [tf, count(r[k])]).filter(([, n]) => n > 0) : null,
@@ -85,6 +85,14 @@ export function engineLevels(rows, s) {
     .map(r => ({ key: r.key, view_id: r.view_id, levelId: levelIdOf(r.view_id), tf: r.tf, lo: e8(r.lo_e8), hi: e8(r.hi_e8),
       grade: r.grade ?? null, blocking: r.blocking ?? null, phase: r.phase ?? null,
       relative_position: r.relative_position ?? null, source_ref: r.source_ref, strength: viewStrength(r) }))
+    .sort((a, b) => a.lo - b.lo || a.key.localeCompare(b.key));
+}
+
+// D-70 indicator overlay views (map rows `OVERLAY_<LINE>`, e.g. OVERLAY_EMA20): never blocking, never a
+// target — an IND_PULLBACK card anchors on one (cardbook `anchor_line` = the same <LINE>).
+export function engineOverlays(rows, s) {
+  return rows.filter(r => r.symbol === s && String(r.kind || '').startsWith('OVERLAY_') && r.lo_e8 != null && r.hi_e8 != null)
+    .map(r => ({ key: r.key, tf: r.tf, line: String(r.kind).slice(8), lo: e8(r.lo_e8), hi: e8(r.hi_e8) }))
     .sort((a, b) => a.lo - b.lo || a.key.localeCompare(b.key));
 }
 
@@ -140,6 +148,7 @@ export async function refreshLive(D) {
     S.priceBasis = sum?.price_basis ?? 'DESK_FEED';
     S.priceAt = sum?.price_as_of_us ?? null;
     S.levels = engineLevels(A.map.rows, s);
+    S.overlays = engineOverlays(A.map.rows, s);
     S.trend = engineTrend(A.map.rows, s);
     Object.assign(S, liveFromDerivs(A.derivs.rows, s));
     if (S.hier) S.hier.n_engine_near = S.levels.filter((z) => S.price && z.lo < S.price * 1.03 && z.hi > S.price * 0.97).length;

@@ -113,7 +113,6 @@ impl StepCampaign<'_> {
                 mark,
                 pullback_resume: thesis.continuation.pullback_resume,
                 runner_qty: Qty(position.inventory.0 - position.tactical_resting_qty.0),
-                events: &out.events,
                 stf_close_px: stf_bar.map(|bar| bar.close),
             },
         )?;

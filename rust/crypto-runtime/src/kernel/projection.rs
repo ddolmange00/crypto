@@ -12,6 +12,7 @@ mod cards;
 mod context;
 mod derivatives;
 mod orders;
+mod performance;
 mod retained_entry;
 mod scenario_candidates;
 mod trend;
@@ -134,6 +135,7 @@ impl Kernel<'_> {
         self.append_context_projection(&mut rows, at)?;
         self.append_briefing_projection(&mut rows, at)?;
         self.append_campaign_projection(&mut rows, &ledger_ref)?;
+        self.append_performance_projection(&mut rows, &ledger_ref)?;
         self.append_order_projection(&mut rows, &ledger_ref)?;
         self.append_runtime_projection(&mut rows, at)?;
         AXES.into_iter()
@@ -241,7 +243,7 @@ impl Kernel<'_> {
                         append(
                             rows,
                             "map",
-                            json!({"key":format!("{symbol}:{:?}:{}",view_lane.stf,serde_json::to_string(&view.view_id).map_err(refuse)?),"symbol":symbol,"tf":format!("{:?}",view_lane.stf),"view_id":serde_json::to_string(&view.view_id).map_err(refuse)?,"phase":phase,"lo_e8":view.lo.0.to_string(),"hi_e8":view.hi.0.to_string(),"source_ref":format!("map:{}",lane.map_revision()),"grade":format!("{:?}",view.grade),"blocking":view.blocking,"relative_position":format!("{:?}",view.relative_position),"kind":kind,"top_tf":strength.top_tf.map(|tf|format!("{tf:?}")),"members_mo1":u64::from(strength.mo1),"members_w1":u64::from(strength.w1),"members_d1":u64::from(strength.d1),"members_h4":u64::from(strength.h4),"members_h1":u64::from(strength.h1),"swing_pivots":u64::from(strength.swing_pivots),"period_levels":u64::from(strength.period_levels),"volume_nodes":u64::from(strength.volume_nodes)}),
+                            json!({"key":format!("{symbol}:{:?}:{}",view_lane.stf,serde_json::to_string(&view.view_id).map_err(refuse)?),"symbol":symbol,"tf":format!("{:?}",view_lane.stf),"view_id":serde_json::to_string(&view.view_id).map_err(refuse)?,"phase":phase,"lo_e8":view.lo.0.to_string(),"hi_e8":view.hi.0.to_string(),"source_ref":format!("map:{}",lane.map_revision()),"grade":format!("{:?}",view.grade),"blocking":view.blocking,"relative_position":format!("{:?}",view.relative_position),"kind":kind,"top_tf":strength.top_tf.map(|tf|format!("{tf:?}")),"members_mo1":u64::from(strength.mo1),"members_w1":u64::from(strength.w1),"members_d1":u64::from(strength.d1),"members_h4":u64::from(strength.h4),"members_h1":u64::from(strength.h1),"swing_pivots":u64::from(strength.swing_pivots),"period_levels":u64::from(strength.period_levels),"volume_nodes":u64::from(strength.volume_nodes),"members_m15":u64::from(strength.m15)}),
                         )?;
                     }
                 }

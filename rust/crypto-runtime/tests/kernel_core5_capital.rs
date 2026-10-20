@@ -744,7 +744,7 @@ fn read_approval_capacity(
         before,
         candidate: *campaign.claims.last().ok_or("native B margin claim")?,
         receipt: selected()
-            .last()
+            .next_back()
             .ok_or("original B reservation receipt")?
             .payload
             .clone(),

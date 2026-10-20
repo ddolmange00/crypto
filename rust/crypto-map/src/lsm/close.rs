@@ -115,9 +115,11 @@ fn apply_live_rows(
     let rule = "an IDLE / APPROACHING zone is in the view revision of this close";
     let geom = work.read_zone_geom(source)?.ok_or(input_error(rule))?;
     if work.track.progress.awaiting_departure {
-        // G-4: born on the price — no close row until a bar leaves the band.
-        if !geometry::is_range_touching(range, geom.lo, geom.hi) {
+        // G-4: born on the price — no close row until a bar leaves the band; the side it left to
+        // is the approach side from then on (as `intrabar::apply_range_rows`).
+        if let Some(side) = geometry::read_departure_side(range, geom.lo, geom.hi) {
             work.track.progress.awaiting_departure = false;
+            work.track.state.a = side;
         }
         return Ok(());
     }

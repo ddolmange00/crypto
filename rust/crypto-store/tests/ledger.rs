@@ -292,7 +292,7 @@ fn t116_checked_cold_ledger_keeps_absent_origin_blob_membership_hash_bytes_and_p
             fs::write(cold.join(COLD_REPLICA_FILE), &bytes)?;
             Ok(Arc::new(CheckedColdReplica::read(
                 &cold,
-                &[origin.clone()],
+                std::slice::from_ref(&origin),
                 &encode_hex(&Sha256::digest(bytes)),
                 &ColdReplicaBudget {
                     max_receipt_bytes: policy.max_bytes_per_commit,
@@ -378,7 +378,7 @@ fn t116_checked_cold_ledger_keeps_absent_origin_blob_membership_hash_bytes_and_p
     assert!(sidecar_names()?.is_empty());
     assert_eq!(reader.read_external_payload(&reference)?, native_payload);
     assert_eq!(reader.verify()?, expected_tail);
-    let mut unreceipted = reference.clone();
+    let mut unreceipted = reference;
     unreceipted.sha256 = Digest32([1; 32]);
     assert!(
         matches!(

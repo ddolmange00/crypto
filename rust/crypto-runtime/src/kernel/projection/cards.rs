@@ -24,6 +24,7 @@ impl Kernel<'_> {
                     "t1_fraction_e8":context.target_plan.t1_fraction.0.to_string(),"runner_fraction_e8":context.target_plan.runner_fraction.0.to_string(),"size_mult_e8":context.target_plan.size_mult.0.to_string(),"promote_allowed":context.target_plan.promote_allowed,"entry_allowed":context.package_review.map(|v|v.entry_allowed),"review_at_us":context.package_review.map(|v|v.at.0),"review_valid_until_us":context.package_review.map(|v|v.valid_until.0)}),
                 )?;
                 package_columns(&mut row, card.pin.package.as_deref());
+                self.insert_score_columns(&mut row, card_id, card.anchor_line)?;
                 append(rows, "cardbook", Value::Object(row))?;
                 for (ordinal, plan) in context.stage_plan.iter().enumerate() {
                     let (anchor_kind, entry, lo, hi) = match plan.anchor {
@@ -81,6 +82,55 @@ impl Kernel<'_> {
                 json!({"key":format!("funnel:{stage}:{reason}"),"kind":"FUNNEL_COUNTER","stage":stage,"reason":reason,"count":count,"source_ref":"native-funnel-aggregate"}),
             )?;
         }
+        self.append_daily_entry_rows(rows)
+    }
+
+    /// D-71 · D-74 columns of a card SUMMARY row: `anchor_line` = the pinned overlay line in its
+    /// record name (EMA20 · EMA50 · SESSION_VWAP · WEEKLY_VWAP · AVWAP_HIGH · AVWAP_LOW, the
+    /// `OVERLAY_<LINE>` suffix of the map rows), null for a structure zone or a card without one;
+    /// `score_*` = the card's last score reading (`Kernel::card_scores`), absent without one.
+    fn insert_score_columns(
+        &self,
+        row: &mut Map<String, Value>,
+        card_id: crypto_domain::ids::CardId,
+        anchor_line: Option<crypto_domain::level::AnchorLine>,
+    ) -> Result<(), ReadModelError> {
+        let line = match anchor_line {
+            None | Some(crypto_domain::level::AnchorLine::Structure) => Value::Null,
+            Some(line) => serde_json::to_value(line).map_err(refuse)?,
+        };
+        row.insert("anchor_line".into(), line);
+        if let Some(score) = self.card_scores.get(&card_id) {
+            let reading = &score.reading;
+            row.extend(object(
+                json!({"score_playbook":format!("{:?}",reading.playbook),"score_regime":format!("{:?}",reading.regime),"score_p_e8":reading.p_e8.to_string(),"score_expected_r_e8":reading.expected_r_e8.to_string(),"score_grade":format!("{:?}",reading.tier),"score_features":reading.build_feature_note(),"score_stage":format!("{:?}",score.stage),"score_enter":reading.enter,"score_at_us":score.at.0}),
+            )?);
+        }
         Ok(())
+    }
+
+    /// D-67 daily entry frequency on the live readmodel (a monitor, never a gate): the last
+    /// `DAILY_BLOCK_DAYS` KST days of the funnel ledger — entries (campaigns opened), cards
+    /// created, below-target flag and the day's largest blocks as `stage:reason:count` joined by
+    /// ` | ` — and one summary row with the run's complete days below target.
+    fn append_daily_entry_rows(&self, rows: &mut Rows) -> Result<(), ReadModelError> {
+        use crate::funnel::{DAILY_BLOCK_DAYS, DAILY_ENTRY_TARGET_MIN};
+        for day in self.funnel.build_recent_daily_rows(DAILY_BLOCK_DAYS) {
+            let blocks: Vec<String> = day
+                .top_blocks
+                .iter()
+                .map(|(block, count)| format!("{block}:{count}"))
+                .collect();
+            append(
+                rows,
+                "whynot",
+                json!({"key":format!("daily:{}",day.day),"kind":"DAILY_ENTRY","stage":"daily_entry","day_kst":day.day,"entries":day.entries,"cards_created":day.cards_created,"target_min":DAILY_ENTRY_TARGET_MIN,"below_target":day.below_target,"day_complete":day.complete,"top_blocks":(!blocks.is_empty()).then(|| blocks.join(" | ")),"source_ref":"native-funnel-daily"}),
+            )?;
+        }
+        append(
+            rows,
+            "whynot",
+            json!({"key":"daily:summary","kind":"DAILY_ENTRY_SUMMARY","stage":"daily_entry","reason":"COMPLETE_DAYS_BELOW_TARGET","count":self.funnel.count_days_below_target(),"target_min":DAILY_ENTRY_TARGET_MIN,"source_ref":"native-funnel-daily"}),
+        )
     }
 }

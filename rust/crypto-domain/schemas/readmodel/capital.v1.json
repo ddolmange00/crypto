@@ -173,6 +173,87 @@
         "string",
         "null"
       ]
+    },
+    "package_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "trades": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "wins": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "losses": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "win_rate_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profit_factor_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expectancy_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gross_profit_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gross_loss_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "long_exposure_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "short_exposure_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "net_exposure_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gross_exposure_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }

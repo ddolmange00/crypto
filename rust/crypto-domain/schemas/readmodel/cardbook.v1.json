@@ -326,6 +326,66 @@
         "string",
         "null"
       ]
+    },
+    "anchor_line": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score_playbook": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score_regime": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score_p_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score_expected_r_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score_grade": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score_features": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score_stage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "score_enter": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "score_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   }
 }

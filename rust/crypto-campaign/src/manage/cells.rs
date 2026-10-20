@@ -10,7 +10,8 @@ use super::decision::{Draft, IncreaseKind, ManageReason as Why, OrderStyle, Pyra
 use super::input::RetestLayer;
 use super::matrix::{
     MatrixCell, compute_accept_stop, compute_near_reject_price, compute_runner_qty, compute_share,
-    compute_swing_stop, compute_tactical_price, compute_tactical_qty, is_rule_c_keep, is_tighter,
+    compute_swing_stop, compute_tactical_price, compute_tactical_qty,
+    compute_uncrossed_reduce_price, is_rule_c_keep, is_tighter,
 };
 use super::policy::RunnerRule;
 use super::rows::{RowResult, Scan};
@@ -62,13 +63,15 @@ fn apply_rest_tactical(scan: &Scan) -> Result<Draft, ManageError> {
         position.step,
         &target.runner_fraction,
     )?;
-    let limit_px = compute_tactical_price(
+    let tactical_px = compute_tactical_price(
         input.side,
         target.zone,
         target.a_pin_f64,
         position.tick,
         scan.policy,
     )?;
+    // 2026-10-19: never through the market (M-6 rule, `compute_uncrossed_reduce_price`).
+    let limit_px = compute_uncrossed_reduce_price(input.side, tactical_px, target.best_opposite);
     let why = Why::T(target.event);
     Ok(scan.reduce(
         why,

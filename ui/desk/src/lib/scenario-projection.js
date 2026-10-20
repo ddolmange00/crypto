@@ -4,6 +4,19 @@ const NAMES = { SbR: '지지 반등 롱', SbS: '지지 회복 롱', SbF: '지지
   SxA: '지지 붕괴 숏', SxC: '지지 이탈 숏', RbR: '저항 회복 롱', RbC: '저항 돌파 롱',
   RfR: '저항 반락 숏', RfU: '저항 돌파 실패 숏', RfF: '저항 반전 숏' };
 // Rust Debug variant (SbR) → canon code (SB-R); family = SB·SX·RB·RF.
+// D-71 지표 보조 구간 카드(IND_PULLBACK): 구조 이름 대신 선 이름으로 부른다.
+export const LINE_KO = { EMA20: 'EMA20', EMA50: 'EMA50', SESSION_VWAP: '당일 VWAP', WEEKLY_VWAP: '주간 VWAP', AVWAP_HIGH: '앵커 VWAP(고점)', AVWAP_LOW: '앵커 VWAP(저점)' };
+// D-74 진입 점수(카드북 score_*): 마지막 판독. 거절된 판독도 나온다(score_enter).
+// 등급 = 크기 단계(SizeTier ×0.5·1·2·3, D-63) · 플레이북 P1~P5 · 국면(score/regime.rs)
+const GRADE_KO = { Top: '최상(×3)', High: '상(×2)', Base: '기본(×1)', Low: '하(×0.5)' };
+const PLAYBOOK_KO = { TrendPullback: '추세 눌림', CounterTrend: '역추세', FailedBreak: '돌파 실패', Breakout: '돌파' };
+const REGIME_KO = { HighVol: '고변동', Trend: '추세', Range: '박스' };
+function readScore(row) {
+  if (row.score_at_us == null) return null;
+  return { grade: row.score_grade, gradeKo: GRADE_KO[row.score_grade] || row.score_grade, playbook: PLAYBOOK_KO[row.score_playbook] || row.score_playbook,
+    regime: REGIME_KO[row.score_regime] || row.score_regime, stage: row.score_stage, p: e8(row.score_p_e8), er: e8(row.score_expected_r_e8),
+    features: row.score_features && row.score_features !== '-' ? row.score_features : null, enter: row.score_enter, at: row.score_at_us };
+}
 const variantCode = v => /^(Sb|Sx|Rb|Rf)[A-Z]$/.test(v || '') ? `${v.slice(0, 2).toUpperCase()}-${v[2]}` : (v || '—');
 // Display state: a filled stage = ENTERED; otherwise the native lifecycle (Created · Armed · Triggered · …).
 export const cardState = (status, stages) => stages.some(t => t.filled) ? 'ENTERED'
@@ -25,7 +38,9 @@ export function readScenarioCards(rm, symbol, price) {
       const stages = (stageRows.get(row.card_id) || [])
         .sort((a, b) => a.ordinal - b.ordinal);
       const reasons = reasonRows.get(row.card_id) || [];
-      return { key: row.card_id, native: row, name: NAMES[row.variant] || row.variant, code: variantCode(row.variant),
+      const line = row.anchor_line || null, side = String(row.side).toLowerCase();
+      const name = line ? `${LINE_KO[line] || line} 눌림 ${side === 'short' ? '숏' : '롱'}` : NAMES[row.variant] || row.variant;
+      return { key: row.card_id, native: row, name, code: variantCode(row.variant), line, score: readScore(row),
         layer: row.tf, side: String(row.side).toLowerCase(), entry, limit: e8(row.order_limit_e8),
         stop: e8(row.thesis_e8), emerg: e8(row.emergency_e8), t1: e8(row.t1_e8), t2: e8(row.t2_e8),
         r: e8(row.net_room_e8), zone: { lo: e8(row.lo_e8), hi: e8(row.hi_e8), tf: row.tf },

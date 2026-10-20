@@ -142,7 +142,8 @@ fn late_observation_does_not_replace_the_first_assumed_selection() -> Fallible<(
 #[test]
 fn zero_exposure_with_no_historical_quote_preserves_explicit_absence() -> Fallible<()> {
     let config = synthetic_config()?;
-    let bars = [minute_bar(SETTLEMENT + MINUTE, 200.0, 200.0, 200.0, 200.0)?];
+    // The fallback books once its 08:11 wait has passed (M-7 `FALLBACK_WAIT`).
+    let bars = [minute_bar(SETTLEMENT + 11 * MINUTE, 200.0, 200.0, 200.0, 200.0)?];
     let book = synthetic_book(&bars)?;
     let mut kernel = Kernel::create(
         &config,
@@ -164,7 +165,7 @@ fn zero_exposure_with_no_historical_quote_preserves_explicit_absence() -> Fallib
     let payload: FundingSettledPayload = serde_json::from_value(row.payload.clone())?;
     assert!(payload.source.mark.is_none());
     assert!(payload.postings.is_empty());
-    let next = bars_step(Ts(SETTLEMENT + 3 * MINUTE), &[])?;
+    let next = bars_step(Ts(SETTLEMENT + 13 * MINUTE), &[])?;
     kernel.step(&next.batch, &next.payloads)?;
     assert_eq!(kernel.state().funding_sources[&Symbol::BTC], payload.source);
     Ok(())
@@ -173,7 +174,8 @@ fn zero_exposure_with_no_historical_quote_preserves_explicit_absence() -> Fallib
 #[test]
 fn actual_held_funding_record_keeps_original_pin_exposure_and_cash_posting() -> Fallible<()> {
     let config = synthetic_config()?;
-    let bars = (0..8)
+    // Through the 08:11 fallback wait (M-7): the last bar closes at 08:12.
+    let bars = (0..17)
         .map(|i| minute_bar(FIRST_OPEN + i * MINUTE, 100.2, 100.4, 100.1, 100.2))
         .collect::<Fallible<Vec<_>>>()?;
     let book = synthetic_book(&bars)?;
@@ -264,7 +266,8 @@ fn funding_writer_failure_does_not_advance_selection_and_failed_instance_stays_l
         }
     }
     let config = synthetic_config()?;
-    let bars = [minute_bar(SETTLEMENT + MINUTE, 200.0, 200.0, 200.0, 200.0)?];
+    // The fallback books once its 08:11 wait has passed (M-7 `FALLBACK_WAIT`).
+    let bars = [minute_bar(SETTLEMENT + 11 * MINUTE, 200.0, 200.0, 200.0, 200.0)?];
     let book = synthetic_book(&bars)?;
     let mut kernel = Kernel::create(
         &config,
@@ -390,7 +393,8 @@ fn actual_official_quote_preserves_receipt_time_and_rejects_future_publication()
 fn missing_historical_price_with_positive_exposure_refuses_without_a_selection_commit()
 -> Fallible<()> {
     let config = synthetic_config()?;
-    let bars = [minute_bar(SETTLEMENT + MINUTE, 200.0, 200.0, 200.0, 200.0)?];
+    // The fallback books once its 08:11 wait has passed (M-7 `FALLBACK_WAIT`).
+    let bars = [minute_bar(SETTLEMENT + 11 * MINUTE, 200.0, 200.0, 200.0, 200.0)?];
     let book = synthetic_book(&bars)?;
     let state = long_campaign_state(
         &config,

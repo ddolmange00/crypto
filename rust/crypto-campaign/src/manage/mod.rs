@@ -56,8 +56,8 @@ pub use input::{
     MarginFacts, PositionFacts, ProtectionFacts, RetestLayer, StfBar, TargetFacts, ThesisFacts,
 };
 pub use matrix::{
-    MatrixCell, compute_near_reject_price, compute_tactical_price, evaluate_matrix_cell,
-    evaluate_near_reject, orient_t_event,
+    MatrixCell, compute_near_reject_price, compute_tactical_price, compute_uncrossed_reduce_price,
+    evaluate_matrix_cell, evaluate_near_reject, orient_t_event,
 };
 pub use policy::{
     BreakFailRealize, HtfReversalAction, MgmtPolicy, NearRejectPolicy, RunnerRule, RunnerTrailTf,

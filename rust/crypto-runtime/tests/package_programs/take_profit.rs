@@ -317,3 +317,110 @@ fn provisional_t1_tactical_take_profit_rests_at_t1_not_at_the_entry_anchor() -> 
     }
     Ok(())
 }
+
+/// 2026-10-19: a TACTICAL rested while the price is already past T (long T1 `[110, 111]`, the
+/// minute closes at 115) sits at the market's touch — without a BOOK, one tick above the last
+/// available 1m close (the M-6 rule) — not at `T_near + 0.1·A_pin` = 110.1 under the market, and
+/// the trade-through books it as a maker at that price, never at 110.1 with the mark at 115.
+#[test]
+fn tactical_take_profit_past_t_rests_at_the_touch_not_through_the_market() -> Fallible<()> {
+    use kernel_fixture::{CAMPAIGN, HOUR, LongCampaign, MINUTE, SYNTH_START};
+    let mut config = kernel_fixture::synthetic_config()?;
+    config.package_registry =
+        registry_with_recipe_change("A", true, config.config_hash, None, None, |recipe| {
+            recipe.version = "1.0.1".into();
+        })?;
+    let pin = config
+        .package_registry
+        .select_pins(
+            Symbol::BTC,
+            Tf::H1,
+            CardVariant::SbR,
+            CardKind::SB,
+            &BTreeMap::new(),
+        )?
+        .pop()
+        .ok_or("pin")?;
+    let mut state = kernel_fixture::long_campaign_state(
+        &config,
+        &LongCampaign {
+            entry: 100.0,
+            qty: 20_000_000,
+            e_rt: 97.0,
+            s_close: None,
+            first_minute: SYNTH_START,
+        },
+    )?;
+    state.package_registry = config.package_registry.clone();
+    let c = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
+    let owner = RecipeVersion {
+        recipe_id: RecipeId("A".into()),
+        version: "1.0.1".into(),
+    };
+    c.pin.package = Some(Box::new(pin.clone()));
+    c.pin.recipe_versions = vec![owner.clone()];
+    c.pin.entry_recipe = Some(owner.clone());
+    let mut fields = c.card.clone().into_fields();
+    fields.kind = CardKind::SB;
+    fields.variant = CardVariant::SbR;
+    fields.structural_role = crypto_domain::level::StructuralRole::Support;
+    fields.pin.package = Some(Box::new(pin));
+    fields.pin.recipe_versions = vec![owner.clone()];
+    fields.allowed_recipes = vec![owner.recipe_id.clone()];
+    let FirstTargetRef::View { view_id: t1_view } = fields.targets.t1 else {
+        return Err("fixture requires view target".into());
+    };
+    c.card = ScenarioCard::try_from(fields)?;
+    c.alignment = Alignment::With;
+    c.fill_unmanaged = true;
+    c.target = Some(TargetPin {
+        view_id: t1_view,
+        zone: ZoneBand {
+            lo: kernel_fixture::px(110.0),
+            hi: kernel_fixture::px(111.0),
+        },
+        eps: kernel_fixture::px(0.1),
+    });
+    let bars = [
+        kernel_fixture::minute_bar(SYNTH_START, 114.8, 115.1, 114.7, 115.0)?,
+        kernel_fixture::minute_bar(SYNTH_START + MINUTE, 115.0, 116.0, 114.9, 115.5)?,
+    ];
+    let book = kernel_fixture::synthetic_book(&bars)?;
+    let mut kernel = Kernel::create(
+        &config,
+        vec![SymbolSource {
+            symbol: Symbol::BTC,
+            book: &book,
+            history_start: Ts(SYNTH_START - 24 * HOUR),
+            last_close: bars[1].close_time()?,
+            context: &EMPTY_CONTEXT,
+        }],
+        None,
+    )?;
+    kernel.restore_state(state, HashChain::genesis(&config.run_key), None);
+    let step = kernel_fixture::bar_step(&bars[0])?;
+    kernel.step(&step.batch, &step.payloads)?;
+    let tick = config.specs.get(&Symbol::BTC).ok_or("BTC spec")?.tick;
+    let touch = kernel_fixture::px(115.0).checked_add(tick)?;
+    let order = kernel
+        .state()
+        .tactical
+        .get(&CAMPAIGN)
+        .ok_or("resting TP")?
+        .clone();
+    assert_eq!(
+        order.limit_px, touch,
+        "a TACTICAL past T rests at the touch, not at T_near + 0.1·A_pin = 110.1"
+    );
+    assert!(order.intent.body.reduce_only);
+    let next = kernel_fixture::bar_step(&bars[1])?;
+    let rows = kernel.step(&next.batch, &next.payloads)?;
+    let fills: Vec<_> = rows
+        .iter()
+        .filter(|row| row.kind == K::FillObserved && row.payload["cause"] == "TacticalTp")
+        .collect();
+    assert_eq!(fills.len(), 1, "one TP booking");
+    assert_eq!(fills[0].payload["px_e8"], touch.0);
+    assert_eq!(fills[0].payload["qty_e8"], order.qty.0);
+    Ok(())
+}

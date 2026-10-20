@@ -268,12 +268,20 @@ fn read_snapshot(
     // that were not projected then remain null, never synthetic candidate evidence.
     // map.v1 11 = view attributes before the trend rows (`kind` onward) were appended;
     // map.v1 26 = before the v60 view strength columns (`top_tf` onward).
+    // 2026-10-19 generation (surface deploys first, so it reads the engine v59 files and the
+    // unreleased v60~v63 map): map.v1 35 = before `members_m15`; cardbook.v1 53 = before
+    // `anchor_line` · `score_*`; whynot.v1 45 = before the D-67 `DAILY_ENTRY` columns;
+    // capital.v1 28 = before the `PERFORMANCE` · `EXPOSURE` columns.
     // No other truncated, reordered or partially upgraded schema is accepted.
     let legacy_prefix = match (axis, schema.fields().len()) {
         ("map", 8) => Some(8),
         ("map", 11) => Some(11),
         ("map", 26) => Some(26),
+        ("map", 35) => Some(35),
+        ("cardbook", 53) => Some(53),
         ("whynot", 22) => Some(22),
+        ("whynot", 45) => Some(45),
+        ("capital", 28) => Some(28),
         _ => None,
     };
     if schema.fields().len() != definition.len() && legacy_prefix.is_none() {

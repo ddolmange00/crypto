@@ -378,6 +378,16 @@ impl StepCampaign<'_> {
                     &self.config.policies.entry.score,
                 );
                 if self.config.policies.entry.score.enabled {
+                    // D-74 readmodel: the card's last reading, entered or refused (projection
+                    // only, `crate::kernel::campaign::CardScore`).
+                    self.scores.insert(
+                        card.card_id,
+                        crate::kernel::campaign::CardScore {
+                            reading,
+                            stage: candidate.stage,
+                            at: self.at,
+                        },
+                    );
                     // D-65 "which features fired": one funnel count per fired feature and sign
                     // (bounded by the feature set), for every scored stage; D-64 the regime.
                     self.bump_drop("score", &format!("REGIME:{:?}", reading.regime));

@@ -507,6 +507,9 @@ pub fn compute_member_band(member: &MapMember, scales: &ViewScales) -> Result<(P
 /// Step-5 band widths `(w, ⌈w / 2⌉)` (HIGH · LOW pad, CENTER half pad) of every member TF.
 type BandWidths = BTreeMap<Tf, (Px, Px)>;
 
+/// One D-85 core part: its members, and the pieces the D-48 view cap split it into.
+type CoreSplit = (Vec<MapMember>, Vec<Vec<MapMember>>);
+
 /// Band widths of the members' TFs: the sTF pair of [`ViewScales`] under the v59 arm; under D-48
 /// `member_w · min(ATR_TF, tf_band_cap · A_s)` (module doc), clamped to `[min_w, W_max]`.
 fn compute_band_widths(
@@ -664,7 +667,7 @@ fn apply_core_cap(
     chain: Vec<MapMember>,
     scales: &ViewScales,
     bands: &BandWidths,
-) -> Result<Vec<(Vec<MapMember>, Vec<Vec<MapMember>>)>, ViewError> {
+) -> Result<Vec<CoreSplit>, ViewError> {
     let parts = split_at_largest_gaps(chain, |part| {
         let span = match (part.first(), part.last()) {
             (Some(first), Some(last)) => last.anchor.0 - first.anchor.0,
