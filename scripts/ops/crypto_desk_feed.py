@@ -503,6 +503,25 @@ def lake_json(rel: str):
     return json.loads((LAKE / rel).read_text(encoding="utf-8"))
 
 
+def run_side_feeds() -> None:
+    """Desk-only side feeds (정민님 2026-10-21 "수집도 연결해놔"): Hyperliquid whales (15 min), liquidation heatmap
+    from the lake (60 min), classified news (15 min), horizon forecast + scorecard (15 min, storage row ac). Each script throttles itself and keeps its previous file on error;
+    a failure here never blocks market.json. News may take minutes (local model), so it runs detached."""
+    import subprocess
+    import sys
+    low = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+    for script, timeout in (("crypto_hl_whales.py", 90), ("crypto_liq_heatmap.py", 120), ("crypto_forecast.py", 60)):
+        try:
+            subprocess.run([sys.executable, str(ROOT / "scripts" / "ops" / script), "--once"], cwd=ROOT, timeout=timeout, creationflags=low)
+        except Exception as e:  # noqa: BLE001
+            print(f"{script} failed: {e}")
+    try:
+        subprocess.Popen([sys.executable, str(ROOT / "scripts" / "ops" / "crypto_news_feed.py"), "--once"], cwd=ROOT,
+                         creationflags=low | getattr(subprocess, "DETACHED_PROCESS", 0), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:  # noqa: BLE001
+        print(f"crypto_news_feed.py failed to start: {e}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--force-slow", action="store_true", help="recompute slow parts now")
@@ -544,6 +563,7 @@ def main() -> int:
             print(f"{name} failed, keeping previous: {e}")
             market[name] = prev_market.get(name)
     total += write_atomic(OUT / "market.json", market)
+    run_side_feeds()
     if total > CAP_BYTES:
         print(f"WARNING feed {total} bytes over cap {CAP_BYTES}")
     print(f"deskfeed written {total / 1e6:.2f} MB in {time.time() - t0:.1f}s")

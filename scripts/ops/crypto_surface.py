@@ -152,11 +152,19 @@ def status() -> int:
     return 0 if owned and health is not None else 1
 
 
+DESK_RELAYS = ("crypto_book_relay.py", "crypto_liq_relay.py")  # 호가 · 청산 체결 (row z)
+
+
 def book_relay(verb: str) -> None:
-    """The desk orderbook relay lives and dies with the desk server (crypto_book_relay.py, row z)."""
-    relay = ROOT / "scripts/ops/crypto_book_relay.py"
-    done = subprocess.run([sys.executable, str(relay), verb], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-    print((done.stdout or done.stderr).strip().splitlines()[-1] if (done.stdout or done.stderr) else f"book relay {verb}: rc={done.returncode}")
+    """The desk relays (orderbook, liquidation prints) live and die with the desk server (row z)."""
+    for name in DESK_RELAYS:
+        relay = ROOT / "scripts/ops" / name
+        try:
+            done = subprocess.run([sys.executable, str(relay), verb], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"{name} {verb}: {type(error).__name__}")
+            continue
+        print((done.stdout or done.stderr).strip().splitlines()[-1] if (done.stdout or done.stderr) else f"{name} {verb}: rc={done.returncode}")
 
 
 def main() -> int:

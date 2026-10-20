@@ -596,9 +596,9 @@ tests = []
 [[store]]
 id = "z"
 name = "데스크 피드"
-path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json, book/<SYM>.json, backtests.json, bt/<id>.json}"
+path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json, book/<SYM>.json, liq_prints/<SYM>.json, liq_prints/_ring.json, liq/<SYM>.json, hl_whales.json, _cache/hl_leaderboard_slim.json, news.json, forecast/<SYM>.json, backtests.json, bt/<id>.json}"
 format = "JSON 스냅샷(덮어쓰기, tmp→replace 원자 교체, 추가 0)"
-writer = "scripts/ops/crypto_desk_feed.py(커맨더 job crypto-desk-feed 5분) · crypto_book_relay.py(호가) · crypto_backtest.py(백테스트 목록 · 실행별 차트 파일, 결과와 함께 최근 50개)"
+writer = "scripts/ops/crypto_desk_feed.py(커맨더 job crypto-desk-feed 5분) · crypto_book_relay.py(호가) · crypto_liq_relay.py(청산 체결 — OKX 공개 REST, _ring.json 24h·심볼당 ≤ 12,000건 ≈ ≤ 3MB) · crypto_backtest.py(백테스트 목록 · 실행별 차트 파일, 결과와 함께 최근 50개)"
 readers = ["crypto-surface /api/v1/feed/{name}(읽기 전용)"]
 class = "DERIVED_REBUILDABLE"
 active_ttl = { generations = 1 }
@@ -606,6 +606,21 @@ cap = { bytes = "40MB", zone = "Z6" }
 zone = "Z6"
 on_expiry = "없음(덮어쓰기)"
 on_cap = "상한 초과 스냅샷은 쓰지 않고 이전 것 유지 + 경보 출력"
+tests = []
+
+[[store]]
+id = "ac"
+name = "데스크 예측 기록"
+path = "data/runtime_v3/forecast/<YYYY-MM>.jsonl"
+format = "JSON Lines 추가 전용(예측 1건 = 1줄: 시각·심볼·지평·기준가·오를 확률·점수·1σ 폭·확대 쪽·가중치 판본)"
+writer = "scripts/ops/crypto_forecast.py(crypto_desk_feed.py 곁가지, 15분)"
+readers = ["scripts/ops/crypto_forecast.py 채점(적중률·Brier·1σ 범위) → deskfeed/forecast/<SYM>.json"]
+class = "DERIVED_REBUILDABLE" # 다시 만들 수는 없지만 매매 증거가 아닌 데스크 분석 기록 — 엔진 원장과 무관
+active_ttl = { generations = 6 } # 월별 파일 6개(약 180일) — 정책값 # unverified initial
+cap = { bytes = "50MB", zone = "Z6" } # 실측 전 추정: 15분마다 15줄 ≈ 월 5MB # unverified initial
+zone = "Z6"
+on_expiry = "7번째 달 파일이 생기면 가장 오래된 달 파일 삭제(쓰는 스크립트가 직접)"
+on_cap = "상한 초과 시 새 기록 중단 + 경보 출력(예측 화면은 계속)"
 tests = []
 
 [[store]]

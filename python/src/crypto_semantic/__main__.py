@@ -21,7 +21,7 @@ def _print(document: Any) -> None:
 
 def run_classify(args: argparse.Namespace) -> int:
     manifest = json.loads(Path(args.input).read_text(encoding="utf-8"))
-    rows = manifest.get("events", manifest if isinstance(manifest, list) else [])
+    rows = manifest if isinstance(manifest, list) else manifest.get("events", [])
     outbox_dir = Path(args.out)
     known_hashes = {row["envelope"]["input_hash"] for row in outbox.read_rows(outbox_dir)}
     processed = 0
