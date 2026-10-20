@@ -51,6 +51,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_run_watch  # noqa: E402 - sibling ops module: keepalive failure gate + operator alert
+
 ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = ROOT / ".env"
 LOG_DIR = ROOT / "logs"
@@ -1481,6 +1484,8 @@ def start_native(config: NativeConfig, args: argparse.Namespace, *, record_desir
     if record_desire:
         _native_desire(config, True, args.dry_run)
     if pid is not None:
+        if not args.dry_run:
+            native_run_watch.record_launch(config.lifecycle, report, operator_start=record_desire)
         say(f"  native 기동 PID {pid}; report={report}")
     return 0
 
@@ -1539,6 +1544,12 @@ def dispatch_native(action: str, args: argparse.Namespace) -> int:
                     raise ValueError("native lifecycle desire byte limit")
                 if desire.read_text(encoding="utf-8").strip() != str(config.path):
                     raise ValueError("native keepalive config differs from durable lifecycle desire")
+                if not find_native_processes(config) and not native_run_watch.assess_restart(
+                    config.lifecycle, now=time.time(), say=say,
+                    alert=lambda text: (not args.dry_run) and native_run_watch.send_operator_alert(
+                        text, load_env_file(), ROOT),
+                ):
+                    return 0
             if action in ("stop", "restart"):
                 rc = stop_native(config, args, record_desire=action == "stop")
                 if rc != 0 or action == "stop":
