@@ -53,9 +53,9 @@ fn stats(id: u64, buy: i128, sell: i128) -> TradeMinuteStatsFact {
 #[test]
 fn actual_native_minutes_drive_existing_rf3_and_taker_share_only_at_first_consuming_cut() {
     let cut = Ts(50 * 15 * MIN);
-    let mut seed = ContextSeries::default();
-    seed.positioning_coverage = vec![(Ts(0), Ts(cut.0 + Dur::DAY.0))];
-    seed.positioning = (0..21)
+    let seed = ContextSeries {
+        positioning_coverage: vec![(Ts(0), Ts(cut.0 + Dur::DAY.0))],
+        positioning: (0..21)
         .map(|i| PositioningPoint {
             snapshot_at: Ts(cut.0 - (21 - i) * 5 * MIN),
             admitted_at: Ts(cut.0 - (21 - i) * 5 * MIN + MIN),
@@ -66,7 +66,9 @@ fn actual_native_minutes_drive_existing_rf3_and_taker_share_only_at_first_consum
             }),
             top: Rate(100_000_000),
         })
-        .collect();
+        .collect(),
+        ..ContextSeries::default()
+    };
     let events: Vec<_> = (0..750)
         .map(|i| {
             let (buy, sell) = if i >= 735 {

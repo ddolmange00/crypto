@@ -306,7 +306,7 @@ fn creation_observation_bounds_rows_and_bytes_without_reporting_an_empty_complet
         vec![book_fixture::approach(book_fixture::hour(1))?],
         book_fixture::hour(1),
     )?;
-    let refusal = output.funnel.first().ok_or("native refusal")?.clone();
+    let refusal = *output.funnel.first().ok_or("native refusal")?;
     output.funnel = vec![refusal; 300];
     output.package_decisions.clear();
     let observed = observe_output(&input, &output);

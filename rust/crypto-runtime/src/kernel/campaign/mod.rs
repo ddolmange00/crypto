@@ -41,6 +41,18 @@ pub struct StepCampaign<'c> {
     /// (`entry::indicators`).
     pub(crate) indicators:
         BTreeMap<(Symbol, crypto_domain::time::Tf), crypto_scenario::score::IndicatorReadings>,
+    /// D-74 readmodel: each card's last score reading at this step (projection only; the kernel
+    /// keeps them per open card in `Kernel::card_scores`, no decision reads them).
+    pub(crate) scores: BTreeMap<crypto_domain::ids::CardId, CardScore>,
+}
+
+/// D-74: one entry-score reading of a card's stage (the reading `TriggerObserved` records when
+/// the stage posts), with the stage and the decision time. Display only.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CardScore {
+    pub(crate) reading: crypto_scenario::score::ScoreReading,
+    pub(crate) stage: crypto_domain::scenario::EntryStage,
+    pub(crate) at: Ts,
 }
 
 impl<'c> StepCampaign<'c> {
@@ -60,6 +72,7 @@ impl<'c> StepCampaign<'c> {
             btc_return: None,
             external: BTreeMap::new(),
             indicators: BTreeMap::new(),
+            scores: BTreeMap::new(),
         }
     }
 
@@ -225,8 +238,10 @@ impl<'c> StepCampaign<'c> {
                             crypto_scenario::bundle::readiness::Judgment::refused(*reason),
                         );
                     }
-                    if !state.arbitration_refused.contains_key(&card_id) {
-                        state.arbitration_refused.insert(card_id, self.at);
+                    if let std::collections::btree_map::Entry::Vacant(slot) =
+                        state.arbitration_refused.entry(card_id)
+                    {
+                        slot.insert(self.at);
                         self.bump_drop("trigger", reason);
                     }
                     continue;

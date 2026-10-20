@@ -18,44 +18,44 @@ max_request_bytes = 65536
 generation = 0
 
 [[initial.active]]
-key = { id = "MAJOR_REJECTION", version = "1.0.15" }
-content_hash = "7518669a81e7fb6d9097311e236753f0d7dc5aa726f5c6782a58b7995ce4a024"
-ir_hash = "b75cb428609842c4388480b68179a05e8e0012f817e596eef764d5c06e881c63"
+key = { id = "MAJOR_REJECTION", version = "1.0.16" }
+content_hash = "d788737870974df2766ae1bc5171fcd503ba999eec672d36a9c6c8b744784dc9"
+ir_hash = "11f21916ad11ad2bc9cdf81ff98d0c4c73c6bc5420fc557ca1c3659cd18aea74"
 priority = 5
 symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["H1", "H4"]
 
 [[initial.active]]
-key = { id = "MAJOR_ACCEPTANCE", version = "1.0.15" }
-content_hash = "99af4cb7d6924f843ec70fea6a8aa24bab04325d1d476919267a9fc39f67f2cf"
-ir_hash = "e86fa2db860917d53ea9e71c69214ccbfe23b8f1d4bd56cbc6eee6d01b3c8471"
+key = { id = "MAJOR_ACCEPTANCE", version = "1.0.16" }
+content_hash = "00354cba62f7e933f380c856616e7322f10c365dcd5392d3be47f42f41033b6d"
+ir_hash = "c8ee732bc6553f4b0459a653b9d394b002a410aae48950294643a05cc3be7800"
 priority = 5
 symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["H1", "H4"]
 
-# D-50·D-51 short-term packages (engine v62; structure zones only, D-71): 15m and 1H scenarios, priority below MAJOR.
+# D-50·D-51 short-term packages (engine v63; structure zones only, D-71): 15m and 1H scenarios, priority below MAJOR.
 [[initial.active]]
-key = { id = "SHORT_REJECTION", version = "1.0.2" }
-content_hash = "9edf7893b5fffd4ba552162d1c23652490d4f943918b489859cfa732b63458f7"
-ir_hash = "190cf439ac302e9c6d49efdd25c49a3059611490ef50df2ddf8d1d891639e8bd"
+key = { id = "SHORT_REJECTION", version = "1.0.3" }
+content_hash = "8157ce1c44207abcdb923cb606adff2e7cb36a1458ea54975b88a71e7bf5bda5"
+ir_hash = "3536e5fd9669ef00658f73495ad05a5b3db9ff28f960e21176c7bdbbefce49cb"
 priority = 3
 symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["M15", "H1"]
 
 [[initial.active]]
-key = { id = "SHORT_ACCEPTANCE", version = "1.0.2" }
-content_hash = "c95e272fbadbcbce557d587cd48b5c3f12e8192f903864a3813017cba2aaa85f"
-ir_hash = "60c969d046e8a4512f1409acc1fb8a52ea6806908e1759d070d4241c90b314d2"
+key = { id = "SHORT_ACCEPTANCE", version = "1.0.3" }
+content_hash = "01089b732fe2bc3af65754c704afa141260a37feb5d471732a58ce1bf0dedd2e"
+ir_hash = "b5c187dc8c44eb94ad719374896f402a01ba279b205ef77c0a13c8cffaabbe41"
 priority = 3
 symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["M15", "H1"]
 
-# D-71 indicator pullback between structure zones (engine v62): EMA20·50 / session·weekly·anchored
+# D-71 indicator pullback between structure zones (engine v63): EMA20·50 / session·weekly·anchored
 # VWAP overlay zones, with-trend only, 15m·1H·4H, priority below SHORT_*.
 [[initial.active]]
-key = { id = "IND_PULLBACK", version = "1.0.0" }
-content_hash = "286682498863612aec16cc4877a533d8521e015f253e3b26997ac7751a49144c"
-ir_hash = "34ac36904b66aa9c0e02b0b4a5fb40338c62d3314c7195052741cb5b2b51c00b"
+key = { id = "IND_PULLBACK", version = "1.0.1" }
+content_hash = "62b2c496bafb845b8704f4653cf4a93c447562508897d59fcfb5d0cc6ec73ebf"
+ir_hash = "40dd242e21737cedca3c6cac329a63dfc779512355cdf7f9ad49da95b5d0e108"
 priority = 2
 symbols = ["BTC", "ETH", "SOL", "XRP"]
 scenario_tfs = ["M15", "H1", "H4"]

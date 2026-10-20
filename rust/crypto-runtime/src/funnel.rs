@@ -35,8 +35,11 @@ use crate::replay::kernel_stage::account::{KST_OFFSET_US, US_PER_DAY, format_kst
 pub mod snapshot;
 pub use snapshot::FunnelLedgerSnapshot;
 
-/// D-67: expected CORE5 entries per KST day, lower end of 15~30 (STRATEGY §1 목표 산술: 일 10% at
-/// 1% risk = 10R a day). A day below it carries its block causes in the report.
+/// D-67: expected entries per KST day over the traded symbols, lower end of 15~30 (STRATEGY §1 목표
+/// 산술: 일 10% at 1% risk = 10R a day — a count of R per day, not per symbol, so D-84 taking BNB
+/// out of trading leaves it at 15; 정민님 2026-10-20 "권장대로", replacing the 10-19 draft of 12).
+/// A day below it carries its block causes in the report and on the live readmodel
+/// (`whynot` `DAILY_ENTRY`).
 pub const DAILY_ENTRY_TARGET_MIN: u64 = 15;
 /// D-67: days whose block reasons are kept (opened / created counts keep every day). One month
 /// covers the daily report and a weekly review; `# unverified initial`.
@@ -180,9 +183,32 @@ impl FunnelLedger {
 
     /// D-67 rows, oldest first (module docs).
     fn build_daily_rows(&self) -> Vec<DailyFunnelRow> {
+        self.build_daily_rows_from(0)
+    }
+
+    /// D-67 rows of the last `days` KST days, oldest first: the live readmodel's bounded window
+    /// (the ledger keeps every day's counts; the projection never lists more than `days`).
+    pub fn build_recent_daily_rows(&self, days: usize) -> Vec<DailyFunnelRow> {
+        self.build_daily_rows_from(self.daily_opened.len().saturating_sub(days))
+    }
+
+    /// D-67: complete KST days of the run below [`DAILY_ENTRY_TARGET_MIN`] (the report's
+    /// `days_below_target`, every day of the run).
+    pub fn count_days_below_target(&self) -> u64 {
         let last = self.daily_opened.keys().next_back().copied();
         self.daily_opened
             .iter()
+            .filter(|(day, entries)| {
+                last.is_some_and(|last| **day < last) && **entries < DAILY_ENTRY_TARGET_MIN
+            })
+            .count() as u64
+    }
+
+    fn build_daily_rows_from(&self, skip: usize) -> Vec<DailyFunnelRow> {
+        let last = self.daily_opened.keys().next_back().copied();
+        self.daily_opened
+            .iter()
+            .skip(skip)
             .map(|(&day, &entries)| {
                 let mut top_blocks: Vec<(String, u64)> = self
                     .daily_blocks

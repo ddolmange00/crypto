@@ -224,10 +224,22 @@ impl StepCampaign<'_> {
     ) -> Result<(), KernelError> {
         let keys: Vec<Digest32> = state.orders.keys().copied().collect();
         let authority = state.authority.clone();
+        // A control-only cut (`position_resume` `apply_control_inputs`) passes no lanes: it has no
+        // card book and no market. It settles only an exit cancel and a kill there; any other order
+        // keeps resting until the next market step. Before, the missing card read as an elapsed TTL
+        // and a re-pegged order was re-quoted at its emergency price (2026-10-19 pre-build review).
+        let control_cut = lanes.is_empty();
         for key in keys {
             let Some(order) = state.orders.get(&key).cloned() else {
                 continue;
             };
+            if control_cut
+                && !order.pending_cancel
+                && order.order.kill_epoch() == authority.kill_epoch
+                && authority.mode.allows_new_risk()
+            {
+                continue;
+            }
             if state.funding_holds.contains_key(&order.campaign_id) {
                 self.bump_drop("fill", crate::kernel::takeover::PENDING_REASON);
                 continue;
@@ -596,7 +608,7 @@ impl StepCampaign<'_> {
 
     /// D-57 ② re-peg sizing of a touch-pegged stage order (lead decision 2026-10-13, total risk
     /// fixed at the invalidation line): at the touch it is about to rest at, `q_new =
-    /// floor_step(approved / u(P_touch))`, never above the current quantity
+    /// floor_step(approved / u(P_touch))`, never above the granted quantity (E-6)
     /// (`crypto_campaign::sizing::size_touch_repeg`); a changed `(q, u)` is a quantity-only replace
     /// on the same reservation, certified at the original L* (`commitment::certify_touch_resize`),
     /// so its fills book `R_filled` at the new `u` and the loss at E of a fill is at most the

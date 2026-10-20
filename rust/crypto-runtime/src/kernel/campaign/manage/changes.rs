@@ -216,7 +216,10 @@ impl StepCampaign<'_> {
                 return Ok(match (after_accept, blue_sky) {
                     (true, Some(px)) => Some(ManagementChange::BlueSky(px)),
                     (true, None) => Some(ManagementChange::Keep("BLUE_SKY_NO_LEG")),
-                    (false, _) => None,
+                    // R17 with no target beyond the passed views: T stays, and the R17 snapshot is
+                    // retaken (`Keep`) — else the same new view re-fires R17 every minute
+                    // (2026-10-19 pre-build review).
+                    (false, _) => Some(ManagementChange::Keep("R17_NO_TARGET")),
                 });
             };
             if !after_accept {

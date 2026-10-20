@@ -72,7 +72,7 @@ pub(super) fn align_calendar(axis: &str, rows: &mut [Value], cut: i64) {
     let start = (day - (day + 3).rem_euclid(7)) * DAY - 9 * HOUR;
     for row in rows {
         if row.get("kind").and_then(Value::as_str) == Some("CALENDAR_COVERAGE") {
-            let fields = row.as_object_mut().expect("fixture calendar object");
+            let Some(fields) = row.as_object_mut() else { continue };
             fields.insert("window_start_us".into(), json!(start));
             fields.insert("window_end_us".into(), json!(start + 42 * DAY));
             fields.insert("coverage_start_us".into(), json!(start));

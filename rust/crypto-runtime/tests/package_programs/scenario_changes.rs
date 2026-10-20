@@ -514,6 +514,93 @@ fn a_breakout_through_two_levels_targets_the_first_level_ahead() -> Fallible<()>
     Ok(())
 }
 
+/// 2026-10-19 pre-build review: a blocking split piece 16 (105.0–106.5) contiguous with the
+/// accepted T 12 (104–105, gap 0) is part of 12's structure (D-51 `CONTIGUOUS_GAP_A`, a D-48/D-85
+/// split), so the next target is 13 (108–109) even though the close 106 has not left 16. The
+/// kernel now reads the writer's rule (`crypto_map::targets::select_next_obstacle`); before it
+/// requested 16, the writer refused it as a skipped level every close, and T stayed on 12.
+#[test]
+fn a_contiguous_split_piece_beyond_the_accepted_target_is_not_the_next_target() -> Fallible<()> {
+    let mut config = config()?;
+    let zones = &mut config
+        .injections
+        .get_mut(&(crypto_domain::symbol::Symbol::BTC, Tf::H1))
+        .ok_or("map injection")?
+        .zones;
+    for (level, lo, hi) in [(16, 105.0, 106.5), (14, 112.0, 113.0)] {
+        zones.push(InjectedZone {
+            level_id: LevelId(level),
+            lo: px(lo),
+            hi: px(hi),
+            grade: Grade::Major,
+            blocking: true,
+        });
+    }
+    let mut bars = bars(178)?;
+    for i in 181..480 {
+        let price = if i < 240 { 100.0 } else { 106.0 };
+        bars.push(kernel_fixture::minute_bar(
+            SYNTH_START + i * MINUTE,
+            price,
+            price + 0.05,
+            price - 0.05,
+            price,
+        )?);
+    }
+    let book = warm_book(&bars)?;
+    let (card, _, _, target) = actual_card_track_and_target(
+        &config,
+        &book,
+        &bars[..=178],
+        CardKind::SB,
+        Ts(SYNTH_START + 2 * HOUR),
+    )?;
+    let pin = target.ok_or("actual approved target pin")?;
+    assert_eq!(pin.view_id.level_id, LevelId(12));
+    let mut kernel = Kernel::create(
+        &config,
+        vec![source(&book, bars.last().ok_or("bars")?.close_time()?)],
+        None,
+    )?;
+    for bar in &bars[..120] {
+        let step = kernel_fixture::bar_step(bar)?;
+        kernel.step(&step.batch, &step.payloads)?;
+    }
+    let mut state = kernel.state().clone();
+    restore_order(&mut state, &config, &card)?;
+    state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?.target = Some(pin);
+    kernel.restore_state(state, *kernel.chain(), Some(Ts(SYNTH_START + 2 * HOUR)));
+    let (mut accepted, mut refusals, mut trace) = (Vec::new(), Vec::new(), Vec::new());
+    for bar in &bars[120..] {
+        let step = kernel_fixture::bar_step(bar)?;
+        for row in kernel.step(&step.batch, &step.payloads)? {
+            if matches!(row.kind, K::ScenarioRevised | K::ScenarioPromoted)
+                && row.payload["cause"].get("CHANGE_REQUEST").is_some()
+            {
+                accepted.push(row.payload.clone());
+            } else if row.kind == K::ManageIntent {
+                trace.push((
+                    bar.close_time()?.0 - SYNTH_START,
+                    row.payload["rule"].clone(),
+                    row.payload["reason"].clone(),
+                ));
+                if let Some(refusal) = row.payload.get("scenario_change_refusal") {
+                    refusals.push(refusal.clone());
+                }
+            }
+        }
+    }
+    assert!(refusals.is_empty(), "{refusals:?}");
+    assert_eq!(accepted.len(), 1, "one REPLAN; trace={trace:?}");
+    let c = &kernel.state().campaigns[&CAMPAIGN];
+    assert_eq!(
+        c.target.ok_or("replanned target")?.view_id.level_id,
+        LevelId(13),
+        "trace={trace:?}"
+    );
+    Ok(())
+}
+
 /// Restored approved order; the PROMOTE case also restores a booked partial fill and its
 /// accounting/coverage. This verifies runtime cancellation of recovered partial inventory,
 /// not a newly delivered post-terminal fill or normal-history entry approval.

@@ -194,3 +194,48 @@ fn t85_a_reduce_only_exit_inside_the_window_still_fills() -> Fallible<()> {
     assert!(kinds(&chained).contains(&"CampaignClosed".to_string()));
     Ok(())
 }
+
+/// 2026-10-19 pre-build review: a control-only position cut (`TapeStep::apply` on a live
+/// `Quotes` cut → `apply_position_step(Some(batch), ..)`) passes no lanes. Before, every resting
+/// BUILD order read its card as missing and was cancelled as an elapsed TTL there; now it keeps
+/// resting until the next market step (where the synthetic book, holding no card, still ends it by
+/// `Ttl`).
+#[test]
+fn a_control_only_position_cut_leaves_a_resting_build_order_working() -> Fallible<()> {
+    let config = synthetic_config()?;
+    let bars = [minute_bar(SYNTH_START + MINUTE, 100.2, 100.4, 100.1, 100.3)?];
+    let book = synthetic_book(&bars)?;
+    let mut kernel = Kernel::create(
+        &config,
+        vec![SymbolSource {
+            symbol: Symbol::BTC,
+            book: &book,
+            history_start: Ts(SYNTH_START - 24 * HOUR),
+            last_close: bars[0].close_time()?,
+            context: &EMPTY_CONTEXT,
+        }],
+        None,
+    )?;
+    kernel.restore_state(
+        long_with_resting_conviction(&config)?,
+        HashChain::genesis(&config.run_key),
+        None,
+    );
+    let at = Ts(SYNTH_START + MINUTE + 30_000_000);
+    let cut = quotes_cut_step(at)?;
+    let rows = kernel.apply_position_step(at, Some((&cut.batch, &cut.payloads)), &[], &[])?;
+    assert!(
+        !kinds(&rows).contains(&"ShadowOrderCanceled".to_string()),
+        "{:?}",
+        kinds(&rows)
+    );
+    let working: Vec<_> = kernel
+        .state()
+        .orders
+        .values()
+        .filter(|o| o.kind == crypto_domain::campaign::LayerKind::Build(EntryStage::Conviction))
+        .collect();
+    assert_eq!(working.len(), 1);
+    assert!(!working[0].pending_cancel && !working[0].order.is_terminal());
+    Ok(())
+}

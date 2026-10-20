@@ -329,16 +329,7 @@ pub fn select_targets(
     // NextZone (scalp) takes the nearest view of any grade at least the minimum reward away, but
     // never beyond that obstacle.
     let a_s = entry.view.a_s_f64;
-    // An overlay anchor (D-70, an indicator line) has no D-48 split: a blocking view within
-    // `CONTIGUOUS_GAP_A`·A_s of it is another structure and stays the nearest obstacle (T63;
-    // 2026-10-14 pre-shadow review G-5).
-    let contiguous_gap = if anchor.is_overlay() {
-        0.0
-    } else {
-        CONTIGUOUS_GAP_A
-    };
-    let obstacle = select_rewarding_view(set, anchor, band, side, a_s, true, contiguous_gap)
-        .or_else(|| select_nearest_blocking(set, band, side, None));
+    let obstacle = select_next_obstacle(set, entry, side);
     let view_t1 = match target {
         TargetRule::NearestBlocking => select_nearest_blocking(set, band, side, None),
         TargetRule::NextBlocking => obstacle,
@@ -405,6 +396,42 @@ fn select_second_target(
     };
     let view_id = next.view.view_id;
     Ok(SecondTarget::View { view_id, near })
+}
+
+/// The next obstacle beyond `anchor` (a view of `set`) toward `side` — the D-51 `NextBlocking`
+/// target: the nearest blocking view more than `CONTIGUOUS_GAP_A`·A_s beyond the anchor band (a
+/// blocking view closer than that is a D-48/D-85 split of the anchor's own structure), else the
+/// nearest blocking view at all. An overlay anchor (D-70, an indicator line) has no D-48 split: a
+/// blocking view next to it is another structure and stays the obstacle (T63; 2026-10-14
+/// pre-shadow review G-5). Cards (`select_targets`) and management (the kernel's
+/// `find_target_beyond`, the book's REPLAN check) read this one rule (2026-10-19 pre-build review:
+/// the kernel had kept the nearest blocking view, so a contiguous split piece made every REPLAN
+/// and PROMOTE refuse).
+pub fn select_next_obstacle<'a>(
+    set: &'a ViewSet,
+    anchor: &ViewEntry,
+    side: Side,
+) -> Option<&'a ViewEntry> {
+    let band = ZoneBand {
+        lo: anchor.view.lo,
+        hi: anchor.view.hi,
+    };
+    let anchor_id = anchor.view.view_id;
+    let contiguous_gap = if anchor_id.is_overlay() {
+        0.0
+    } else {
+        CONTIGUOUS_GAP_A
+    };
+    select_rewarding_view(
+        set,
+        anchor_id,
+        band,
+        side,
+        anchor.view.a_s_f64,
+        true,
+        contiguous_gap,
+    )
+    .or_else(|| select_nearest_blocking(set, band, side, None))
 }
 
 /// Nearest blocking view beyond `anchor` toward `side`, optionally strictly beyond `edge`.

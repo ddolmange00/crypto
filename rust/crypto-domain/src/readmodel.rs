@@ -93,11 +93,12 @@ const ASSETS: &[Column] = &[
     text("price_basis"),
     integer("price_as_of_us"),
 ];
-/// Append-only: the surface still reads the original 8-, 11- and 26-column generations
+/// Append-only: the surface still reads the original 8-, 11-, 26- and 35-column generations
 /// (missing attributes surface as null). `kind` = VIEW (level view) | TREND (the lane's
-/// last trend observation; null in older files = VIEW). The strength columns (engine v60,
-/// `crypto_map::views::ViewStrength`) are VIEW-only: the highest member TF, members per map TF
-/// and per source class — display facts, never a gate.
+/// last trend observation; null in older files = VIEW) | `OVERLAY_<LINE>` (D-70). The strength
+/// columns (engine v60, `crypto_map::views::ViewStrength`) are VIEW-only: the highest member TF,
+/// members per map TF and per source class — display facts, never a gate. `members_m15`
+/// (2026-10-19) = 15m members, non-zero only on a 15m lane's view (D-50).
 const MAP: &[Column] = &[
     text("key"),
     text("symbol"),
@@ -134,6 +135,7 @@ const MAP: &[Column] = &[
     integer("swing_pivots"),
     integer("period_levels"),
     integer("volume_nodes"),
+    integer("members_m15"),
 ];
 const DERIVS: &[Column] = &[
     text("key"),
@@ -282,6 +284,19 @@ const CARDBOOK: &[Column] = &[
     text("plan_scope"),
     unsigned("ttl_bars"),
     text("reason"),
+    // 2026-10-19 (D-71 · D-74), SUMMARY rows only. `anchor_line` = the overlay line the card
+    // pinned (null for a structure zone), `score_*` = the card's last entry-score reading of this
+    // process (null before one, with the score off, and after a restart until the next one).
+    text("anchor_line"),
+    text("score_playbook"),
+    text("score_regime"),
+    text("score_p_e8"),
+    text("score_expected_r_e8"),
+    text("score_grade"),
+    text("score_features"),
+    text("score_stage"),
+    boolean("score_enter"),
+    integer("score_at_us"),
 ];
 const WHYNOT: &[Column] = &[
     text("key"),
@@ -329,6 +344,15 @@ const WHYNOT: &[Column] = &[
     text("cost_e16"),
     text("net_room_e8"),
     text("room_verdict"),
+    // 2026-10-19 D-67 `DAILY_ENTRY` rows (one per KST day, last `DAILY_BLOCK_DAYS`) and the
+    // `DAILY_ENTRY_SUMMARY` row.
+    text("day_kst"),
+    unsigned("entries"),
+    unsigned("cards_created"),
+    unsigned("target_min"),
+    boolean("below_target"),
+    boolean("day_complete"),
+    text("top_blocks"),
 ];
 const CAPITAL: &[Column] = &[
     text("key"),
@@ -359,6 +383,21 @@ const CAPITAL: &[Column] = &[
     text("mark_e8"),
     unsigned("ordinal"),
     text("source_ref"),
+    // 2026-10-19 `PERFORMANCE` rows (closed campaigns, per package and `ALL`) and the `EXPOSURE`
+    // row (open inventory at the mark).
+    text("package_id"),
+    unsigned("trades"),
+    unsigned("wins"),
+    unsigned("losses"),
+    text("win_rate_e8"),
+    text("profit_factor_e8"),
+    text("expectancy_e16"),
+    text("gross_profit_e16"),
+    text("gross_loss_e16"),
+    text("long_exposure_e16"),
+    text("short_exposure_e16"),
+    text("net_exposure_e16"),
+    text("gross_exposure_e16"),
 ];
 const ORDERS: &[Column] = &[
     text("key"),

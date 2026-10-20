@@ -299,6 +299,9 @@ pub struct Kernel<'a> {
     quarantine: QuarantineBook,
     funnel: FunnelLedger,
     scenario_evaluations: Vec<scenario_observation::ScenarioEvaluation>,
+    /// D-74 readmodel: each open card's last entry-score reading (projection only; not in the
+    /// decision state or a snapshot — empty after a restart until the card is scored again).
+    card_scores: BTreeMap<crypto_domain::ids::CardId, campaign::CardScore>,
     btc_states: Vec<BtcZoneState>,
     last_decision_at: Option<Ts>,
     current_marks: BTreeMap<Symbol, (Px, Ts)>,
@@ -366,6 +369,7 @@ impl<'a> Kernel<'a> {
             quarantine: QuarantineBook::default(),
             funnel: FunnelLedger::default(),
             scenario_evaluations: Vec::new(),
+            card_scores: BTreeMap::new(),
             btc_states: Vec::new(),
             last_decision_at: None,
             current_marks: BTreeMap::new(),
@@ -652,6 +656,7 @@ impl<'a> Kernel<'a> {
         }
         self.funnel
             .record_step(at, &work.transitions, &symbol_out, &step_campaign.drops);
+        let scores = std::mem::take(&mut step_campaign.scores);
         let chained = self.ledger.submit(work.transitions)?;
         self.profile.record(Stage::Ledger, clock);
         for out in symbol_out {
@@ -666,6 +671,16 @@ impl<'a> Kernel<'a> {
             self.current_marks.insert(mark.symbol, (mark.price, at));
         }
         funding::retain_observations(&mut self.lanes, &self.state, at);
+        // D-74 readmodel: each card's last score reading, kept while the card is open.
+        self.card_scores.extend(scores);
+        if !self.card_scores.is_empty() {
+            let open: BTreeSet<crypto_domain::ids::CardId> = self
+                .lanes
+                .iter()
+                .flat_map(|lane| lane.book().read_open_card_ids())
+                .collect();
+            self.card_scores.retain(|card, _| open.contains(card));
+        }
         Ok(chained)
     }
 

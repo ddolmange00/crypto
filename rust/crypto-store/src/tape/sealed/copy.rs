@@ -42,7 +42,7 @@ pub(super) fn seal_hour(
     limits.validate()?;
     if id.hour >= 24 || now < hour_ready_at(id)? {
         return Err(TapeError::Policy(
-            "Tape hour has not reached close+2m".into(),
+            "Tape hour has not reached close + TAPE_SEAL_GRACE".into(),
         ));
     }
     fs::create_dir_all(sealed).map_err(TapeError::io(sealed))?;

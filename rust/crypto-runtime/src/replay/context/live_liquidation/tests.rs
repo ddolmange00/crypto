@@ -35,7 +35,7 @@ fn native_tail_json_preserves_first_receipt_cut_and_refuses_damage_and_budget()
 -> Result<(), Box<dyn std::error::Error>> {
     let first = oi(0, 2 * MIN, 1)?;
     let owner = LiquidationTail::default()
-        .prepare(&[first.clone()], &[], Symbol::BTC, Ts(3 * MIN), Some(Ts(0)))?
+        .prepare(std::slice::from_ref(&first), &[], Symbol::BTC, Ts(3 * MIN), Some(Ts(0)))?
         .ok_or("owner")?;
     let saved = owner.capture_snapshot(Ts(4 * MIN))?;
     let cold = LiquidationTail::restore_snapshot_checked(

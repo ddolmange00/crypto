@@ -279,6 +279,51 @@
         "string",
         "null"
       ]
+    },
+    "day_kst": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entries": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "cards_created": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "target_min": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "below_target": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "day_complete": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "top_blocks": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   }
 }

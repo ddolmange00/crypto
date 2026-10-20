@@ -97,9 +97,10 @@ pub struct CertifiedExecutionTerms {
     pub joint_cost: Money,
     pub joint_emergency: Px,
     pub liquidation_buffer: Px,
-    /// D-57 ② touch re-peg resize (`certify_touch_resize`): E unchanged, quantity lowered with the
-    /// new `u(P)`, allowed after the campaign's first fill because it only lowers the order's risk
-    /// and margin. Absent (`false`) on a T97 sweep certificate.
+    /// D-57 ② touch re-peg resize (`certify_touch_resize`): E unchanged, quantity re-sized with the
+    /// new `u(P)` within the granted quantity (E-6: down or back up, `q·u` never above the grant),
+    /// allowed after the campaign's first fill because risk at E stays within the approval.
+    /// Absent (`false`) on a T97 sweep certificate.
     #[serde(default, skip_serializing_if = "is_false")]
     pub touch: bool,
     pub margin: Money,
@@ -389,11 +390,11 @@ pub fn certify_touch_resize(
     validate_native_terms(&source, Some(&terms), native.fields(), terms.u_px).map_err(invalid)?;
     validate_execution(c, &source, &terms).map_err(invalid)?;
     validate_liquidation(c, &source, &terms, config)?;
-    // `validate_execution` already bounds `q·u` by the approved grant `q_source·u_source`.
-    if current_certificate.is_some_and(|old| {
-        terms.certified_at <= old.certified_at || terms.target_qty > old.target_qty
-    }) {
-        return Err(invalid("touch resize regresses or grows its certificate"));
+    // `validate_execution` already bounds `q·u` by the approved grant `q_source·u_source`, and the
+    // check above bounds `q` by the granted quantity: under E-6 a later certificate may grow back
+    // toward the grant (2026-10-19 pre-build review), it only must not go back in time.
+    if current_certificate.is_some_and(|old| terms.certified_at <= old.certified_at) {
+        return Err(invalid("touch resize regresses its certificate"));
     }
     let book = c
         .margin_sources

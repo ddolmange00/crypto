@@ -46,6 +46,7 @@ use crypto_domain::scenario::{FirstTargetRef, ZoneBand};
 use crypto_domain::symbol::Side;
 use crypto_domain::trend::Maturity;
 use crypto_map::lsm::geometry::compute_zone_eps;
+use crypto_map::targets::select_next_obstacle;
 use crypto_scenario::risk_geometry::{RoomVerdict, room_gate};
 
 use super::checkpoint::compute_net_pnl;
@@ -61,15 +62,13 @@ use crate::kernel::symbol::SymbolLane;
 const CONTINUATION_TAG: &str = "crypto.v3.kernel.pyramid_continuation.v1";
 
 /// What the advance facts read beside the campaign.
-pub(super) struct AdvanceInputs<'e> {
+pub(super) struct AdvanceInputs {
     pub t_event: TEvent,
     pub stf_close: bool,
     pub mark: Option<Px>,
     pub pullback_resume: bool,
     /// Runner quantity the promotion rule reads (inventory less the resting TACTICAL).
     pub runner_qty: Qty,
-    /// This step's level events.
-    pub events: &'e [LevelEvent],
     /// The card-sTF close of this evaluation, when it is one.
     pub stf_close_px: Option<Px>,
 }
@@ -292,15 +291,55 @@ impl StepCampaign<'_> {
         chain
     }
 
-    /// The nearest blocking view beyond `beyond` as a management target (module docs); `None` =
-    /// BLUE_SKY.
+    /// The next obstacle beyond `beyond` as a management target (module docs); `None` = BLUE_SKY.
+    /// When `beyond` resolves to a view of the card-sTF set, the writer's rule
+    /// (`crypto_map::targets::select_next_obstacle`: a blocking split piece contiguous with it is
+    /// part of it) from that view's current band; otherwise the nearest blocking view beyond it.
+    /// The anchor is resolved as the writer does, by view id: the pinned T (its band was pinned
+    /// at selection; view bands move with ATR each close) or, from the entry geometry, the card's
+    /// anchor view (R17). A band the walk took from the current set matches exactly.
     pub(crate) fn find_target_beyond(
         &self,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
         beyond: ZoneBand,
     ) -> Option<TargetPin> {
-        let (view_id, zone, a_s) = find_blocking_beyond(lane, c, beyond).into_iter().next()?;
+        let lanes = lane.lanes();
+        let set = lanes.iter().find(|l| l.stf == c.stf).and_then(|l| l.views);
+        let entry_band = ZoneBand {
+            lo: c.geometry.lo,
+            hi: c.geometry.hi,
+        };
+        let anchor_id = if let Some(t) = c.target.filter(|t| t.zone == beyond) {
+            Some(t.view_id)
+        } else if beyond == entry_band {
+            lane.book()
+                .read_card(c.card_id)
+                .ok()
+                .flatten()
+                .map(|ctx| ctx.card.view_id)
+        } else {
+            None
+        };
+        let anchor = set.and_then(|set| {
+            anchor_id.and_then(|id| set.read_view(id)).or_else(|| {
+                set.views
+                    .iter()
+                    .chain(set.overlays.iter())
+                    .find(|entry| entry.view.lo == beyond.lo && entry.view.hi == beyond.hi)
+            })
+        });
+        let (view_id, zone, a_s) = match (set, anchor) {
+            (Some(set), Some(anchor)) => {
+                let next = select_next_obstacle(set, anchor, c.side)?;
+                let zone = ZoneBand {
+                    lo: next.view.lo,
+                    hi: next.view.hi,
+                };
+                (next.view.view_id, zone, next.view.a_s_f64)
+            }
+            _ => find_blocking_beyond(lane, c, beyond).into_iter().next()?,
+        };
         let eps = compute_zone_eps(
             a_s,
             self.config.tick,
@@ -316,7 +355,7 @@ impl StepCampaign<'_> {
         &self,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
-        inputs: &AdvanceInputs<'_>,
+        inputs: &AdvanceInputs,
     ) -> Result<Option<BTreeSet<PromoteBlock>>, KernelError> {
         let (true, Some(mark)) = (inputs.stf_close, inputs.mark) else {
             return Ok(None);
@@ -429,7 +468,7 @@ impl StepCampaign<'_> {
         state: &DecisionState,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
-        inputs: &AdvanceInputs<'_>,
+        inputs: &AdvanceInputs,
     ) -> Result<(crypto_campaign::manage::AdvanceFacts, PyramidBlocksRead), KernelError> {
         let promotion = self.evaluate_promote(lane, c, inputs)?;
         let mut facts = crypto_campaign::manage::AdvanceFacts {

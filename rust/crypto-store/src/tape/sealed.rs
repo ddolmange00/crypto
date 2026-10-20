@@ -27,7 +27,12 @@ pub use job::{
 pub(super) use catalog::read_layout;
 pub(super) use cursor::SealedCursor;
 
-pub const TAPE_SEAL_GRACE: Dur = Dur(120_000_000);
+/// A closed Tape hour is sealed from hour close + this grace. 2026-10-19 (v59 live tape, 23 hours):
+/// with +2 m the seal started at :02:00 every hour and the decision loop emitted no cut for 6–17 s
+/// (parquet written :02:12–:02:36), so the :01 minute's REST kline (received +8 s, barrier +12 s)
+/// arrived late at p90 +12.4 s. +2 m 20 s starts after that minute's kline and barrier and still ends
+/// (observed 12–26 s) before the next minute's kline. `# unverified initial` 20 s.
+pub const TAPE_SEAL_GRACE: Dur = Dur(140_000_000);
 pub const TAPE_ZSTD_LEVEL: i32 = 3;
 pub const TAPE_CATALOG_FILE: &str = "_catalog.json";
 

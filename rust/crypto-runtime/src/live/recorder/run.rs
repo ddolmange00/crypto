@@ -42,7 +42,7 @@ use driver::{BorrowedDriver, RecorderLoopDriver};
 const SLOW_OWNER_CALL: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn log_slow_owner_call(
-    label: &str,
+    label: &'static str,
     started: std::time::Instant,
     now: crypto_domain::num::Ts,
     backlog: usize,
@@ -55,6 +55,79 @@ fn log_slow_owner_call(
             now.0
         );
     }
+    record_owner_minute(label, elapsed, now, backlog);
+}
+
+/// O-1 follow-up (2026-10-19, v59 live tape): at :01 of every hour the loop slowed to ~1.4 s per
+/// pass for tens of seconds with no single call ≥ 2 s, so REST klines waited 13–19 s (p90/max) in
+/// the queue and missed the +12 s barrier. The owner's time per call label is summed per wall
+/// minute and logged when the minute was busy, to name the call. Observation only.
+const BUSY_OWNER_MINUTE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Owner time of one call label in a minute: (total, calls, longest).
+type OwnerCallTime = (std::time::Duration, u32, std::time::Duration);
+
+struct OwnerMinute {
+    minute: i64,
+    backlog_max: usize,
+    calls: std::collections::BTreeMap<&'static str, OwnerCallTime>,
+}
+
+static OWNER_MINUTE: std::sync::Mutex<Option<OwnerMinute>> = std::sync::Mutex::new(None);
+
+fn record_owner_minute(
+    label: &'static str,
+    elapsed: std::time::Duration,
+    now: crypto_domain::num::Ts,
+    backlog: usize,
+) {
+    let minute = now.0.div_euclid(60_000_000);
+    let Ok(mut slot) = OWNER_MINUTE.lock() else {
+        return;
+    };
+    if slot.as_ref().is_some_and(|m| m.minute != minute)
+        && let Some(done) = slot.take()
+    {
+        log_busy_owner_minute(&done);
+    }
+    let current = slot.get_or_insert_with(|| OwnerMinute {
+        minute,
+        backlog_max: 0,
+        calls: std::collections::BTreeMap::new(),
+    });
+    current.backlog_max = current.backlog_max.max(backlog);
+    let entry = current
+        .calls
+        .entry(label)
+        .or_insert((std::time::Duration::ZERO, 0, std::time::Duration::ZERO));
+    entry.0 += elapsed;
+    entry.1 += 1;
+    entry.2 = entry.2.max(elapsed);
+}
+
+fn log_busy_owner_minute(done: &OwnerMinute) {
+    let busy: std::time::Duration = done.calls.values().map(|c| c.0).sum();
+    if busy < BUSY_OWNER_MINUTE {
+        return;
+    }
+    let calls = done
+        .calls
+        .iter()
+        .map(|(label, (total, n, longest))| {
+            format!(
+                "{label}:{}ms/{n}/max{}ms",
+                total.as_millis(),
+                longest.as_millis()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    eprintln!(
+        "recorder busy owner minute_us={} busy_ms={} backlog_max={} calls={calls}",
+        done.minute * 60_000_000,
+        busy.as_millis(),
+        done.backlog_max
+    );
 }
 
 /// What the loop leaves behind for the run report.
@@ -283,7 +356,9 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
         if *stop.borrow() || driver.read_stop_requested()? { break; }
         {
             let _native_step = maintenance.pressure.enter_step();
+            let started = std::time::Instant::now();
             workers::reap_ready(&mut tasks, driver, clock.as_ref(), receiver.len())?;
+            log_slow_owner_call("reap_ready", started, clock.read_now(), receiver.len());
         }
         // All sends committed by the terminal worker are in this fixed bounded FIFO prefix.
         // Consume them before reconstructing its R9 cursor/epochs; no cut races that drain.
@@ -299,10 +374,18 @@ pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriv
         // between cuts even when all input, timers and catchup work are immediately ready.
         catchup::advance_closed_minutes(live.rest_poll.one_minute_catchup_limit, &stop, || {
                 let _native_step = maintenance.pressure.enter_step();
+                let started = std::time::Instant::now();
                 workers::reap_ready(&mut tasks, driver, clock.as_ref(), receiver.len())?;
+                log_slow_owner_call("catchup_reap_ready", started, clock.read_now(), receiver.len());
                 if tasks.is_draining_original_inputs() { return Ok(false); }
                 let before = driver.read_closed_minute_confirmed_through()?;
-                let Some(command) = catchup::advance_and_prepare(driver, clock.as_ref())? else {
+                // The kernel decision (ledger write) and the readmodel publish of a closed minute
+                // run here (2026-10-19 pre-build review: the on-the-hour delay suspects were
+                // outside the timed calls).
+                let started = std::time::Instant::now();
+                let prepared = catchup::advance_and_prepare(driver, clock.as_ref())?;
+                log_slow_owner_call("advance", started, clock.read_now(), receiver.len());
+                let Some(command) = prepared else {
                     return Ok(false);
                 };
                 minute_plans_tx.send_if_modified(|current| {

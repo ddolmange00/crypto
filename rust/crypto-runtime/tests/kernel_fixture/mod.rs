@@ -567,6 +567,24 @@ pub fn late_bars(step: &TapeStep) -> Fallible<Vec<crypto_domain::bar::Bar>> {
     Ok(bars)
 }
 
+/// One control-only `Quotes` cut at `at` (no bars), built the way the live recorder builds it
+/// (`live/recorder/inputs/current_quotes.rs`): the barrier boundary is the 1m bar that holds `at`,
+/// `closed_at` is `at` itself, and no symbol is marked present.
+pub fn quotes_cut_step(at: Ts) -> Fallible<TapeStep> {
+    let boundary = Tf::M1.bar_open(at)?;
+    let batch = StepBatch::try_from(StepBatchFields {
+        decision_at: at,
+        boundary,
+        events: Vec::new(),
+        barrier: BarrierClosed::try_from(BarrierClosedFields {
+            boundary,
+            present_mask: BTreeSet::new(),
+            closed_at: at,
+        })?,
+    })?;
+    Ok(TapeStep { batch, payloads: StepPayloads::new(), execution: None })
+}
+
 /// One barrier at `at` holding `bars` (BTC).
 pub fn bars_step(at: Ts, bars: &[crypto_domain::bar::Bar]) -> Fallible<TapeStep> {
     let mut payloads = StepPayloads::new();

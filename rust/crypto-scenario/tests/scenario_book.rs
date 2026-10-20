@@ -205,6 +205,13 @@ fn t59_ttl_expires_the_empty_card_and_signals_the_filled_one() -> TestResult {
             before.revisions.is_empty() && before.signals.is_empty(),
             "23 closes"
         );
+        // The entry layer reads the same origin (`read_card` → trigger `ttl_end`; 2026-10-19
+        // pre-build review): the filled card's CONFIRMATION is not refused at hour 25.
+        let deadline = book
+            .read_card(sb.card_id)?
+            .ok_or("SB open")?
+            .ttl_deadline;
+        assert_eq!(deadline, if from_fill { hour(26) } else { hour(25) });
         let at_ttl = step(&mut book, hour(25), &Extras::default())?;
         let sx_after = card_of(&at_ttl, CardKind::SX)?;
         assert_eq!(sx_after.lifecycle, ScenarioLifecycle::Expired);

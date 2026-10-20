@@ -13,12 +13,18 @@ use crate::ttl::{compute_ttl_deadline, is_ttl_elapsed};
 
 impl ScenarioBook {
     /// Fill facts: the stage is filled (idempotent). Fills of cards the book no longer holds are
-    /// the campaign's (reconcile), not the book's.
+    /// the campaign's (reconcile), not the book's. The first fill time is kept only under
+    /// `card.scout_ttl_from_fill` (D-80): it is the card's TTL origin then, read by `apply_ttl`
+    /// and by `read_card`'s `ttl_deadline` (the entry layer's `ttl_end`, ladder leg expiry), so an
+    /// archived arm without the switch keeps the creation origin everywhere.
     pub(crate) fn apply_fills(&mut self, ctx: &StepContext<'_, '_>) {
         for fill in ctx.input.fills {
             if let Some(entry) = self.cards.get_mut(&fill.card_id) {
                 entry.filled.insert(fill.stage);
-                entry.first_fill_at = Some(entry.first_fill_at.map_or(fill.at, |t| t.min(fill.at)));
+                if ctx.policy.scout_ttl_from_fill {
+                    entry.first_fill_at =
+                        Some(entry.first_fill_at.map_or(fill.at, |t| t.min(fill.at)));
+                }
             }
         }
     }
