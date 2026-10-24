@@ -489,6 +489,7 @@ def report() -> None:
     df = pl.concat([pl.read_parquet(os.path.join(OUT, f"events_{s}{SUFFIX}.parquet")) for s in SYMS], how="diagonal_relaxed")
     df = add_states(df)
     df = df.with_columns([pl.col(p).fill_null(False) for p in PREDICATES])
+    print(f"SCALE={SCALE} (stops/approach on ATR{SCALE.upper()}, files events_*{SUFFIX}.parquet)")
     print(f"events {len(df)} | by window", dict(df.group_by("window").len().iter_rows()))
     print("OI coverage", f"{df['oi_chg4h'].is_not_null().mean():.1%}", "| funding coverage", f"{df['funding'].is_not_null().mean():.1%}")
 
@@ -551,6 +552,7 @@ def report() -> None:
 def main() -> None:
     os.makedirs(OUT, exist_ok=True)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "report"
+    print(f"zone_signal_study SCALE={SCALE}", flush=True)
     if cmd == "build":
         for s in SYMS:
             build(s).write_parquet(os.path.join(OUT, f"events_{s}{SUFFIX}.parquet"))
