@@ -25,7 +25,31 @@ Take rule (fixed): take a test trade when its predicted win probability >= the t
 Success (fixed): in BOTH folds, taken mean R > all-trades mean R and taken mean R > 0, taken n >= 30.
 Anything else = the context layer does not (yet) add value on these signals.
 
-Usage: py -3.12 scripts/research/signal_meta_label.py
+v1 result (대표님 PC 10-24): FAILED. 앞->뒤 taken +0.463 vs all +0.338 (helped); 앞+뒤->GAP taken -0.004 vs
+all +0.067 (hurt). Cause: `is_short` got the largest weight (-0.82 / -0.56) — shorts lost in 앞/뒤, so
+the model learned "prefer longs" and took 130 longs / 12 shorts in a GAP where longs lost (-0.097) and
+shorts won (+0.998). A side-history feature memorises the last regime. Stable across folds:
+fund_side -0.42/-0.63 (crowding on our side -> lose), oi_chg24h -0.22/-0.26, btc_trend -0.31/-0.30,
+er4h +0.29/+0.15. GAP is now spent for these 9 signals (and 2026 was used to pick them).
+
+v2 (META_MODE=alt, pre-registered 2026-10-24 before any alt result): clean test = OTHER SYMBOLS.
+  * features: v1 minus `is_short` (no side memory) — 8 side-symmetric context features.
+  * train: core BTC/ETH/SOL/XRP, all windows (앞+뒤+GAP).
+  * test:  research alts (data/research_v3/alt_lake, default DOGE/ADA/AVAX/LINK) never used to pick
+           the signals — files signal_mgmt_alt.parquet (2022-08..2025-03) and signal_mgmt_altgap.parquet
+           (2025-04..2026-05), produced by signal_mgmt.py (commands below).
+  * success: on the alt test, taken mean R > all mean R and > 0 with taken n >= 30, AND the same holds
+             inside the alt GAP window alone. Baseline (all alt trades) is printed first: if the 9
+             signals themselves are negative on alts, that is reported as the primary finding.
+
+Usage: py -3.12 scripts/research/signal_meta_label.py                    (v1, reproduces the 10-24 run)
+       PowerShell, v2 (once, if the alt lake is missing: py -3.12 scripts/research/fetch_alt_lake.py):
+         $env:EDGE_SYMS="DOGE,ADA,AVAX,LINK"; $env:EDGE_TAG="_alt"; $env:MGMT_TP3_ONLY="1"
+         py -3.12 scripts/research/signal_mgmt.py
+         $env:EDGE_START="2025-04-01"; $env:EDGE_END="2026-05-15"; $env:EDGE_TAG="_altgap"
+         py -3.12 scripts/research/signal_mgmt.py
+         Remove-Item Env:EDGE_SYMS,Env:EDGE_TAG,Env:EDGE_START,Env:EDGE_END,Env:MGMT_TP3_ONLY
+         $env:META_MODE="alt"; py -3.12 scripts/research/signal_meta_label.py
 """
 import functools
 import math
@@ -42,6 +66,10 @@ import edge_scan as E
 IDS_FILE = os.path.join(E.OUT, "signal_mgmt_gap.parquet")
 MAIN_FILE = os.path.join(E.OUT, "signal_mgmt.parquet")
 FEATURES = ("btc_trend", "sym_trend", "er4h", "vol_rank", "fund_side", "oi_chg24h", "stretch", "room", "is_short")
+FEATURES_V2 = tuple(f for f in FEATURES if f != "is_short")
+MODE = os.environ.get("META_MODE", "v1")
+ALT_FILES = ("signal_mgmt_alt.parquet", "signal_mgmt_altgap.parquet")
+US = lambda d: int(np.datetime64(d, "us").astype(np.int64))
 DAY = Z.DAY
 
 
@@ -49,7 +77,23 @@ def load_trades() -> pl.DataFrame:
     gap = pl.read_parquet(IDS_FILE).with_columns(window=pl.lit("GAP"))
     ids = gap["id"].unique().to_list()
     main = pl.read_parquet(MAIN_FILE).filter(pl.col("id").is_in(ids) & pl.col("window").is_in(["앞", "뒤"]))
-    df = pl.concat([main, gap], how="diagonal_relaxed")
+    return filter_rule(pl.concat([main, gap], how="diagonal_relaxed"))
+
+
+def load_alt_trades(ids: list[str]) -> pl.DataFrame:
+    """Alt-symbol trades of the same ids; windows re-labelled from `t` (the tagged runs label "2026")."""
+    paths = [os.path.join(E.OUT, f) for f in ALT_FILES]
+    missing = [p for p in paths if not os.path.exists(p)]
+    if missing:
+        sys.exit(f"missing {missing} — run the signal_mgmt.py commands in this file's docstring first")
+    df = pl.concat([pl.read_parquet(p) for p in paths], how="diagonal_relaxed").filter(pl.col("id").is_in(ids))
+    df = df.with_columns(window=pl.when(pl.col("t") < US("2024-01-01")).then(pl.lit("앞"))
+                         .when(pl.col("t") < US("2025-03-26")).then(pl.lit("뒤"))
+                         .when(pl.col("t") >= US("2025-04-01")).then(pl.lit("GAP")).otherwise(pl.lit("SKIP")))
+    return filter_rule(df.filter(pl.col("window") != "SKIP").unique(["sym", "id", "t", "stop", "mode"]))
+
+
+def filter_rule(df: pl.DataFrame) -> pl.DataFrame:
     stop_ok = pl.when(pl.col("id").str.contains("골든데드크로스")).then(pl.col("stop") == "ATR2").otherwise(pl.col("stop") == "BASE")
     return df.filter(stop_ok & (pl.col("mode") == "TP3")).sort("t")
 
@@ -109,11 +153,14 @@ def stats(r: np.ndarray) -> tuple[int, float, float]:
 
 
 def run_fold(df: pl.DataFrame, train_w: list[str], test_w: str) -> dict:
+    out = fit_and_score(df.filter(pl.col("window").is_in(train_w)), df.filter(pl.col("window") == test_w), FEATURES)
+    return {"fold": f"{'+'.join(train_w)} -> {test_w}"} | out
+
+
+def fit_and_score(tr: pl.DataFrame, te: pl.DataFrame, features: tuple[str, ...]) -> dict:
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
-    tr = df.filter(pl.col("window").is_in(train_w))
-    te = df.filter(pl.col("window") == test_w)
-    Xtr, Xte = tr.select(FEATURES).to_numpy().astype(float), te.select(FEATURES).to_numpy().astype(float)
+    Xtr, Xte = tr.select(features).to_numpy().astype(float), te.select(features).to_numpy().astype(float)
     med = np.nanmedian(Xtr, axis=0)  # train-set imputation for missing OI / funding
     Xtr, Xte = np.where(np.isnan(Xtr), med, Xtr), np.where(np.isnan(Xte), med, Xte)
     ytr = (tr["first"].to_numpy() > 0).astype(int)
@@ -122,29 +169,58 @@ def run_fold(df: pl.DataFrame, train_w: list[str], test_w: str) -> dict:
     p = model.predict_proba(sc.transform(Xte))[:, 1]
     take = p >= ytr.mean()
     r = te["first"].to_numpy().astype(float)
-    out = {"fold": f"{'+'.join(train_w)} -> {test_w}", "train_n": len(ytr), "train_win": float(ytr.mean())}
+    out = {"train_n": len(ytr), "train_win": float(ytr.mean())}
     for name, mask in (("all", np.ones(len(r), bool)), ("taken", take), ("skipped", ~take)):
         n, m, t = stats(r[mask])
         out |= {f"{name}_n": n, f"{name}_r": m, f"{name}_t": t}
     for side, sm in (("long", te["long"].to_numpy()), ("short", ~te["long"].to_numpy())):
         n, m, _ = stats(r[take & sm])
         out |= {f"taken_{side}_n": n, f"taken_{side}_r": m}
-    coef = dict(zip(FEATURES, model.coef_[0].round(3)))
-    return out | {"coef": coef}
+    coef = {k: float(v) for k, v in zip(features, model.coef_[0].round(3))}
+    return out | {"coef": coef, "take": take}
+
+
+def print_fold(f: dict) -> None:
+    coef = f.pop("coef")
+    f.pop("take", None)
+    print("\n" + f["fold"], "| train", f["train_n"], f"win {f['train_win']:.1%}")
+    for k in ("all", "taken", "skipped"):
+        print(f"  {k:8s} n={f[k + '_n']:4d}  mean R {f[k + '_r']:+.3f}  t {f[k + '_t']:+.2f}")
+    print(f"  taken long n={f['taken_long_n']} R {f['taken_long_r']:+.3f} | taken short n={f['taken_short_n']} R {f['taken_short_r']:+.3f}")
+    print("  coef (standardized, + = more likely win):", coef)
+
+
+def main_alt() -> None:
+    core = load_trades()
+    ids = core["id"].unique().to_list()
+    alt = load_alt_trades(ids)
+    tr, te = add_features(core), add_features(alt)
+    print(f"train core {tr.height} | test alt {te.height} by window", dict(te.group_by("window").len().iter_rows()))
+    print("\n== baseline: the 9 signals on alts (all trades) ==")
+    for w in ("앞", "뒤", "GAP"):
+        for side, sm in (("long", pl.col("long")), ("short", ~pl.col("long"))):
+            n, m, t = stats(te.filter((pl.col("window") == w) & sm)["first"].to_numpy().astype(float))
+            print(f"  {w:3s} {side:5s} n={n:4d} mean R {m:+.3f} t {t:+.2f}")
+    f_all = {"fold": "core(all) -> alt(all)"} | fit_and_score(tr, te, FEATURES_V2)
+    te_gap = te.filter(pl.col("window") == "GAP")
+    f_gap = {"fold": "core(all) -> alt(GAP only)"} | fit_and_score(tr, te_gap, FEATURES_V2)
+    folds = [f_all, f_gap]
+    for f in folds:
+        print_fold(dict(f))
+    ok = all(f["taken_r"] > f["all_r"] and f["taken_r"] > 0 and f["taken_n"] >= 30 for f in folds)
+    print("\nPRE-REGISTERED VERDICT (v2, alt symbols):", "context layer ADDS value" if ok else "context layer does NOT add value")
 
 
 def main() -> None:
+    if MODE == "alt":
+        main_alt()
+        return
     df = add_features(load_trades())
     print(f"trades {df.height} | by window", dict(df.group_by("window").len().iter_rows()))
     print("missing OI", f"{df['oi_chg24h'].is_null().mean() + df['oi_chg24h'].is_nan().mean():.1%}")
     folds = [run_fold(df, ["앞"], "뒤"), run_fold(df, ["앞", "뒤"], "GAP")]
     for f in folds:
-        coef = f.pop("coef")
-        print("\n" + f["fold"], "| train", f["train_n"], f"win {f['train_win']:.1%}")
-        for k in ("all", "taken", "skipped"):
-            print(f"  {k:8s} n={f[k + '_n']:4d}  mean R {f[k + '_r']:+.3f}  t {f[k + '_t']:+.2f}")
-        print(f"  taken long n={f['taken_long_n']} R {f['taken_long_r']:+.3f} | taken short n={f['taken_short_n']} R {f['taken_short_r']:+.3f}")
-        print("  coef (standardized, + = more likely win):", coef)
+        print_fold(dict(f))
     ok = all(f["taken_r"] > f["all_r"] and f["taken_r"] > 0 and f["taken_n"] >= 30 for f in folds)
     print("\nPRE-REGISTERED VERDICT:", "context layer ADDS value" if ok else "context layer does NOT add value (yet)")
     out = os.path.join(E.ROOT, "data", "research_v3", "zone_signal")
