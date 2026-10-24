@@ -297,7 +297,7 @@ def lvn_at(profiles: dict, prof_t: np.ndarray, ts: np.ndarray, px: np.ndarray) -
         if q < 0:
             continue
         lo0, b, hist = profiles[int(prof_t[q])]
-        k = int((px[j] - lo0) / b)
+        k = int(math.floor((px[j] - lo0) / b))
         if 0 <= k < len(hist):
             out[j] = float(hist[k] < LVN_RATIO * hist.max())
     return out
@@ -345,7 +345,9 @@ def merge_events(raw, atr_m) -> list[dict]:
         open_by_side[side] = keep
         hit = next((e for e in keep if abs(e["level"] - px) <= MERGE_ATR * atr_m[i]), None)
         if hit is not None:
-            hit[fam] = True; continue
+            if i == hit["i"]:  # S0 fix: flags only from the touch bar; later touches are future paths — suppress only
+                hit[fam] = True
+            continue
         e = {"i": i, "side": side, "level": px, **{f: False for f in FAMILIES}}
         e[fam] = True
         events.append(e); keep.append(e)
@@ -428,7 +430,7 @@ def context_features(g: dict, ts: np.ndarray, side: np.ndarray, p1h: dict) -> di
     F["dvol_pct1y"] = rolling_pct(*g["dvol"], ts, 365 * DAY)
     with np.errstate(divide="ignore", invalid="ignore"):
         F["dvol_chg24"] = dv_now / dv_24 - 1.0
-        r1 = np.diff(np.log(p1h["c"]), prepend=np.nan)
+        r1 = np.diff(np.log(p1h["c"]), prepend=np.log(p1h["c"][0]))   # first return 0, not NaN (rolling NaN carry)
         rv = pl.Series(r1).rolling_std(24).to_numpy() * math.sqrt(24 * 365) * 100       # annualised %, like DVOL
         F["rv_minus_dvol"] = E.asof(ts, p1h["close_t"], rv) - dv_now / 1e8
         F["fear_greed_side"] = side * (asof_s(g["fg"], ts) - 50.0)
@@ -495,9 +497,8 @@ def structure_extra(p: dict, sw: tuple, ts: np.ndarray, px: np.ndarray, side: np
 def time_features(ts: np.ndarray) -> dict[str, np.ndarray]:
     hour = (ts // H) % 24
     wd = ((ts // DAY) + 3) % 7  # 1970-01-01 = Thursday -> Monday = 0
-    to_fund = (8 - (hour % 8)) % 8
     return {"hour_sin": np.sin(2 * np.pi * hour / 24), "hour_cos": np.cos(2 * np.pi * hour / 24),
-            "weekend": (wd >= 5).astype(float), "h_to_funding": to_fund.astype(float)}
+            "weekend": (wd >= 5).astype(float)}  # hours-to-funding dropped: funding interval differs by symbol (unverified)
 
 
 def confirm15_trade(t, o, h, l, c, P15: dict, sw15: tuple, i: int, ts_: int, p: float, side: int, atr1h: float):
@@ -511,11 +512,15 @@ def confirm15_trade(t, o, h, l, c, P15: dict, sw15: tuple, i: int, ts_: int, p: 
         if q < 0:
             return None
         ref = P15["h"][hi_i[q]]
+        if ref <= p:      # review S3-3: a swing high below the touch would "confirm" at the first close
+            return None
     else:
         q = np.searchsorted(lo_t, ts_, side="right") - 1
         if q < 0:
             return None
         ref = P15["l"][lo_i[q]]
+        if ref >= p:
+            return None
     ct15 = P15["close_t"]
     k = int(np.searchsorted(ct15, ts_, side="right"))      # first 15m bar closing after the touch
     ext = p
@@ -598,8 +603,10 @@ def build(sym: str, btc: dict, gctx: dict) -> pl.DataFrame:
     # ④ agreement
     F["trend_agree"] = sum(side * np.nan_to_num(E.asof(ts, P[u]["close_t"], P[u]["dir"])) for u in ("15m", "1h", "4h", "1d", "1w"))
     F["cvd_div_agree"] = sum(np.nan_to_num(F[f"cvd_divflag_{x}"]) for x in ("1h", "4h", "d1"))
-    F["w1_trend_side"] = side * E.asof(ts, P["1w"]["close_t"], P["1w"]["dir"])
-    F["mo1_above20_side"] = side * (2 * E.asof(ts, P["1mo"]["close_t"], (P["1mo"]["c"] > ema(P["1mo"]["c"], 20)).astype(float)) - 1)
+    w1dir = P["1w"]["dir"].copy(); w1dir[:55] = np.nan           # review S3-1: EMA50 + slope warm-up
+    mo1 = (P["1mo"]["c"] > ema(P["1mo"]["c"], 20)).astype(float); mo1[:20] = np.nan
+    F["w1_trend_side"] = side * E.asof(ts, P["1w"]["close_t"], w1dir)
+    F["mo1_above20_side"] = side * (2 * E.asof(ts, P["1mo"]["close_t"], mo1) - 1)
     # approach and pre-touch taker flow (1m, strictly before the touch bar)
     for n_ in (15, 60):
         j0 = np.maximum(idx - n_, 0)
@@ -682,11 +689,12 @@ GROUPS = {
     "POS": ("ls_top_pct_side", "ls_top_chg24_side", "ls_global_pct_side", "ls_global_chg24_side", "funding_pct90_side"),
     "VOLX": ("dvol_pct1y", "dvol_chg24", "rv_minus_dvol", "fear_greed_side", "stable_30d", "vix", "vix_chg5d",
              "spx_5d_side", "dxy_20d_side", "us10y_20d_side", "macro_next12h", "macro_shock24h"),
-    "TIME": ("hour_sin", "hour_cos", "weekend", "h_to_funding"),
+    "TIME": ("hour_sin", "hour_cos", "weekend"),
 }
 GROUPS["STRUCT"] = GROUPS["STRUCT"] + tuple(f"{k}_{x}" for x in ("1h", "4h") for k in ("bos", "avwap", "retr"))
 STYLES3 = ("fade", "break", "reclaim")
 STYLES4 = STYLES3 + ("confirm15",)
+ALL_FEATURES = V4 + tuple(f for cols in GROUPS.values() for f in cols)
 
 
 def load(syms) -> pl.DataFrame:
@@ -702,7 +710,19 @@ def load(syms) -> pl.DataFrame:
         window=pl.when(pl.col("t") < WINDOWS["DISC"][1]).then(pl.lit("DISC"))
         .when(pl.col("t") < WINDOWS["VAL"][1]).then(pl.lit("VAL"))
         .when(pl.col("t") >= WINDOWS["GAP"][0]).then(pl.lit("GAP")).otherwise(pl.lit("SKIP")),
-    ).filter(pl.col("window") != "SKIP")
+    ).filter((pl.col("window") != "SKIP") & ~((pl.col("t") >= WINDOWS["GAP"][1] - EMBARGO) & (pl.col("t") < WINDOWS["GAP"][1])))
+    missing_cols = [f for f in ALL_FEATURES if f not in df.columns]   # e.g. a macro series absent on this machine
+    if missing_cols:
+        print("features absent (NaN):", missing_cols, flush=True)
+        df = df.with_columns([pl.lit(None, dtype=pl.Float64).alias(f) for f in missing_cols])
+    return df
+
+
+EMBARGO = 12 * DAY  # 48h trigger + 10-day hold
+
+
+def embargo(df: pl.DataFrame, end_us: int) -> pl.DataFrame:
+    return df.filter(pl.col("t") < end_us - EMBARGO)
 
 
 def stats(r: np.ndarray) -> tuple[int, float, float]:
@@ -724,12 +744,14 @@ def run_test(tr: pl.DataFrame, te: pl.DataFrame, feats: tuple[str, ...], styles:
                                           min_samples_leaf=200, random_state=0).fit(Xtr[ok], y[ok])
         pred.append(m.predict(Xte)); real.append(te[f"{st}_r2"].to_numpy().astype(float))
     pred, real = np.column_stack(pred), np.column_stack(real)
-    pred = np.where(np.isfinite(real), pred, -np.inf)
-    best = pred.argmax(axis=1); take = pred[np.arange(len(best)), best] >= 0.05
-    got = real[np.arange(len(best)), best][take]
+    # S0 fix: choose from predictions only; an untriggered / unfilled plan is no trade (trigger = future)
+    best = pred.argmax(axis=1)
+    chosen = real[np.arange(len(best)), best]
+    take = (pred[np.arange(len(best)), best] >= 0.05) & np.isfinite(chosen)
+    got = chosen[take]
     n, m, t = stats(got)
-    day = te["t"].to_numpy()[take] // DAY
-    dm = pl.DataFrame({"d": day, "r": got}).filter(pl.col("r").is_finite()).group_by("d").agg(pl.col("r").mean())["r"].to_numpy()
+    blk = te["t"].to_numpy()[take] // (10 * DAY)   # holds overlap up to 10 days: 10-day block means
+    dm = pl.DataFrame({"d": blk, "r": got}).group_by("d").agg(pl.col("r").mean())["r"].to_numpy()
     return {"n": n, "mean": m, "t": t, "t_day": stats(dm)[2],
             "best_always": max(stats(real[:, k])[1] for k in range(len(styles)))}
 
@@ -737,8 +759,8 @@ def run_test(tr: pl.DataFrame, te: pl.DataFrame, feats: tuple[str, ...], styles:
 def report() -> None:
     core, alt = load(CORE), load(ALT)
     w = pl.col("window")
-    tests = {"T5": (core.filter(w == "DISC"), alt.filter(w.is_in(["VAL", "GAP"]))),
-             "T6": (core.filter(w.is_in(["DISC", "VAL"])), alt.filter(w == "GAP"))}
+    tests = {"T5": (embargo(core.filter(w == "DISC"), WINDOWS["DISC"][1]), alt.filter(w.is_in(["VAL", "GAP"]))),
+             "T6": (embargo(core.filter(w.is_in(["DISC", "VAL"])), WINDOWS["VAL"][1]), alt.filter(w == "GAP"))}
     print(f"core {core.height} events | alt {alt.height} events")
     kept = V4
     base = {k: run_test(tr, te, kept) for k, (tr, te) in tests.items()}
@@ -746,18 +768,18 @@ def report() -> None:
     for name, cols in GROUPS.items():
         trial = kept + cols
         res = {k: run_test(tr, te, trial) for k, (tr, te) in tests.items()}
-        keep = all(res[k]["mean"] > base[k]["mean"] for k in tests)
+        keep = all(res[k]["mean"] > base[k]["mean"] and res[k]["n"] >= 100 for k in tests)
         lines.append((f"+{name} ({len(cols)} features)", res, keep))
         if keep:
             kept, base = trial, res
     # design §6-2 step 4: the 15m-confirmation entry as a 4th style, on the kept feature set
     res = {k: run_test(tr, te, kept, STYLES4) for k, (tr, te) in tests.items()}
-    keep4 = all(res[k]["mean"] > base[k]["mean"] for k in tests)
+    keep4 = all(res[k]["mean"] > base[k]["mean"] and res[k]["n"] >= 100 for k in tests)
     lines.append(("+CONFIRM15 entry style (4 styles)", res, keep4))
     for k, (tr, te) in tests.items():
         n, m, _ = stats(te["confirm15_r2"].to_numpy().astype(float))
         print(f"{k} always-on confirm15: n={n} mean R {m:+.3f}")
-    print("\nset | T5 n / mean R / t(daily) | T6 n / mean R / t(daily) | kept")
+    print("\nset | T5 n / mean R / t(10d block) | T6 n / mean R / t(10d block) | kept")
     for label, res, keep in lines:
         print(f"{label:40s} | " + " | ".join(f"{res[k]['n']:5d} {res[k]['mean']:+.3f} {res[k]['t_day']:+.2f}" for k in tests)
               + f" | {'KEEP' if keep else 'drop'}")

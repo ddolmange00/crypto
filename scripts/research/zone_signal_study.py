@@ -102,7 +102,8 @@ SCALE = os.environ.get("ZS_SCALE", "1h")
 # v4 (2026-10-24): a resting fade limit fills only when the touch bar trades THROUGH the level by
 # edge_scan.THROUGH (0.01 %), not on a bare touch — a bare-touch fill credits exactly the bounces a
 # real queue would miss. v4 files carry "_tt" so the earlier files (bare-touch) stay reproducible.
-SUFFIX = ("" if SCALE == "1h" else f"_{SCALE}") + "_tt" + ("_hold" if HOLDOUT else "")
+# v5 (2026-10-24 review): merge flags from the touch bar only (S0 fix) -> "_tt2"; "_tt" files keep the leak for audit
+SUFFIX = ("" if SCALE == "1h" else f"_{SCALE}") + "_tt2" + ("_hold" if HOLDOUT else "")
 TRIGGER_H = 12 if SCALE == "1h" else 48  # hours a break / reclaim may take after the touch  # unverified initial
 BAR_US = (1 if SCALE == "1h" else 4) * 3600 * 10**6  # trigger bar = 1H or 4H close
 FADE_STOP = 1.0        # x ATR1H beyond the level  # unverified initial
@@ -338,7 +339,10 @@ def merge_events(raw, atr_m) -> list[dict]:
         open_by_side[side] = keep
         hit = next((e for e in keep if abs(e["level"] - px) <= MERGE_ATR * a), None)
         if hit is not None:
-            hit[fam] = True
+            # S0 fix 2026-10-24: only touches in the SAME 1m bar add family flags. A later touch (up to
+            # MERGE_MIN later) needs a re-arm, i.e. a future price path — it may only be suppressed.
+            if i == hit["i"]:
+                hit[fam] = True
             continue
         e = {"i": i, "side": side, "level": px, **{f: False for f in FAMILIES}}
         e[fam] = True

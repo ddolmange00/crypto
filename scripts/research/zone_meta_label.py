@@ -66,7 +66,15 @@ def load(syms, suffix: str | None = None) -> pl.DataFrame:
         fund_side=s * pl.col("funding") * 1e4,
         fam_count=pl.sum_horizontal([pl.col(f).cast(pl.Int8) for f in FAM]).cast(pl.Float64),
         *[pl.col(f).cast(pl.Float64) for f in FAM],
-    ).filter(pl.col("window") != "SKIP")
+    ).filter((pl.col("window") != "SKIP") & ~((pl.col("t") >= Z.WINDOWS["GAP"][1] - EMBARGO) & (pl.col("t") < Z.WINDOWS["GAP"][1])))
+
+
+EMBARGO = 12 * Z.DAY  # 48h trigger + 10-day hold: outcomes of events this close to a window end run past it
+
+
+def embargo(df: pl.DataFrame, end_us: int) -> pl.DataFrame:
+    """Drop training events whose outcome can run into the test period (review S2-1)."""
+    return df.filter(pl.col("t") < end_us - EMBARGO)
 
 
 def stats(r: np.ndarray) -> tuple[int, float, float]:
@@ -94,27 +102,30 @@ def score(models: dict, te: pl.DataFrame, label: str) -> dict:
     X = te.select(FEATURES).to_numpy().astype(float)
     pred = np.column_stack([models[st].predict(X) for st in STYLES])
     real = np.column_stack([te[f"{st}_r2"].to_numpy().astype(float) for st in STYLES])
-    pred = np.where(np.isfinite(real), pred, -np.inf)  # a style that never triggered cannot be chosen
+    # S0 fix 2026-10-24: choose at the touch from predictions only. Whether break/reclaim later triggers
+    # (or a fade fills) is future information — an untriggered plan is simply no trade.
     best = pred.argmax(axis=1)
     best_pred = pred[np.arange(len(best)), best]
-    take = best_pred >= TAKE_MIN
-    got = real[np.arange(len(best)), best][take]
+    plan = best_pred >= TAKE_MIN
+    chosen = real[np.arange(len(best)), best]
+    take = plan & np.isfinite(chosen)
+    got = chosen[take]
     n, m, t = stats(got)
-    # overlapping events share market moves: also a t on calendar-day means of the taken trades
-    day = (te["t"].to_numpy()[take] // Z.DAY)
+    # overlapping trades (holds up to 10 days) share moves: t on 10-day block means
+    blk = (te["t"].to_numpy()[take] // (10 * Z.DAY))
     t_day = math.nan
     if n > 2:
-        dm = pl.DataFrame({"d": day, "r": got}).filter(pl.col("r").is_finite()).group_by("d").agg(pl.col("r").mean())["r"].to_numpy()
+        dm = pl.DataFrame({"d": blk, "r": got}).group_by("d").agg(pl.col("r").mean())["r"].to_numpy()
         t_day = stats(dm)[2]
     always = {st: stats(real[:, k])[1] for k, st in enumerate(STYLES)}
-    picks = {st: int(((best == k) & take).sum()) for k, st in enumerate(STYLES)}
+    picks = {st: int(((best == k) & take).sum()) for k, st in enumerate(STYLES)}  # triggered trades per style
     sides = te["side"].to_numpy()
     long_mask = ((best == 0) & (sides == 1)) | ((best == 1) & (sides == -1)) | ((best == 2) & (sides == 1))
     nl, ml, _ = stats(real[np.arange(len(best)), best][take & long_mask])
     ns, ms, _ = stats(real[np.arange(len(best)), best][take & ~long_mask])
     print(f"\n{label} | events {te.height}")
     print("  always-on  " + " | ".join(f"{st} {always[st]:+.3f}" for st in STYLES))
-    print(f"  model took n={n} ({n / max(te.height, 1):.1%})  mean R {m:+.3f}  t {t:+.2f}  t(daily) {t_day:+.2f}  picks {picks}")
+    print(f"  model planned {int(plan.sum())}, triggered n={n} ({n / max(te.height, 1):.1%})  mean R {m:+.3f}  t {t:+.2f}  t(10d block) {t_day:+.2f}  picks {picks}")
     print(f"  taken long n={nl} R {ml:+.3f} | taken short n={ns} R {ms:+.3f}")
     return {"n": n, "mean": m, "t": t, "t_day": t_day, "best_always": max(v for v in always.values() if np.isfinite(v))}
 
@@ -129,6 +140,7 @@ def main_holdout() -> None:
     train = pl.concat([load(CORE, base), load(ALT, base)], how="diagonal_relaxed")
     test = pl.concat([load(CORE, base + "_hold"), load(ALT, base + "_hold")], how="diagonal_relaxed")
     test = test.filter(pl.col("window") == "HOLD")
+    train = embargo(train, Z.WINDOWS["GAP"][1])
     print(f"HOLDOUT | train {train.height} events (2022-08..2026-05) | test {test.height} events (2026-05-15..10-09)")
     r = score(fit(train), test, "HOLD all 8 symbols (frozen model, one shot)")
     for grp, syms in (("core", CORE), ("alt", ALT)):
@@ -144,8 +156,9 @@ def main() -> None:
     core, alt = load(CORE), load(ALT)
     print(f"SCALE={Z.SCALE} | core {core.height} events | alt {alt.height} events")
     w = pl.col("window")
-    score(fit(core.filter(w == "DISC")), core.filter(w == "VAL"), "T1 core DISC -> VAL")
-    score(fit(core.filter(w.is_in(["DISC", "VAL"]))), core.filter(w == "GAP"), "T2 core DISC+VAL -> GAP (GAP seen before)")
+    d_end, v_end = Z.WINDOWS["DISC"][1], Z.WINDOWS["VAL"][1]
+    score(fit(embargo(core.filter(w == "DISC"), d_end)), core.filter(w == "VAL"), "T1 core DISC -> VAL")
+    score(fit(embargo(core.filter(w.is_in(["DISC", "VAL"])), v_end)), core.filter(w == "GAP"), "T2 core DISC+VAL -> GAP (GAP seen before)")
     m_all = fit(core)
     t3 = score(m_all, alt, "T3 core all -> ALT all (clean)")
     t4 = score(m_all, alt.filter(w == "GAP"), "T4 core all -> ALT GAP (clean)")
@@ -155,10 +168,10 @@ def main() -> None:
     # v2 rule (2026-10-24, fixed after the v1 pass and before any v2 run): T3/T4 train on core data from
     # the SAME calendar period as the alt test, and crypto moves together, so regime information can
     # leak across symbols. The decisive tests are forward in time AND on new symbols:
-    t5 = score(fit(core.filter(w == "DISC")), alt.filter(w.is_in(["VAL", "GAP"])), "T5 core DISC -> ALT VAL+GAP (forward + new symbols)")
-    t6 = score(fit(core.filter(w.is_in(["DISC", "VAL"]))), alt.filter(w == "GAP"), "T6 core DISC+VAL -> ALT GAP (forward + new symbols)")
+    t5 = score(fit(embargo(core.filter(w == "DISC"), d_end)), alt.filter(w.is_in(["VAL", "GAP"])), "T5 core DISC -> ALT VAL+GAP (forward + new symbols)")
+    t6 = score(fit(embargo(core.filter(w.is_in(["DISC", "VAL"])), v_end)), alt.filter(w == "GAP"), "T6 core DISC+VAL -> ALT GAP (forward + new symbols)")
     ok2 = all(x["mean"] > 0 and x["n"] >= 100 and x["t_day"] >= 2 and x["mean"] > x["best_always"] for x in (t5, t6))
-    print("\nPRE-REGISTERED VERDICT v2 (T5 & T6: mean > 0, daily-clustered t >= 2, n >= 100, beats best always-on):",
+    print("\nPRE-REGISTERED VERDICT v2 (T5 & T6: mean > 0, 10-day-block t >= 2, n >= 100, beats best always-on):",
           "EDGE survives forward + new symbols" if ok2 else "edge does NOT survive forward + new symbols")
 
 
