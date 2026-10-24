@@ -25,7 +25,11 @@ Trades are the v4 ones at the 4h scale (fade with 0.01 % trade-through fill, bre
 Evaluation (`report`, pre-registered 2026-10-24 before any v2 number):
   feature sets, added cumulatively in this order: V4 (v4's 21 features recomputed on v2 events) ->
   +OFLOW (CVD/OBV/OI relations, approach, pre-touch delta) -> +MOM (RSI/MACD relations) -> +STRUCT
-  (FVG, touch count, TF agreement, W1/MO1, LVN, new families) -> +CROSS (BTC).
+  (FVG, touch count, TF agreement, W1/MO1, LVN, new families, BOS, anchored VWAP, retracement) ->
+  +CROSS (BTC) -> +POS (top-trader / account long-short and funding 90-day percentiles) -> +VOLX (BTC
+  DVOL percentile/change, realised-minus-implied vol, fear & greed, stablecoins, VIX, S&P, dollar, 10y,
+  scheduled macro release in 12h, macro surprise in 24h) -> +TIME (hour, weekend, hours to funding) ->
+  finally the 15m-confirmation entry as a 4th trade style (design §6-2 step 4) on the kept set.
   Each set: same HGB and take rule as v4, tests T5 (core DISC -> alt VAL+GAP) and T6 (core DISC+VAL ->
   alt GAP). A group is KEPT only if it raises the taken mean R in BOTH T5 and T6 over the last kept
   set; otherwise it is dropped and the next group is tried on the last kept set.
@@ -358,6 +362,180 @@ def period_hl(p: dict, life_days: int, tag: str):
     return [(int(t_), int(t_) + life_days * DAY, float(x), tag) for t_, hh, ll in zip(p["close_t"], p["h"], p["l"]) for x in (hh, ll)]
 
 
+# ----------------------------------------------------------------------------- global context (design §5: 변동성·거시·심리)
+LAKE = os.path.join(E.ROOT, "data", "lake")
+
+
+def _json_rows(rel: str, key: str = "rows") -> list:
+    import json
+    path = os.path.join(LAKE, rel)
+    if not os.path.exists(path):
+        print("context missing (features stay NaN):", rel, flush=True)
+        return []
+    d = json.load(open(path, encoding="utf-8"))
+    return d if isinstance(d, list) else d.get(key, [])
+
+
+def _series(rows: list, tkey: str, vkey: str, shift_us: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    rows = [r for r in rows if r.get(vkey) is not None and r.get(tkey) is not None]
+    if not rows:
+        return np.array([], np.int64), np.array([])
+    t = np.array([int(r[tkey]) + shift_us for r in rows], np.int64)
+    v = np.array([float(r[vkey]) for r in rows])
+    o = np.argsort(t)
+    return t[o], v[o]
+
+
+def global_context() -> dict:
+    """Market-wide series by availability time. DVOL `at_us` is the START of a 1h candle -> +1h
+    (10-22 S0-type finding, session_20261022_exit_overlap_tide.md). Macro daily: (obs date, value, available)."""
+    g = {"dvol": _series(_json_rows("options/dvol_btc.v1.json"), "at_us", "close_e8", H),
+         "fg": _series(_json_rows("sentiment/fear_greed.v1.json"), "available_at_us", "value"),
+         "stable": _series(_json_rows("liquidity/stablecoin_supply.v1.json"), "available_at_us", "total_circulating_usd_e8")}
+    cal = _json_rows("macro/macro_calendar.v1.json", key="events")
+    g["events"] = np.sort(np.array([e.get("release_at_us") or e.get("at_us") for e in cal if (e.get("release_at_us") or e.get("at_us"))], np.int64))
+    shocks = [r for r in _json_rows("macro/macro_surprise.v1.json") if r.get("status") == "MEASURED"]
+    g["shock"] = _series(shocks, "release_at_us", "z_e8")
+    mac = _json_rows("macro/us_macro_daily.v1.json", key="series")
+    for sr in mac:
+        ob = sorted((o[2], o[1] / 1e8) for o in sr.get("observations", []) if o[1] is not None and o[2] is not None)
+        g["m_" + sr["id"]] = (np.array([a for a, _ in ob], np.int64), np.array([b for _, b in ob]))
+    return g
+
+
+def asof_s(ser: tuple, ts: np.ndarray) -> np.ndarray:
+    t_, v_ = ser
+    return Z.asof_avail(t_, v_, ts) if len(t_) else np.full(len(ts), np.nan)
+
+
+def rolling_pct(t_: np.ndarray, v_: np.ndarray, ts: np.ndarray, window_us: int) -> np.ndarray:
+    """Percentile of the latest available value within the trailing window of its own history."""
+    out = np.full(len(ts), np.nan)
+    if not len(t_):
+        return out
+    hi = np.searchsorted(t_, ts, side="right") - 1
+    lo = np.searchsorted(t_, ts - window_us, side="left")
+    for j in range(len(ts)):
+        if hi[j] - lo[j] >= 20:
+            out[j] = float((v_[lo[j]:hi[j]] < v_[hi[j]]).mean())
+    return out
+
+
+def context_features(g: dict, ts: np.ndarray, side: np.ndarray, p1h: dict) -> dict[str, np.ndarray]:
+    """VOLX group: volatility regime, macro, sentiment (all side-oriented where directional)."""
+    F = {}
+    dv_now, dv_24 = asof_s(g["dvol"], ts), asof_s(g["dvol"], ts - DAY)
+    F["dvol_pct1y"] = rolling_pct(*g["dvol"], ts, 365 * DAY)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        F["dvol_chg24"] = dv_now / dv_24 - 1.0
+        r1 = np.diff(np.log(p1h["c"]), prepend=np.nan)
+        rv = pl.Series(r1).rolling_std(24).to_numpy() * math.sqrt(24 * 365) * 100       # annualised %, like DVOL
+        F["rv_minus_dvol"] = E.asof(ts, p1h["close_t"], rv) - dv_now / 1e8
+        F["fear_greed_side"] = side * (asof_s(g["fg"], ts) - 50.0)
+        st_now, st_30 = asof_s(g["stable"], ts), asof_s(g["stable"], ts - 30 * DAY)
+        F["stable_30d"] = st_now / st_30 - 1.0
+        if "m_VIXCLS" in g:
+            F["vix"] = asof_s(g["m_VIXCLS"], ts)
+            F["vix_chg5d"] = F["vix"] - asof_s(g["m_VIXCLS"], ts - 7 * DAY)
+        for key, name, days in (("m_SP500", "spx_5d_side", 7), ("m_DTWEXBGS", "dxy_20d_side", 28), ("m_DGS10", "us10y_20d_side", 28)):
+            if key in g:
+                now, past = asof_s(g[key], ts), asof_s(g[key], ts - days * DAY)
+                F[name] = side * ((now / past - 1.0) if key != "m_DGS10" else (now - past))
+    ev = g["events"]
+    k = np.searchsorted(ev, ts, side="left")
+    F["macro_next12h"] = np.array([float(q < len(ev) and ev[q] <= t_ + 12 * H) for q, t_ in zip(k, ts)])   # schedule is public in advance
+    st_t, st_v = g["shock"]
+    q = np.searchsorted(st_t, ts, side="right") - 1
+    F["macro_shock24h"] = np.array([abs(st_v[i]) / 1e8 if i >= 0 and ts[j] - st_t[i] <= DAY else 0.0 for j, i in enumerate(q)]) if len(st_t) else np.zeros(len(ts))
+    return F
+
+
+def positioning_features(sym: str, ts: np.ndarray, side: np.ndarray, fu_a: np.ndarray, fu_v: np.ndarray) -> dict[str, np.ndarray]:
+    """POS group: crowding. Values = side x (90-day percentile - 0.5): positive = the crowd already leans
+    to the bounce side."""
+    F = {}
+    for col, name in (("top_position_long_short_ratio_e8", "ls_top"), ("global_long_short_ratio_e8", "ls_global")):
+        a_, v_ = Z.load_series(sym, "positioning_1m", col, "open_time")
+        F[f"{name}_pct_side"] = side * (rolling_pct(a_, v_, ts, 90 * DAY) - 0.5)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            F[f"{name}_chg24_side"] = side * (Z.asof_avail(a_, v_, ts) / Z.asof_avail(a_, v_, ts - DAY) - 1.0)
+    F["funding_pct90_side"] = side * (rolling_pct(fu_a, fu_v, ts, 90 * DAY) - 0.5)
+    return F
+
+
+def structure_extra(p: dict, sw: tuple, ts: np.ndarray, px: np.ndarray, side: np.ndarray, tag: str) -> dict[str, np.ndarray]:
+    """STRUCT extras on one TF: last break of structure (close beyond the last confirmed swing high = +1,
+    below the last swing low = -1, side-oriented), anchored VWAP from the last swing on the touch side,
+    and retracement depth of the leg into the level."""
+    lo_i, lo_t, hi_i, hi_t = sw
+    n = last_closed(p["close_t"], ts)
+    c, a = p["c"], p["atr"]
+    cpv = np.cumsum(c * p["v"]); cv = p["cumv"]
+    bos = np.full(len(ts), np.nan); avwap = np.full(len(ts), np.nan); retr = np.full(len(ts), np.nan)
+    for j in range(len(ts)):
+        if n[j] < 1:
+            continue
+        ql = np.searchsorted(lo_t, ts[j], side="right") - 1
+        qh = np.searchsorted(hi_t, ts[j], side="right") - 1
+        if ql < 0 or qh < 0:
+            continue
+        sl, shh = p["l"][lo_i[ql]], p["h"][hi_i[qh]]
+        state = 1.0 if c[n[j]] > shh else (-1.0 if c[n[j]] < sl else 0.0)
+        bos[j] = side[j] * state
+        r = lo_i[ql] if side[j] == 1 else hi_i[qh]
+        if r < n[j] and cv[n[j]] > cv[r] and a[n[j]] > 0:
+            vw = (cpv[n[j]] - cpv[r]) / (cv[n[j]] - cv[r])
+            avwap[j] = side[j] * (px[j] - vw) / a[n[j]]
+        rng = shh - sl
+        if rng > 0:
+            retr[j] = (shh - px[j]) / rng if side[j] == 1 else (px[j] - sl) / rng
+    return {f"bos_{tag}": bos, f"avwap_{tag}": avwap, f"retr_{tag}": retr}
+
+
+def time_features(ts: np.ndarray) -> dict[str, np.ndarray]:
+    hour = (ts // H) % 24
+    wd = ((ts // DAY) + 3) % 7  # 1970-01-01 = Thursday -> Monday = 0
+    to_fund = (8 - (hour % 8)) % 8
+    return {"hour_sin": np.sin(2 * np.pi * hour / 24), "hour_cos": np.cos(2 * np.pi * hour / 24),
+            "weekend": (wd >= 5).astype(float), "h_to_funding": to_fund.astype(float)}
+
+
+def confirm15_trade(t, o, h, l, c, P15: dict, sw15: tuple, i: int, ts_: int, p: float, side: int, atr1h: float):
+    """4th style (design §6-2): after the touch, wait up to 24h for a 15m CLOSE beyond the last confirmed
+    15m swing on the bounce side (support: above the last swing high = change of character), enter at
+    the next 1m open, stop = extreme since the touch -/+ 0.25 x ATR15m, stop 0.3..3 x ATR1H else skip.
+    Returns (entry_index, entry, stop) or None."""
+    lo_i, lo_t, hi_i, hi_t = sw15
+    if side == 1:
+        q = np.searchsorted(hi_t, ts_, side="right") - 1
+        if q < 0:
+            return None
+        ref = P15["h"][hi_i[q]]
+    else:
+        q = np.searchsorted(lo_t, ts_, side="right") - 1
+        if q < 0:
+            return None
+        ref = P15["l"][lo_i[q]]
+    ct15 = P15["close_t"]
+    k = int(np.searchsorted(ct15, ts_, side="right"))      # first 15m bar closing after the touch
+    ext = p
+    while k < len(ct15) and ct15[k] <= ts_ + DAY:
+        ext = min(ext, P15["l"][k]) if side == 1 else max(ext, P15["h"][k])
+        if (side == 1 and P15["c"][k] > ref) or (side == -1 and P15["c"][k] < ref):
+            j = int(np.searchsorted(t, ct15[k], side="left"))
+            if j >= len(t):
+                return None
+            pad = 0.25 * P15["atr"][k]
+            stop = ext - pad if side == 1 else ext + pad
+            ent = o[j]
+            risk = (ent - stop) if side == 1 else (stop - ent)
+            if not (0.3 * atr1h <= risk <= 3.0 * atr1h):
+                return None
+            return j, ent, stop
+        k += 1
+    return None
+
+
 def btc_context() -> dict:
     m1 = E.load_1m("BTC").filter(pl.col("t") < WINDOWS["GAP"][1])
     h4, h1 = resample(m1, "4h"), resample(m1, "1h")
@@ -366,7 +544,7 @@ def btc_context() -> dict:
             "ct1": h1["close_t"].to_numpy(), "ret24": c1 / np.concatenate([np.full(24, np.nan), c1[:-24]]) - 1.0}
 
 
-def build(sym: str, btc: dict) -> pl.DataFrame:
+def build(sym: str, btc: dict, gctx: dict) -> pl.DataFrame:
     t0 = time.time()
     m1 = E.load_1m(sym).filter(pl.col("t") < WINDOWS["GAP"][1])
     t, o, h, l, c, v, tb = (m1[x].to_numpy() for x in ("t", "o", "h", "l", "c", "v", "tb"))
@@ -444,6 +622,12 @@ def build(sym: str, btc: dict) -> pl.DataFrame:
     c1 = P["1h"]["c"]; own_r = E.asof(ts, P["1h"]["close_t"], c1 / np.concatenate([np.full(24, np.nan), c1[:-24]]) - 1.0)
     F["btc_trend_side"] = side * btc_dir
     F["rel_btc_24h"] = side * (own_r - btc_r)
+    # STRUCT extras, POS, VOLX, TIME
+    for u, tag in (("1h", "1h"), ("4h", "4h")):
+        F |= structure_extra(P[u], SW[u], ts, px, side, tag)
+    F |= positioning_features(sym, ts, side, fu_a, fu_v)
+    F |= context_features(gctx, ts, side, P["1h"])
+    F |= time_features(ts)
 
     rows = []
     for j, e in enumerate(ev):
@@ -468,6 +652,14 @@ def build(sym: str, btc: dict) -> pl.DataFrame:
             for tp in (2.0, 3.0):
                 row[f"{name}_r{int(tp)}"] = (Z.fixed_exit(h, l, c, jj, ent, stp, trade_long, tp, jj + MAX_HOLD)
                                              - Z.cost_r(ent, stp, E.TAKER + Z.SLIP)) if ok else np.nan
+        cf = confirm15_trade(t, o, h, l, c, P["15m"], SW["15m"], i, int(t[i]), p, s, atr1h_m[i])
+        for tp in (2.0, 3.0):
+            if cf is None:
+                row[f"confirm15_r{int(tp)}"] = np.nan
+            else:
+                jj, ent, stp = cf
+                row[f"confirm15_r{int(tp)}"] = (Z.fixed_exit(h, l, c, jj, ent, stp, long, tp, jj + MAX_HOLD)
+                                                - Z.cost_r(ent, stp, E.TAKER + Z.SLIP))
         rows.append(row)
     df = pl.DataFrame(rows)
     print(sym, "events", df.height, f"{time.time() - t0:.0f}s", flush=True)
@@ -487,7 +679,14 @@ GROUPS = {
     "STRUCT": ("fvg_in_1h", "fvg_against_leg_1h", "fvg_in_4h", "fvg_against_leg_4h", "prior_touches_30d", "lvn30",
                "trend_agree", "w1_trend_side", "mo1_above20_side", "piv_w1", "per_m", "fvg_1h", "fvg_4h"),
     "CROSS": ("btc_trend_side", "rel_btc_24h"),
+    "POS": ("ls_top_pct_side", "ls_top_chg24_side", "ls_global_pct_side", "ls_global_chg24_side", "funding_pct90_side"),
+    "VOLX": ("dvol_pct1y", "dvol_chg24", "rv_minus_dvol", "fear_greed_side", "stable_30d", "vix", "vix_chg5d",
+             "spx_5d_side", "dxy_20d_side", "us10y_20d_side", "macro_next12h", "macro_shock24h"),
+    "TIME": ("hour_sin", "hour_cos", "weekend", "h_to_funding"),
 }
+GROUPS["STRUCT"] = GROUPS["STRUCT"] + tuple(f"{k}_{x}" for x in ("1h", "4h") for k in ("bos", "avwap", "retr"))
+STYLES3 = ("fade", "break", "reclaim")
+STYLES4 = STYLES3 + ("confirm15",)
 
 
 def load(syms) -> pl.DataFrame:
@@ -515,9 +714,8 @@ def stats(r: np.ndarray) -> tuple[int, float, float]:
     return n, float(r.mean()), float(r.mean() / (sd / math.sqrt(n))) if sd > 0 else math.nan
 
 
-def run_test(tr: pl.DataFrame, te: pl.DataFrame, feats: tuple[str, ...]) -> dict:
+def run_test(tr: pl.DataFrame, te: pl.DataFrame, feats: tuple[str, ...], styles: tuple[str, ...] = STYLES3) -> dict:
     from sklearn.ensemble import HistGradientBoostingRegressor
-    styles = ("fade", "break", "reclaim")
     Xtr, Xte = tr.select(feats).to_numpy().astype(float), te.select(feats).to_numpy().astype(float)
     pred, real = [], []
     for st in styles:
@@ -533,7 +731,7 @@ def run_test(tr: pl.DataFrame, te: pl.DataFrame, feats: tuple[str, ...]) -> dict
     day = te["t"].to_numpy()[take] // DAY
     dm = pl.DataFrame({"d": day, "r": got}).filter(pl.col("r").is_finite()).group_by("d").agg(pl.col("r").mean())["r"].to_numpy()
     return {"n": n, "mean": m, "t": t, "t_day": stats(dm)[2],
-            "best_always": max(stats(real[:, k])[1] for k in range(3))}
+            "best_always": max(stats(real[:, k])[1] for k in range(len(styles)))}
 
 
 def report() -> None:
@@ -552,6 +750,13 @@ def report() -> None:
         lines.append((f"+{name} ({len(cols)} features)", res, keep))
         if keep:
             kept, base = trial, res
+    # design §6-2 step 4: the 15m-confirmation entry as a 4th style, on the kept feature set
+    res = {k: run_test(tr, te, kept, STYLES4) for k, (tr, te) in tests.items()}
+    keep4 = all(res[k]["mean"] > base[k]["mean"] for k in tests)
+    lines.append(("+CONFIRM15 entry style (4 styles)", res, keep4))
+    for k, (tr, te) in tests.items():
+        n, m, _ = stats(te["confirm15_r2"].to_numpy().astype(float))
+        print(f"{k} always-on confirm15: n={n} mean R {m:+.3f}")
     print("\nset | T5 n / mean R / t(daily) | T6 n / mean R / t(daily) | kept")
     for label, res, keep in lines:
         print(f"{label:40s} | " + " | ".join(f"{res[k]['n']:5d} {res[k]['mean']:+.3f} {res[k]['t_day']:+.2f}" for k in tests)
@@ -565,9 +770,9 @@ def main() -> None:
     os.makedirs(OUT, exist_ok=True)
     cmd = sys.argv[1] if len(sys.argv) > 1 else "report"
     if cmd == "build":
-        btc = btc_context()
+        btc, gctx = btc_context(), global_context()
         for s in SYMS:
-            build(s, btc).write_parquet(os.path.join(OUT, f"events_{s}.parquet"))
+            build(s, btc, gctx).write_parquet(os.path.join(OUT, f"events_{s}.parquet"))
     else:
         report()
 
