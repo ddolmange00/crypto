@@ -114,5 +114,7 @@ def resolve_context_sources(root: Path, plan: dict[str, Any]) -> list[StagingSou
     missing = [item["url"] for item in plan["objects"] if item["url"] not in records]
     if missing:
         raise ArchiveError(f"{len(missing)} planned object(s) not downloaded, e.g. {missing[:2]}")
-    sources = [build_context_source(root, records[item["url"]]) for item in plan["objects"]]
+    # metrics 일별 파일 하나가 positioning_1m·open_interest_hist_1m 두 원천을 함께 담는다. 내려받기 기록의 stream은 그 URL을
+    # 처음 받은 계획의 것이라, 형식은 지금 적재하는 계획의 stream으로 정한다(2026-10-22 "sources of one format" 거부 원인).
+    sources = [build_context_source(root, {**records[item["url"]], "stream": plan["stream"]}) for item in plan["objects"]]
     return sorted(sources, key=lambda source: source.coverage)
