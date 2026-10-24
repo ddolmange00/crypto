@@ -77,6 +77,8 @@ def build_dvfix():
 def load_bars(window):
     if window == "2026":
         E.START, E.END = "2026-05-15", "2026-10-21"
+    elif window == "gap":
+        E.START, E.END = "2025-04-01", "2026-05-15"
     else:
         E.START, E.END = "2023-01-01", "2025-03-27"
     out = {}

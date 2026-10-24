@@ -16,8 +16,9 @@ SIGNALS = ["DON20", "VOLBRK", "SUPERTREND", "MA", "PISTOL"]
 EXTRA = os.environ.get("WF_EXTRA", "").split(",") if os.environ.get("WF_EXTRA") else []
 NEW = [x for x in os.environ.get("WF_NEW", "").split(",") if x]
 FEATS = [f for f in BASE_FEATS if f != "is_vol"] + [f"sig_{s}" for s in SIGNALS] + EXTRA + [f"n_{x}" for x in NEW]
-QUARTERS = ["2023-02-01", "2023-05-01", "2023-08-01", "2023-11-01", "2024-02-01", "2024-05-01", "2024-08-01",
-            "2024-11-01", "2025-02-01", "2025-03-27"]
+QUARTERS = (os.environ.get("WF_QUARTERS").split(",") if os.environ.get("WF_QUARTERS") else
+            ["2023-02-01", "2023-05-01", "2023-08-01", "2023-11-01", "2024-02-01", "2024-05-01", "2024-08-01",
+             "2024-11-01", "2025-02-01", "2025-03-27"])
 
 
 def attach_new(rows, fname, names=None):
@@ -46,8 +47,9 @@ def main():
     for r in rows:
         for s in SIGNALS:
             r[f"sig_{s}"] = r["signal"] == s
-        if "btc_with" in r:
-            r["btc_abs"] = abs(r["btc_with"]) if r["btc_with"] == r["btc_with"] else None
+        v = r.get("btc_with")
+        if v is not None and v == v:
+            r["btc_abs"] = abs(v)
     X = np.array([[float(r[f]) if r[f] is not None else np.nan for f in FEATS] for r in rows])
     y = np.clip(np.array([r["net"] for r in rows]), -1.5, 3.5)
     t = np.array([r["t"] for r in rows]); te = np.array([r["t_exit"] for r in rows])

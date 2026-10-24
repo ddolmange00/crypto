@@ -34,7 +34,7 @@ def a_rows(tag="", drop=()):
 
 
 def strong(tag=""):
-    return sig_rows("signal_mgmt.parquet", LO, HI, STRONG, True) if not tag else sig_rows("signal_mgmt_2026.parquet", ids=STRONG, per_signal=True)
+    return sig_rows("signal_mgmt.parquet", LO, HI, STRONG, True) if not tag else sig_rows(f"signal_mgmt{tag}.parquet", ids=STRONG, per_signal=True)
 
 
 def h1(tag=""):
