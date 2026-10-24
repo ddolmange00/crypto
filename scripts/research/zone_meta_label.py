@@ -99,6 +99,12 @@ def score(models: dict, te: pl.DataFrame, label: str) -> dict:
     take = best_pred >= TAKE_MIN
     got = real[np.arange(len(best)), best][take]
     n, m, t = stats(got)
+    # overlapping events share market moves: also a t on calendar-day means of the taken trades
+    day = (te["t"].to_numpy()[take] // Z.DAY)
+    t_day = math.nan
+    if n > 2:
+        dm = pl.DataFrame({"d": day, "r": got}).filter(pl.col("r").is_finite()).group_by("d").agg(pl.col("r").mean())["r"].to_numpy()
+        t_day = stats(dm)[2]
     always = {st: stats(real[:, k])[1] for k, st in enumerate(STYLES)}
     picks = {st: int(((best == k) & take).sum()) for k, st in enumerate(STYLES)}
     sides = te["side"].to_numpy()
@@ -107,9 +113,9 @@ def score(models: dict, te: pl.DataFrame, label: str) -> dict:
     ns, ms, _ = stats(real[np.arange(len(best)), best][take & ~long_mask])
     print(f"\n{label} | events {te.height}")
     print("  always-on  " + " | ".join(f"{st} {always[st]:+.3f}" for st in STYLES))
-    print(f"  model took n={n} ({n / max(te.height, 1):.1%})  mean R {m:+.3f}  t {t:+.2f}  picks {picks}")
+    print(f"  model took n={n} ({n / max(te.height, 1):.1%})  mean R {m:+.3f}  t {t:+.2f}  t(daily) {t_day:+.2f}  picks {picks}")
     print(f"  taken long n={nl} R {ml:+.3f} | taken short n={ns} R {ms:+.3f}")
-    return {"n": n, "mean": m, "t": t, "best_always": max(v for v in always.values() if np.isfinite(v))}
+    return {"n": n, "mean": m, "t": t, "t_day": t_day, "best_always": max(v for v in always.values() if np.isfinite(v))}
 
 
 def main() -> None:
@@ -123,8 +129,15 @@ def main() -> None:
     t4 = score(m_all, alt.filter(w == "GAP"), "T4 core all -> ALT GAP (clean)")
     ok = (t3["mean"] > 0 and t3["t"] >= 2 and t3["n"] >= 100 and t3["mean"] > t3["best_always"]
           and t4["mean"] > 0 and t4["n"] >= 30)
-    print("\nPRE-REGISTERED VERDICT:", "touch + situational judgment HAS an edge on unseen symbols" if ok
-          else "touch + situational judgment shows NO edge on unseen symbols")
+    print("\nPRE-REGISTERED VERDICT (v1 rule, T3/T4):", "HAS an edge on unseen symbols" if ok else "NO edge on unseen symbols")
+    # v2 rule (2026-10-24, fixed after the v1 pass and before any v2 run): T3/T4 train on core data from
+    # the SAME calendar period as the alt test, and crypto moves together, so regime information can
+    # leak across symbols. The decisive tests are forward in time AND on new symbols:
+    t5 = score(fit(core.filter(w == "DISC")), alt.filter(w.is_in(["VAL", "GAP"])), "T5 core DISC -> ALT VAL+GAP (forward + new symbols)")
+    t6 = score(fit(core.filter(w.is_in(["DISC", "VAL"]))), alt.filter(w == "GAP"), "T6 core DISC+VAL -> ALT GAP (forward + new symbols)")
+    ok2 = all(x["mean"] > 0 and x["n"] >= 100 and x["t_day"] >= 2 and x["mean"] > x["best_always"] for x in (t5, t6))
+    print("\nPRE-REGISTERED VERDICT v2 (T5 & T6: mean > 0, daily-clustered t >= 2, n >= 100, beats best always-on):",
+          "EDGE survives forward + new symbols" if ok2 else "edge does NOT survive forward + new symbols")
 
 
 if __name__ == "__main__":

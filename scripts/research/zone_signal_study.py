@@ -97,7 +97,10 @@ BREAK_K = 0.25         # 1H close this x ATR1H through = break / sweep depth  # 
 # Decision rule fixed now: if H0 gross is <= +0.05R in any window for every style at 4h, the
 # zone-touch entry branch is closed (zones stay for targets/stops only).
 SCALE = os.environ.get("ZS_SCALE", "1h")
-SUFFIX = "" if SCALE == "1h" else f"_{SCALE}"
+# v4 (2026-10-24): a resting fade limit fills only when the touch bar trades THROUGH the level by
+# edge_scan.THROUGH (0.01 %), not on a bare touch — a bare-touch fill credits exactly the bounces a
+# real queue would miss. v4 files carry "_tt" so the earlier files (bare-touch) stay reproducible.
+SUFFIX = ("" if SCALE == "1h" else f"_{SCALE}") + "_tt"
 TRIGGER_H = 12 if SCALE == "1h" else 48  # hours a break / reclaim may take after the touch  # unverified initial
 BAR_US = (1 if SCALE == "1h" else 4) * 3600 * 10**6  # trigger bar = 1H or 4H close
 FADE_STOP = 1.0        # x ATR1H beyond the level  # unverified initial
@@ -392,7 +395,11 @@ def build(sym: str) -> pl.DataFrame:
         long = side == 1
         stop = p - FADE_STOP * a if long else p + FADE_STOP * a
         touched_stop = (l[i] <= stop) if long else (h[i] >= stop)
+        filled = (l[i] <= p * (1 - E.THROUGH)) if long else (h[i] >= p * (1 + E.THROUGH))
         for tp in (2.0, 3.0):
+            if not filled:
+                row[f"fade_g{int(tp)}"] = row[f"fade_r{int(tp)}"] = np.nan
+                continue
             g = -1.0 if touched_stop else fixed_exit(h, l, c, i + 1, p, stop, long, tp, i + 1 + MAX_HOLD)
             row[f"fade_g{int(tp)}"] = g
             row[f"fade_r{int(tp)}"] = g - cost_r(p, stop, E.MAKER)
