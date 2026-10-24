@@ -66,7 +66,8 @@ import sys
 import time
 
 os.environ.setdefault("EDGE_START", "2022-03-01")  # loads from 2022-01 (60-day warm-up) for EMA200/VP90
-os.environ.setdefault("EDGE_END", "2026-05-15")
+HOLDOUT = os.environ.get("ZS_HOLDOUT") == "1"  # one-shot 2026-05-15..10-19 build (zone_meta_label holdout)
+os.environ.setdefault("EDGE_END", "2026-10-20" if HOLDOUT else "2026-05-15")
 
 import duckdb
 import numpy as np
@@ -83,7 +84,8 @@ H = 3600 * 10**6
 DAY = 24 * H
 WINDOWS = {"DISC": (US("2022-08-01"), US("2024-01-01")),
            "VAL": (US("2024-01-01"), US("2025-03-26")),
-           "GAP": (US("2025-04-01"), US("2026-05-15"))}
+           "GAP": (US("2025-04-01"), US("2026-05-15")),
+           "HOLD": (US("2026-05-15"), US("2026-10-09"))}  # never read unless ZS_HOLDOUT=1; ends 10 days before EDGE_END so 10-day holds finish
 
 APPROACH_K = 1.0       # ATR1H away before a touch counts  # unverified initial
 MERGE_MIN = 240        # minutes; same-side touches closer than this ...  # unverified initial
@@ -100,7 +102,7 @@ SCALE = os.environ.get("ZS_SCALE", "1h")
 # v4 (2026-10-24): a resting fade limit fills only when the touch bar trades THROUGH the level by
 # edge_scan.THROUGH (0.01 %), not on a bare touch — a bare-touch fill credits exactly the bounces a
 # real queue would miss. v4 files carry "_tt" so the earlier files (bare-touch) stay reproducible.
-SUFFIX = ("" if SCALE == "1h" else f"_{SCALE}") + "_tt"
+SUFFIX = ("" if SCALE == "1h" else f"_{SCALE}") + "_tt" + ("_hold" if HOLDOUT else "")
 TRIGGER_H = 12 if SCALE == "1h" else 48  # hours a break / reclaim may take after the touch  # unverified initial
 BAR_US = (1 if SCALE == "1h" else 4) * 3600 * 10**6  # trigger bar = 1H or 4H close
 FADE_STOP = 1.0        # x ATR1H beyond the level  # unverified initial
@@ -347,7 +349,9 @@ def merge_events(raw, atr_m) -> list[dict]:
 def build(sym: str) -> pl.DataFrame:
     t0 = time.time()
     m1 = E.load_1m(sym)
-    m1 = m1.filter(pl.col("t") < WINDOWS["GAP"][1])
+    first, last = (WINDOWS["HOLD"] if HOLDOUT else (WINDOWS["DISC"][0], WINDOWS["GAP"][1]))
+    if not HOLDOUT:  # holdout keeps bars to EDGE_END so trades opened before HOLD end can finish
+        m1 = m1.filter(pl.col("t") < last)
     t, o, h, l, c = (m1[x].to_numpy() for x in ("t", "o", "h", "l", "c"))
     h1, h4, d1 = (E.resample(m1, x) for x in (60, 240, 1440))
     w1 = E.resample(m1, 10080)
@@ -375,7 +379,7 @@ def build(sym: str) -> pl.DataFrame:
     for e in events:
         i, side, p = e["i"], e["side"], e["level"]
         ti = t[i]
-        if ti < WINDOWS["DISC"][0] or ti >= WINDOWS["GAP"][1]:
+        if ti < first or ti >= last:
             continue
         a = atr_m[i]
         if not a > 0:
@@ -436,6 +440,7 @@ def add_states(df: pl.DataFrame) -> pl.DataFrame:
     df = df.sort("sym", "t").with_row_index("rid").with_columns(
         window=pl.when(pl.col("t") < WINDOWS["DISC"][1]).then(pl.lit("DISC"))
         .when(pl.col("t") < WINDOWS["VAL"][1]).then(pl.lit("VAL"))
+        .when(pl.col("t") >= WINDOWS["HOLD"][0]).then(pl.lit("HOLD"))
         .when(pl.col("t") >= WINDOWS["GAP"][0]).then(pl.lit("GAP")).otherwise(pl.lit("SKIP")),
         against=against, with_trend=((s == 1) & (pl.col("dir4h") == 1)) | ((s == -1) & (pl.col("dir4h") == -1)),
         one_way=one_way, capitulation=capit, capit_v1=capit_v1, orderly=orderly,

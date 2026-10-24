@@ -51,8 +51,9 @@ FEATURES = ("trend_side", "er4h", "d1_aligned", "climax24", "rvol24", "vol_slope
             "oi_chg4h", "oi_chg24h", "fund_side", "fam_count") + FAM
 
 
-def load(syms) -> pl.DataFrame:
-    paths = [os.path.join(Z.OUT, f"events_{s}{Z.SUFFIX}.parquet") for s in syms]
+def load(syms, suffix: str | None = None) -> pl.DataFrame:
+    suffix = Z.SUFFIX if suffix is None else suffix
+    paths = [os.path.join(Z.OUT, f"events_{s}{suffix}.parquet") for s in syms]
     missing = [p for p in paths if not os.path.exists(p)]
     if missing:
         sys.exit(f"missing {missing} — build them first (see this file's docstring)")
@@ -118,7 +119,28 @@ def score(models: dict, te: pl.DataFrame, label: str) -> dict:
     return {"n": n, "mean": m, "t": t, "t_day": t_day, "best_always": max(v for v in always.values() if np.isfinite(v))}
 
 
+def main_holdout() -> None:
+    """One-shot final test (pre-registered 2026-10-24 BEFORE building any 2026-05-15..10-19 event):
+    the model is FROZEN as specified in this file (features, parameters, take rule unchanged), trained
+    on every core+alt event 2022-08..2026-05-15, scored once on all 8 symbols 2026-05-15..10-09, a
+    window no zone/meta study has read. Pass = taken mean R > 0, daily-clustered t >= 2, n >= 100,
+    beats the best always-on style. Whatever the result, it is reported and not re-run with changes."""
+    base = Z.SUFFIX.replace("_hold", "")
+    train = pl.concat([load(CORE, base), load(ALT, base)], how="diagonal_relaxed")
+    test = pl.concat([load(CORE, base + "_hold"), load(ALT, base + "_hold")], how="diagonal_relaxed")
+    test = test.filter(pl.col("window") == "HOLD")
+    print(f"HOLDOUT | train {train.height} events (2022-08..2026-05) | test {test.height} events (2026-05-15..10-09)")
+    r = score(fit(train), test, "HOLD all 8 symbols (frozen model, one shot)")
+    for grp, syms in (("core", CORE), ("alt", ALT)):
+        score(fit(train), test.filter(pl.col("sym").is_in(list(syms))), f"HOLD {grp} only")
+    ok = r["mean"] > 0 and r["t_day"] >= 2 and r["n"] >= 100 and r["mean"] > r["best_always"]
+    print("\nPRE-REGISTERED HOLDOUT VERDICT:", "EDGE CONFIRMED on untouched 2026 data" if ok else "edge NOT confirmed on untouched 2026 data")
+
+
 def main() -> None:
+    if os.environ.get("ZM_HOLDOUT") == "1":
+        main_holdout()
+        return
     core, alt = load(CORE), load(ALT)
     print(f"SCALE={Z.SCALE} | core {core.height} events | alt {alt.height} events")
     w = pl.col("window")
