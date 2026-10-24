@@ -130,6 +130,7 @@ fn input(side: Side, permissions: ManagementPermissions) -> ManageInput {
             event: TEvent::None,
             alignment: Alignment::With,
             runner_fraction: ScenarioPolicy::v3_initial().runner_fraction,
+            r_unit_px: None,
             zone: match side {
                 Side::Long => ZoneBand {
                     lo: Px(110 * E8),

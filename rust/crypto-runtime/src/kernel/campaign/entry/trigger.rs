@@ -121,7 +121,19 @@ impl StepCampaign<'_> {
             .get(&lane.symbol())
             .ok_or("NO_INSTRUMENT_SPEC")?
             .tick;
-        CardContext::from_book(book, &track.state, facts, recipe, tick).map_err(|_| "NO_GEOMETRY")
+        // `from_book`'s refusals named apart (2026-10-21: all four read "NO_GEOMETRY", the largest
+        // trigger bucket, so its cause could not be measured). Same order as `from_book`.
+        if track.state.track_id != card.track_id || track.state.stf != card.scenario_tf {
+            return Err("CONTEXT_TRACK_MISMATCH");
+        }
+        if !card.allowed_recipes.contains(recipe) {
+            return Err("CONTEXT_RECIPE_NOT_ALLOWED");
+        }
+        if card.pinned_geometry.or(track.state.geom).is_none() {
+            return Err("NO_GEOMETRY");
+        }
+        CardContext::from_book(book, &track.state, facts, recipe, tick)
+            .map_err(|_| "CONTEXT_INVALID")
     }
 
     /// Cost terms of a card side at this barrier (the C60-10 probe's rule; the inputs the step's
@@ -262,6 +274,17 @@ impl StepCampaign<'_> {
         }
         if let Some(reason) = self.assess_card_readiness(state, &card) {
             self.bump_drop("trigger", &reason);
+            return Ok(None);
+        }
+        // D-95: once the TP1 filled and E_rt is locked at break-even or above, the campaign posts
+        // no further BUILD stage (a CONFIRMATION after TP1 filled next to the lock and was stopped
+        // the next minute, 2026-10-21 replay SOL short 08-25).
+        if state
+            .campaigns
+            .get(&campaign_id_of(card.card_id))
+            .is_some_and(|c| c.mgmt.profit_lock.is_some())
+        {
+            self.bump_drop("trigger", "PROFIT_LOCKED");
             return Ok(None);
         }
         let Some(pin) = &card.pin.package else {
@@ -554,19 +577,15 @@ impl StepCampaign<'_> {
         }
     }
 
-    /// The room-gate thresholds of a card's stage: the alignment row with the pinned package's
-    /// `min_room_r` floor (max), the one rule of the intent, every stage re-gate (D-60 ②) and the
-    /// D-57 ② touch re-peg.
+    /// The room-gate thresholds of a card's stage: the alignment row joined with the pinned
+    /// package's `min_room_r` floor by `ScenarioPolicy::package_gate_thresholds` (v61..v63 max,
+    /// v64 floor × alignment ratio, D-88) — the one rule of the card's creation, the intent, every
+    /// stage re-gate (D-60 ②) and the D-57 ② touch re-peg.
     pub(crate) fn compute_stage_thresholds(
         &self,
         state: &DecisionState,
         card: &ScenarioCard,
     ) -> Result<GateThresholds, KernelError> {
-        let mut thresholds = self
-            .config
-            .policies
-            .scenario
-            .gate_thresholds(card.alignment);
         let pin = card
             .pin
             .package
@@ -578,8 +597,10 @@ impl StepCampaign<'_> {
             .map_err(campaign_error)?;
         let floor = i64::try_from(bundle.ir().declaration.scenario.limits.min_room_r.e8)
             .map_err(campaign_error)?;
-        thresholds.room_min_r = thresholds.room_min_r.max(crypto_domain::num::Rate(floor));
-        Ok(thresholds)
+        Ok(self.config.policies.scenario.package_gate_thresholds(
+            card.alignment,
+            Some(crypto_domain::num::Rate(floor)),
+        ))
     }
 
     fn build_open_orders(&self, state: &DecisionState, card_id: CardId) -> Vec<OpenStageOrder> {

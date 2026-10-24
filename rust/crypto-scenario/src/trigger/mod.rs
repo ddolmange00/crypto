@@ -66,7 +66,7 @@ mod series;
 use crypto_domain::bar::Bar;
 use crypto_domain::error::ContractError;
 use crypto_domain::level::LevelEvent;
-use crypto_domain::num::{NumError, Ts};
+use crypto_domain::num::{NumError, Px, Ts};
 use crypto_domain::scenario::EntryStage;
 use crypto_domain::time::{Tf, TimeError};
 use crypto_domain::trigger::TriggerEvent;
@@ -76,7 +76,8 @@ pub use ambiguity::{SameBarOrder, SameBarReach, evaluate_same_bar_order};
 pub use context::{CardContext, TrackFacts};
 pub use ledger::{Consumption, ScoutKey, TriggerLedger, TriggerLedgerSnapshot};
 pub use policy::{
-    ConfirmationPricing, EntryPolicy, EntryRules, validate_entry_policy, validate_entry_rules,
+    ConfirmationPricing, EntryPolicy, EntryRules, SideSlotPolicy, validate_entry_policy,
+    validate_entry_rules,
 };
 pub use series::{CONSUME_KEY_TAG, ConsumeKeyFields, compute_consume_key};
 
@@ -157,6 +158,9 @@ pub struct TriggerHit {
     pub valid_until: Option<Ts>,
     /// `departure_ok` was read from 5m bars because 1m is MISSING (card tag).
     pub degraded: bool,
+    /// D-96 ⓑ: middle `(high + low) / 2` of the qualifying bar (CONFIRMATION · CONVICTION) — the
+    /// `RETRACE` cap; `None` for SCOUT.
+    pub retrace_px: Option<Px>,
 }
 
 /// Why a stage has no qualifying event now.

@@ -175,6 +175,10 @@ pub struct TargetFacts {
     /// TACTICAL = `1 − runner_fraction[column]`. Filled by: the campaign's pinned
     /// `crypto_scenario::cards::ScenarioPolicy::runner_fraction` (the single declaration).
     pub runner_fraction: AlignmentTable<Rate>,
+    /// D-95 R unit `|avg − card E|` (the campaign's per-unit distance to its emergency line).
+    /// Filled by: runtime from the campaign's average and card `emergency_px`. `None` = no TP1
+    /// cap (tests and arms without D-95).
+    pub r_unit_px: Option<Px>,
     /// T zone on the sTF view. Filled by: management card target view.
     pub zone: ZoneBand,
     /// ε of the T view (`T.lo − ε`). Filled by: management card target view geometry.

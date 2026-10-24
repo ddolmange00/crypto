@@ -132,7 +132,12 @@ use crate::strategy_registry::bootstrap::RegistrySetup;
 // the first fill (D-80); expected R orders allocation (D-81); polarity-flip retests SB-F / RF-F in
 // the rejection packages (D-82); MGMT-04 BLUE_SKY in management and R17 never behind the mark
 // (D-83); under the D-48 view cap a view blocks by the core-cap part it was cut from (D-85).
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v63";
+// v64 (D-93, 2026-10-20 entry/profit design): up to three unfilled campaigns per flat side (D-86);
+// the `resistance_short` score feature (D-87); the room floor scales with the alignment row
+// (D-88); package TTL in hours (D-89); SCOUT ladder 50/25/25 and PYRAMID layers sized off R0_plan
+// (D-90 · D-91); a WITH near-reject holds and the WITH runner keeps 0.75 (D-92); NEUTRAL size 1.0
+// from the mid score tier (D-94).
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v64";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

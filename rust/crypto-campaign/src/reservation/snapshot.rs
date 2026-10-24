@@ -21,9 +21,19 @@ pub struct ReservationPolicySnapshot {
     pub confirmation: Rate,
     pub conviction: Rate,
     pub add_risk_r: Rate,
+    /// D-91 (engine v64). Absent in snapshots of the earlier engines = their `R_FILLED`; left out
+    /// at `R_FILLED`, so those snapshots keep their bytes.
+    #[serde(default = "rfilled_base", skip_serializing_if = "is_rfilled_base")]
+    pub add_risk_base: PyramidRiskBase,
     pub add_risk_decay: Rate,
     pub max_adds: u8,
     pub cost_budget_r: Rate,
+}
+fn rfilled_base() -> PyramidRiskBase {
+    PyramidRiskBase::RFilled
+}
+fn is_rfilled_base(base: &PyramidRiskBase) -> bool {
+    *base == PyramidRiskBase::RFilled
 }
 impl From<ReservationPolicy> for ReservationPolicySnapshot {
     fn from(policy: ReservationPolicy) -> Self {
@@ -32,6 +42,7 @@ impl From<ReservationPolicy> for ReservationPolicySnapshot {
             confirmation: policy.stage_split.confirmation,
             conviction: policy.stage_split.conviction,
             add_risk_r: policy.add_risk_r,
+            add_risk_base: policy.add_risk_base,
             add_risk_decay: policy.add_risk_decay,
             max_adds: policy.max_adds,
             cost_budget_r: policy.cost_budget_r,
@@ -47,6 +58,7 @@ impl ReservationPolicySnapshot {
                 conviction: self.conviction,
             },
             add_risk_r: self.add_risk_r,
+            add_risk_base: self.add_risk_base,
             add_risk_decay: self.add_risk_decay,
             max_adds: self.max_adds,
             cost_budget_r: self.cost_budget_r,

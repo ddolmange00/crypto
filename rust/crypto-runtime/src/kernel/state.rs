@@ -146,6 +146,16 @@ pub struct ManagementMemory {
     /// MGMT-04 BLUE_SKY: the virtual target that replaced an accepted T with no blocking view
     /// beyond it (`manage::changes`); `None` while T is a pinned view or the card's own T1.
     pub blue_sky: Option<BlueSkyTarget>,
+    /// D-95: set when the TACTICAL (TP1) filled; drives the break-even and 1R-step E_rt lock.
+    pub profit_lock: Option<ProfitLock>,
+}
+
+/// D-95 profit lock of a campaign after its TP1 (TACTICAL) fill: the TP1 fill price and the most
+/// favourable 1m extreme since (long high, short low), from which the E_rt lock step is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProfitLock {
+    pub tp1_px: Px,
+    pub peak_px: Px,
 }
 
 /// MGMT-04 BLUE_SKY virtual target of a campaign (2026-10-14 pre-shadow review L-3): the accepted

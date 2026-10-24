@@ -303,7 +303,10 @@ fn validate_body(b: &TerminalOrderBody) -> Result<(), ContractError> {
                     && terms.expected_fees <= source.expected_fees
                     && Money::notional(terms.u_px, terms.target_qty)
                         <= Money::notional(source.u_px, source.target_qty)
-                    && c.opened_at.is_none_or(|at| terms.certified_at <= at),
+                    // Same rule as `commitment::validate_execution`: a D-57 ② touch re-peg
+                    // re-certifies after the first fill; T97 terms never do (2026-10-21:
+                    // the archive omitted the touch exception and refused that order).
+                    && c.opened_at.is_none_or(|at| terms.touch || terms.certified_at <= at),
                 OBJECT,
                 "certified current terms preserve original capital/risk and first fill",
             )?;

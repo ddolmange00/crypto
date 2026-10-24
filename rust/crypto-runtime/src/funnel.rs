@@ -13,6 +13,11 @@
 //! Stages after the card (trigger, economics/capacity, approval, effect, fill) are attempts on an
 //! open card, not units: their rejection / waiting reasons are counted per stage
 //! ([`FunnelLedger::stage_reasons`]) with the campaign counts, and never enter the identity.
+//! D-86 (engine v64) side-slot reasons: `trigger:` / `approval:` `SYMBOL_SIDE_OPEN` (a campaign of
+//! the side has filled) · `SIDE_UNFILLED_CAP` · `SIDE_ZONE_OVERLAP`, `approval:SIDE_PENDING_RISK_CAP`
+//! (needs the sized `R0_plan`), `fill:SIBLING_LIQ_INFEASIBLE` (a waiting sibling's leg re-certified
+//! on the joint liquidation line after another campaign of the side filled; codes owned by
+//! `kernel::level_ban`).
 //!
 //! **Daily entry frequency (D-67, a monitor, never a gate).** Each step is booked on the KST
 //! calendar day of the minute it closes (`at − 1 µs`): campaigns opened and cards created for every

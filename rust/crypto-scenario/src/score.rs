@@ -163,10 +163,73 @@ pub struct ScorePolicy {
     /// overextended credit. `false` = the earlier arms.
     #[serde(skip_serializing_if = "is_off")]
     pub turn_plain: bool,
+    /// `entry.score_resistance_short` (D-87, engine v64): weights of the `resistance_short` feature
+    /// per playbook. All zero = the earlier arms: the feature reads 0 and the field is left out of
+    /// the policy hash, so the v59 … v63 arms keep their bytes.
+    #[serde(skip_serializing_if = "ResistanceShortWeights::is_zero")]
+    pub resistance_short: ResistanceShortWeights,
+    /// D-97 `entry.score_flow` (engine v64, `# unverified initial` 10 = half of `trend` 20):
+    /// log-odds weight (hundredths) of the 4H `flow` reading (+1 with the entry, −1 against),
+    /// ×1.0 in every playbook and regime. 0 = the earlier arms (left out of the policy hash).
+    #[serde(skip_serializing_if = "is_zero_weight")]
+    pub flow_weight: i32,
+}
+
+fn is_zero_weight(x: &i32) -> bool {
+    *x == 0
 }
 
 fn is_off(on: &bool) -> bool {
     !*on
+}
+
+fn is_zero_feature(x: &i8) -> bool {
+    *x == 0
+}
+
+/// D-87 (engine v64, `# unverified initial`): log-odds weight of `resistance_short` (a short at a
+/// resistance, RF) per playbook, hundredths. Osler (2000, FRBNY *EPR* "Support for Resistance")
+/// finds reversals at support and resistance alike; the support > resistance tilt (Tsinaslanidis)
+/// stays as `support_long` 10 : `resistance_short` 5. FailedBreak 0 mirrors `support_long`; an RF
+/// card is never Breakout. Read ×1.0 in every regime (as `support_long` in every D-64 row).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ResistanceShortWeights {
+    pub trend_pullback: i32,
+    pub counter_trend: i32,
+    pub failed_break: i32,
+    pub breakout: i32,
+}
+
+impl ResistanceShortWeights {
+    /// The earlier arms (feature off).
+    pub const ZERO: ResistanceShortWeights = ResistanceShortWeights {
+        trend_pullback: 0,
+        counter_trend: 0,
+        failed_break: 0,
+        breakout: 0,
+    };
+
+    /// STRATEGY D-87: TrendPullback · CounterTrend 5, FailedBreak · Breakout 0.
+    pub const V64: ResistanceShortWeights = ResistanceShortWeights {
+        trend_pullback: 5,
+        counter_trend: 5,
+        failed_break: 0,
+        breakout: 0,
+    };
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::ZERO
+    }
+
+    /// The weight of `playbook`.
+    pub fn read(&self, playbook: Playbook) -> i32 {
+        match playbook {
+            Playbook::TrendPullback => self.trend_pullback,
+            Playbook::CounterTrend => self.counter_trend,
+            Playbook::FailedBreak => self.failed_break,
+            Playbook::Breakout => self.breakout,
+        }
+    }
 }
 
 const fn hundredths(value: i64) -> Rate {
@@ -276,6 +339,8 @@ impl ScorePolicy {
         gross_base_odds: false,
         counter_trend_plain: false,
         turn_plain: false,
+        resistance_short: ResistanceShortWeights::ZERO,
+        flow_weight: 0,
     };
 
     /// D-63 (engine v61, `# unverified initial`): the V60 priors with the tiers low < 0.10R ×0.5 ·
@@ -385,6 +450,16 @@ impl ScorePolicy {
         ..ScorePolicy::V62
     };
 
+    /// Engine v64 (D-87, 정민님 2026-10-20 "권장대로"): V63 plus the `resistance_short` feature
+    /// ([`ResistanceShortWeights::V64`]). V63 stays selectable with its bytes.
+    pub const V64: ScorePolicy = ScorePolicy {
+        resistance_short: ResistanceShortWeights::V64,
+        // D-97 (정민님 2026-10-21 "추세는 가중치임 필터가 아니라"): TSMOM prior
+        // (Moskowitz-Ooi-Pedersen 2012 *JFE*; Liu-Tsyvinski 2021 *RFS*), half of `trend`.
+        flow_weight: 10,
+        ..ScorePolicy::V63
+    };
+
     /// The v59 arm: no score layer (every tier reads Base ×1.0).
     pub const OFF: ScorePolicy = ScorePolicy {
         enabled: false,
@@ -445,6 +520,14 @@ pub struct ScoreFeatures {
     pub trend: i8,
     pub overextended: i8,
     pub support_long: i8,
+    /// D-87: +1 for a short RF card while [`ScorePolicy::resistance_short`] has a weight, else 0.
+    /// Left out of the record at 0, so the earlier arms keep their ledger bytes.
+    #[serde(skip_serializing_if = "is_zero_feature")]
+    pub resistance_short: i8,
+    /// D-97: +1 when the 4H `flow` runs with the entry, −1 against, while
+    /// [`ScorePolicy::flow_weight`] is non-zero, else 0 (left out of the record at 0).
+    #[serde(skip_serializing_if = "is_zero_feature")]
+    pub flow: i8,
     pub round_number: i8,
     pub sweep: i8,
     pub rvol: i8,
@@ -502,8 +585,9 @@ impl PlaybookWeights {
 }
 
 impl ScoreFeatures {
-    /// Every reading with its record name, in a fixed order (judgment notes, funnel counts).
-    pub fn read_named(&self) -> [(&'static str, i8); 15] {
+    /// Every reading with its record name, in a fixed order (judgment notes, funnel counts): the
+    /// fifteen [`PlaybookWeights`] features, then D-87 `resistance_short` (its own weight table).
+    pub fn read_named(&self) -> [(&'static str, i8); 17] {
         [
             ("trend", self.trend),
             ("overextended", self.overextended),
@@ -520,6 +604,8 @@ impl ScoreFeatures {
             ("crowd", self.crowd),
             ("rs", self.rs),
             ("strength", self.strength),
+            ("resistance_short", self.resistance_short),
+            ("flow", self.flow),
         ]
     }
 }
@@ -629,6 +715,16 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
         trend: read_trend(input.side, input.map_bias),
         overextended: read_overextended(input, policy),
         support_long: i8::from(input.side == Side::Long && input.kind == CardKind::SB),
+        resistance_short: i8::from(
+            !policy.resistance_short.is_zero()
+                && input.side == Side::Short
+                && input.kind == CardKind::RF,
+        ),
+        flow: if policy.flow_weight == 0 {
+            0
+        } else {
+            read_flow(input.side, input.flow)
+        },
         round_number: i8::from(contains_round_number(
             input.symbol,
             input.zone_lo,
@@ -699,12 +795,15 @@ pub fn evaluate_score(input: &ScoreInput<'_>, policy: &ScorePolicy) -> ScoreRead
     } else {
         &UNIT_MULTIPLIERS
     };
-    // D-72: the indicator features add ×1.0 (no regime multiplier).
+    // D-72: the indicator features add ×1.0 (no regime multiplier); D-87 `resistance_short` too
+    // (×1.0 in every regime, as `support_long`).
     let tilt = compute_tilt(policy.read_weights(playbook), multipliers, &features)
         + policy
             .indicator_weights
             .read(playbook)
-            .compute_tilt(&features.indicators);
+            .compute_tilt(&features.indicators)
+        + policy.resistance_short.read(playbook) * i32::from(features.resistance_short)
+        + policy.flow_weight * i32::from(features.flow);
     let (p_e8, expected_r_e8) = match input.gross_room_r.filter(|_| policy.gross_base_odds) {
         Some(gross) => compute_logistic_gross(gross, input.net_room_r, tilt),
         None => compute_logistic(input.net_room_r, tilt),
@@ -805,16 +904,27 @@ pub fn compute_logistic_gross(gross_room_r: Rate, net_room_r: Rate, tilt: i32) -
 }
 
 /// Σ (weight × regime multiplier, rounded to a hundredth by [`compute_scaled_weight`]) × feature
-/// (hundredths of a log-odds unit; integer only).
+/// (hundredths of a log-odds unit; integer only). Pairs the fifteen [`PlaybookWeights`] features
+/// by index; `resistance_short` (the sixteenth reading) is summed by the caller.
 fn compute_tilt(w: &PlaybookWeights, m: &PlaybookWeights, f: &ScoreFeatures) -> i32 {
-    w.read_values()
+    let weights = w.read_values();
+    weights
         .iter()
         .zip(m.read_values())
-        .zip(f.read_named())
+        .zip(f.read_named().into_iter().take(weights.len()))
         .map(|((weight, multiplier), (_, x))| {
             compute_scaled_weight(*weight, multiplier) * i32::from(x)
         })
         .sum::<i32>()
+}
+
+/// D-97: +1 = the 4H flow runs with the entry, −1 = against, 0 = range / transition / unknown.
+fn read_flow(side: Side, flow: Option<Direction>) -> i8 {
+    match (side, flow) {
+        (Side::Long, Some(Direction::Up)) | (Side::Short, Some(Direction::Down)) => 1,
+        (Side::Long, Some(Direction::Down)) | (Side::Short, Some(Direction::Up)) => -1,
+        _ => 0,
+    }
 }
 
 fn read_trend(side: Side, bias: Option<MapBias>) -> i8 {

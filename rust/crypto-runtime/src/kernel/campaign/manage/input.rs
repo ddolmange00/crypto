@@ -295,10 +295,19 @@ impl StepCampaign<'_> {
             }
             _ => Vec::new(),
         };
+        // D-95: TACTICAL = `mgmt.tp1_share` of WITH and NEUTRAL (AGAINST keeps T1 in full).
+        let mut runner_fraction = c.runner_fraction;
+        if let Some(share) = self.config.policies.management.tp1_share {
+            let runner = crypto_domain::num::Rate(E8 - share.0);
+            runner_fraction.with = runner;
+            runner_fraction.neutral = runner;
+        }
+        let r_unit = (avg.0 - c.card.emergency_px.0).abs();
         Ok(TargetFacts {
             event,
             alignment: super::facts::management_alignment(c),
-            runner_fraction: c.runner_fraction,
+            runner_fraction,
+            r_unit_px: (r_unit > 0).then_some(Px(r_unit)),
             zone,
             eps,
             a_pin_f64: c.geometry.a_f64,

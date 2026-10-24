@@ -21,8 +21,9 @@
 //! `R0_plan` (a BUILD fill that would push it over is refused as `FilledOverPlan`, state unchanged;
 //! the excess path is T46 `PROTECTION_SLIPPAGE_EXCESS`, C60-08). PYRAMID layer risk is kept apart
 //! ([`CampaignBudget::pyramid_risk`], [`CampaignBudget::pyramid_risk_total`]). The layer cap is
-//! `add_risk_r × R_filled(BUILD) × decay^(n−1)` — one base for both layers, as the canon's "1차 ≤
-//! 0.5·R_filled, 2차 ≤ 0.25·R_filled" — and the post-add gate is the E_rt-based campaign emergency
+//! `add_risk_r × base × decay^(n−1)` — one base for both layers, as the canon's "1차 ≤
+//! 0.5·R_filled, 2차 ≤ 0.25·R_filled"; engine v64 (D-91) reads the base as `R0_plan` instead of
+//! `R_filled` ([`PyramidRiskBase`]) — and the post-add gate is the E_rt-based campaign emergency
 //! loss ≤ `R0_plan`, not a sum of fill-time `q × u`.
 //!
 //! Decisions (canon silent):
@@ -81,6 +82,21 @@ use crate::policy::StageSplit;
 pub use pyramid_limit::{ContinuationKey, PyramidBlock, PyramidFacts, PyramidLeg};
 use settlement::ReservationSettlement;
 
+/// The base of the PYRAMID layer cap `add_risk_r × base × decay^(n−1)` (MGMT-03 · RISK-00 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PyramidRiskBase {
+    /// Engine ≤ v63 (canon "1차 ≤ 0.5·R_filled"): the BUILD-filled risk. With the measured
+    /// first-fill risk / R0 median 0.28 (v60 replay, D-77) the first layer was ≈ 0.14 · R0.
+    RFilled,
+    /// D-91 (engine v64, `# unverified initial`): the campaign's fixed `R0_plan` — Turtle units of
+    /// one size per ½N (Faith 2007), adds only to a winner (Lefèvre 1923), trend profit from a few
+    /// outliers (Clenow 2013); kept more conservative (decay 0.5, at most 2). The post-add campaign
+    /// line `campaign emergency loss ≤ R0_plan` at the ratcheted `E_rt` is unchanged, so a layer
+    /// can only carry what the ratchet already moved into profit.
+    R0Plan,
+}
+
 /// Reservation and PYRAMID parameters (STRATEGY §12 PARAM-00; all `# unverified initial`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReservationPolicy {
@@ -88,9 +104,11 @@ pub struct ReservationPolicy {
     /// `# unverified initial` (구 PARAM-00, BT01 시드; 절제 ③). The single declaration of the key
     /// (type `crate::policy::StageSplit`); a zero share = the stage is not planned.
     pub stage_split: StageSplit,
-    /// `mgmt.add_risk_r`: first PYRAMID layer risk ≤ 0.5 × R_filled (`# unverified initial`,
-    /// PARAM-00 · RISK-00 4 · MGMT-03).
+    /// `mgmt.add_risk_r`: first PYRAMID layer risk ≤ 0.5 × [`Self::add_risk_base`]
+    /// (`# unverified initial`, PARAM-00 · RISK-00 4 · MGMT-03).
     pub add_risk_r: Rate,
+    /// `mgmt.add_risk_base` ([`PyramidRiskBase`]; D-91 engine v64 `R0Plan`, v63 arm `RFilled`).
+    pub add_risk_base: PyramidRiskBase,
     /// Decay per further layer, `0.5^(n−1)` (`# unverified initial`, PARAM-00 `mgmt.add_risk_r`
     /// "0.5(감쇠 0.5)" · RISK-00 4).
     pub add_risk_decay: Rate,
@@ -101,6 +119,7 @@ pub struct ReservationPolicy {
 }
 
 impl ReservationPolicy {
+    /// Engine v64 values (D-91: PYRAMID cap base `R0_plan`).
     pub const INITIAL: ReservationPolicy = ReservationPolicy {
         stage_split: StageSplit {
             scout: Rate(40_000_000),
@@ -108,9 +127,16 @@ impl ReservationPolicy {
             conviction: Rate(25_000_000),
         },
         add_risk_r: Rate(50_000_000),
+        add_risk_base: PyramidRiskBase::R0Plan,
         add_risk_decay: Rate(50_000_000),
         max_adds: 2,
         cost_budget_r: Rate(25_000_000),
+    };
+
+    /// The engine v58..v63 arm: PYRAMID cap base `R_filled` (D-91 off).
+    pub const BEFORE_V64: ReservationPolicy = ReservationPolicy {
+        add_risk_base: PyramidRiskBase::RFilled,
+        ..Self::INITIAL
     };
 
     pub fn stage_share(&self, stage: EntryStage) -> Rate {

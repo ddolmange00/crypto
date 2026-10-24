@@ -127,6 +127,7 @@ fn base() -> Fallible<ManageInput> {
             event: TEvent::None,
             alignment: Alignment::With,
             runner_fraction: crypto_scenario::cards::ScenarioPolicy::v3_initial().runner_fraction,
+            r_unit_px: None,
             zone: ZoneBand {
                 lo: px("110")?,
                 hi: px("111")?,
@@ -316,6 +317,8 @@ fn break_type_t_event_needs_a_close_beyond_t_in_the_campaign_direction() -> Test
 
 /// T80: T1_NEAR_REJECT (untouched, within n_arm·A_pin, CLV ≤ 0.3) sells the TACTICAL unfilled
 /// part post-only at `max(best_ask, c − 0.25·A_pin)`; CLV 0.35, a touch or a far close is not one.
+/// NEUTRAL column: from engine v64 the WITH column holds on it (D-92,
+/// `d92_with_near_reject_holds_and_neutral_against_keep_the_exit`).
 #[test]
 fn t80_near_reject_realizes_tactical_post_only() -> TestResult {
     let policy = MgmtPolicy::v3_initial();
@@ -350,6 +353,7 @@ fn t80_near_reject_realizes_tactical_post_only() -> TestResult {
     assert!(!evaluate_near_reject(Side::Long, far, zone, 2.0, &policy)?);
 
     let mut input = input;
+    input.target.alignment = Alignment::Neutral;
     input.target.event = TEvent::NearReject;
     input.target.stf_bar = Some(near);
     input.target.best_opposite = Some(px("107.6")?);
@@ -393,6 +397,29 @@ fn t81_accept_raises_close_stop_to_target_floor() -> TestResult {
     input.target.also_accepted.clear();
     input.target.eps = px("0.105")?;
     assert_eq!(decide(&input)?.close_stop_candidate, Some(px("109.89")?));
+    Ok(())
+}
+
+/// D-95: the TACTICAL rests at the nearer of T1 (110.2) and `avg + 1.5·R` (R = 4 → 106.00);
+/// without an R unit the T1 price stands.
+#[test]
+fn d95_tactical_rests_at_the_nearer_of_t1_and_one_and_a_half_r() -> TestResult {
+    let mut input = base()?;
+    input.target.alignment = Alignment::Against;
+    input.target.event = TEvent::Approach;
+    input.target.r_unit_px = Some(px("4")?);
+    let capped = decide(&input)?;
+    let limit_px = px("106")?;
+    assert_eq!(
+        capped.order.map(|o| o.style),
+        Some(OrderStyle::PostOnly { limit_px })
+    );
+    input.target.r_unit_px = Some(px("10")?);
+    let limit_px = px("110.2")?;
+    assert_eq!(
+        decide(&input)?.order.map(|o| o.style),
+        Some(OrderStyle::PostOnly { limit_px })
+    );
     Ok(())
 }
 
@@ -574,6 +601,8 @@ fn unavailable_package_blocks_increases_but_keeps_reduce_rearm_and_emergency_exi
             .contains(&IncreaseBlock::UnknownUnsupported)
     );
     assert!(has(&decide(&input)?, A::Cancel));
+    // NEUTRAL: the WITH column holds on a near reject from engine v64 (D-92).
+    input.target.alignment = Alignment::Neutral;
     input.target.event = TEvent::NearReject;
     input.position.tactical_resting_qty = qty("0.4")?;
     input.target.stf_bar = Some(StfBar {
@@ -588,6 +617,48 @@ fn unavailable_package_blocks_increases_but_keeps_reduce_rearm_and_emergency_exi
     assert!(has(&decide(&input)?, A::Rearm));
     input.protection.realtime_stop_filled = true;
     assert!(has(&decide(&input)?, A::Exit));
+    Ok(())
+}
+
+/// 2026-10-21 replay: the first-observation wait right after leg 1 filled cancelled SCOUT legs 2·3
+/// one minute later (16 of 17 filled ladders kept leg 1 only). AwaitingObservation holds new
+/// increases (ADD_BLOCK) but leaves the planned resting legs (D-53 cancel list); any other block
+/// still cancels them.
+#[test]
+fn awaiting_observation_holds_new_increases_but_keeps_resting_ladder_legs() -> TestResult {
+    let mut input = base()?;
+    input.gates.package_unavailable = true;
+    input.gates.package_awaiting = true;
+    input.position.resting_increase = true;
+    let waiting = decide(&input)?;
+    assert!(
+        waiting
+            .increase_blocks
+            .contains(&IncreaseBlock::AwaitingObservation)
+    );
+    assert!(has(&waiting, A::AddBlock));
+    assert!(!has(&waiting, A::Cancel));
+    input.gates.event_window = true;
+    assert!(has(&decide(&input)?, A::Cancel));
+    Ok(())
+}
+
+/// 2026-10-21 replay: the first fill arms E_rt PENDING and the same decision's R4 REARM confirms
+/// it; that arming-step ProtectionDebt holds new increases but keeps the resting ladder legs. A
+/// PENDING older than the decision is real debt and cancels them.
+#[test]
+fn arming_step_protection_debt_keeps_resting_ladder_legs() -> TestResult {
+    let mut input = base()?;
+    input.position.resting_increase = true;
+    input.protection.status = ProtectionStatus::Pending;
+    input.protection.unprotected_since = Some(input.decided_at);
+    let arming = decide(&input)?;
+    assert!(arming.increase_blocks.contains(&IncreaseBlock::ProtectionDebt));
+    assert!(has(&arming, A::Rearm) && has(&arming, A::AddBlock));
+    assert!(!has(&arming, A::Cancel));
+    input.protection.unprotected_since = Some(Ts(input.decided_at.0 - 60_000_000));
+    let stale = decide(&input)?;
+    assert!(has(&stale, A::Rearm) && has(&stale, A::Cancel));
     Ok(())
 }
 
@@ -1070,5 +1141,99 @@ fn manage_decide_is_total_first_match() -> TestResult {
         20,
         "every row R0~R19 decides somewhere: {decisive:?}"
     );
+    Ok(())
+}
+
+// ---- D-92 (engine v64) ------------------------------------------------------------------------
+
+/// D-92: T1_NEAR_REJECT holds in the WITH column (the trend runner is not cut before T1); NEUTRAL
+/// realizes the TACTICAL part and AGAINST the whole inventory as before; the ≤ v63 arm
+/// (`MgmtPolicy::before_v64`) still realizes in WITH; the master switch (ablation ⑫) turns every
+/// column off.
+#[test]
+fn d92_with_near_reject_holds_and_neutral_against_keep_the_exit() -> TestResult {
+    let mut input = base()?;
+    input.target.event = TEvent::NearReject;
+    input.target.stf_bar = Some(StfBar {
+        high: px("109")?,
+        low: px("107")?,
+        close: px("107.5")?,
+    });
+    input.position.tactical_resting_qty = qty("0.25")?;
+    let v64 = MgmtPolicy::v3_initial();
+    let v63 = MgmtPolicy::before_v64();
+    let mut off = v64;
+    off.near_reject.enabled = false;
+    for (alignment, reduce) in [
+        (Alignment::With, None),
+        (Alignment::Neutral, Some("0.25")),
+        (Alignment::Against, Some("1")),
+    ] {
+        input.target.alignment = alignment;
+        let decision = manage_decide(&input, &v64)?;
+        match reduce {
+            None => {
+                assert_eq!(exit_reason(&decision), None, "{alignment:?}");
+                assert!(!has(&decision, A::Reduce), "{alignment:?}");
+                assert!(has(&decision, A::Hold), "{alignment:?}");
+            }
+            Some(q) => {
+                assert_eq!(
+                    exit_reason(&decision),
+                    Some(ExitReason::T1NearReject),
+                    "{alignment:?}"
+                );
+                assert_eq!(decision.bundle.reduce_qty, Some(qty(q)?), "{alignment:?}");
+            }
+        }
+        let earlier = manage_decide(&input, &v63)?;
+        assert_eq!(
+            exit_reason(&earlier),
+            Some(ExitReason::T1NearReject),
+            "{alignment:?}"
+        );
+        assert_eq!(exit_reason(&manage_decide(&input, &off)?), None, "{alignment:?}");
+    }
+    Ok(())
+}
+
+/// D-92: WITH runner 0.75 (v63 arm 0.6) — the APPROACH TACTICAL rests `floor_step(inventory ×
+/// 0.25)`, the rest (≥ `floor_step(inventory × 0.75)`) is the runner; NEUTRAL 0.4 and AGAINST 0
+/// unchanged; the card target plan reads the same table (T1 share 0.25).
+#[test]
+fn d92_with_runner_is_three_quarters_of_inventory() -> TestResult {
+    use crypto_domain::trend::Rank;
+    use crypto_scenario::cards::{ScenarioPolicy, build_target_plan};
+    let v64 = ScenarioPolicy::v3_initial();
+    let v63 = ScenarioPolicy::before_v64();
+    assert_eq!(v64.runner_fraction.with, crypto_domain::num::Rate(75_000_000));
+    assert_eq!(v63.runner_fraction.with, crypto_domain::num::Rate(60_000_000));
+    assert_eq!(v64.runner_fraction.neutral, v63.runner_fraction.neutral);
+    assert_eq!(v64.runner_fraction.against, v63.runner_fraction.against);
+    let plan = build_target_plan(Alignment::With, Rank::Primary, &v64)?;
+    assert_eq!(plan.t1_fraction, crypto_domain::num::Rate(25_000_000));
+    let mut input = base()?;
+    input.target.event = TEvent::Approach;
+    for (table, inventory, alignment, tactical, runner) in [
+        (v64, "1", Alignment::With, "0.25", "0.75"),
+        (v64, "0.333", Alignment::With, "0.083", "0.25"),
+        (v64, "1", Alignment::Neutral, "0.6", "0.4"),
+        (v64, "1", Alignment::Against, "1", "0"),
+        (v63, "1", Alignment::With, "0.4", "0.6"),
+    ] {
+        input.target.runner_fraction = table.runner_fraction;
+        input.target.alignment = alignment;
+        input.position.inventory = qty(inventory)?;
+        let decision = decide(&input)?;
+        assert_eq!(
+            decision.bundle.reduce_qty,
+            Some(qty(tactical)?),
+            "{alignment:?} {inventory}"
+        );
+        let left = qty(inventory)?.checked_sub(qty(tactical)?)?;
+        assert_eq!(left, qty(runner)?);
+    }
+    // Inventory 0.333: the runner 0.250 is one step above floor_step(0.333 × 0.75) = 0.249 —
+    // the TACTICAL share rounds down, so the runner never falls below 0.75 of the inventory.
     Ok(())
 }

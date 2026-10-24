@@ -246,6 +246,7 @@ impl<'a> Kernel<'a> {
             for c in state.campaigns.values() {
                 effects.push(campaign::manage::ManageEffect::CancelIncreases {
                     campaign_id: c.campaign_id,
+                    source: format!("AUTHORITY:{:?}", state.authority.mode),
                 });
                 if state.authority.mode == crypto_domain::authority::KillMode::Flatten
                     && c.inventory().0 > 0

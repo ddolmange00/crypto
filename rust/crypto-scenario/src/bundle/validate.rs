@@ -230,22 +230,48 @@ pub(super) fn validate_recipe_coverage(
         ));
     }
     let limits = &source.scenario.limits;
-    let ttl_ceiling = scope
+    let scope_tfs: Vec<Tf> = scope
         .scenario_tfs
         .iter()
-        .filter_map(|tf| {
-            common.ttl_bars.read(match tf {
-                ScenarioTf::M15 => Tf::M15,
-                ScenarioTf::H1 => Tf::H1,
-                ScenarioTf::H4 => Tf::H4,
-            })
+        .map(|tf| match tf {
+            ScenarioTf::M15 => Tf::M15,
+            ScenarioTf::H1 => Tf::H1,
+            ScenarioTf::H4 => Tf::H4,
         })
+        .collect();
+    let ttl_ceiling = scope_tfs
+        .iter()
+        .filter_map(|tf| common.ttl_bars.read(*tf))
         .min()
         .ok_or_else(|| RecipeError::rule("bundle.scenario_limits", "no scenario TF"))?;
+    // D-89: exactly one TTL unit. A bars cap is the same count on every TF, so it may not exceed
+    // the smallest common TTL; an hours cap is clamped per TF by the common TTL at card creation
+    // (`min`) and only has to leave every scope TF at least one bar.
+    let ttl_loosens = match (limits.max_ttl_bars, limits.max_ttl_hours) {
+        (Some(bars), None) => bars == 0 || bars > ttl_ceiling,
+        (None, Some(hours)) => {
+            if hours == 0
+                || scope_tfs
+                    .iter()
+                    .any(|tf| limits.compute_ttl_cap_bars(*tf).is_none_or(|bars| bars == 0))
+            {
+                return Err(RecipeError::rule(
+                    "bundle.scenario_limits",
+                    "max_ttl_hours leaves a scope TF without a whole bar",
+                ));
+            }
+            false
+        }
+        _ => {
+            return Err(RecipeError::rule(
+                "bundle.scenario_limits",
+                "exactly one of max_ttl_bars and max_ttl_hours",
+            ));
+        }
+    };
     if limits.min_room_r.e8 < room_floor
         || i64::try_from(limits.min_room_r.e8).is_err()
-        || limits.max_ttl_bars == 0
-        || limits.max_ttl_bars > ttl_ceiling
+        || ttl_loosens
     {
         return Err(RecipeError::Loosening {
             detail: "bundle scenario bounds loosen common room/TTL policy".to_string(),

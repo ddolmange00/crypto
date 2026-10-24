@@ -756,3 +756,48 @@ fn touch_repeg_up_until_liquidation_passes_e_is_refused() -> Result<(), Feasibil
     assert!(!is_repriced_leg_feasible(&joint, at(11_000), 5, &terms, lines)?);
     Ok(())
 }
+
+/// D-94 (engine v64): `m_align` NEUTRAL = 1.0 at score tier mid or higher (Base · High · Top =
+/// expected R ≥ `low_tier_r` 0.10), 0.7 at Low; WITH 1.0 and AGAINST 0.5 at every tier; the v63
+/// arm reads 0.7 at every tier. The opening entry's `R0_plan` follows (RISK-00 1).
+#[test]
+fn d94_neutral_size_reads_the_score_tier() -> Result<(), Box<dyn std::error::Error>> {
+    use crypto_campaign::sizing::build_scored_multipliers;
+    use crypto_scenario::score::{ScorePolicy, SizeTier};
+    let score = ScorePolicy::V64;
+    for (expected_r_e6, tier) in [
+        (9, SizeTier::Low),
+        (10, SizeTier::Base),
+        (30, SizeTier::High),
+        (60, SizeTier::Top),
+    ] {
+        assert_eq!(score.read_tier(expected_r_e6 * 1_000_000), tier);
+    }
+    let v63 = ScenarioPolicy::before_v64();
+    let rate = |percent: i64| Rate(percent * 1_000_000);
+    for score_low in [true, false] {
+        let read = |card: &ScenarioPolicy, alignment| {
+            build_scored_multipliers(card, alignment, Rank::Primary, score_low).alignment
+        };
+        assert_eq!(read(&CARD, Alignment::With), rate(100));
+        assert_eq!(read(&CARD, Alignment::Against), rate(50));
+        let neutral = if score_low { rate(70) } else { rate(100) };
+        assert_eq!(read(&CARD, Alignment::Neutral), neutral, "low {score_low}");
+        assert_eq!(read(&v63, Alignment::Neutral), rate(70), "low {score_low}");
+    }
+    let r0 = |multipliers| {
+        compute_r0_plan(POLICY.shadow_equity_init, POLICY.r_fraction, multipliers)
+    };
+    let mid = build_scored_multipliers(&CARD, Alignment::Neutral, Rank::Primary, false);
+    let low = build_scored_multipliers(&CARD, Alignment::Neutral, Rank::Primary, true);
+    assert_eq!(
+        r0(mid)?,
+        r0(build_multipliers(&CARD, Alignment::With, Rank::Primary))?
+    );
+    assert_eq!(
+        r0(low)?,
+        r0(build_multipliers(&CARD, Alignment::Neutral, Rank::Primary))?
+    );
+    assert!(r0(mid)? > r0(low)?);
+    Ok(())
+}

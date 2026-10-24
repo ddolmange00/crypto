@@ -159,3 +159,87 @@ fn a_failed_dependency_or_directory_identity_creates_no_output() -> Fallible<()>
     assert!(execute_bundle_compile(dir.path()).is_err());
     Ok(())
 }
+
+/// D-89 regression: `ScenarioLimits` gained the optional `max_ttl_hours` and `max_ttl_bars` became
+/// optional; every committed bundle (MAJOR_* 1.0.16 and SHORT_* 1.0.3 included) still recompiles to
+/// its committed IR and manifest bytes, so content and IR hashes are unchanged — the v63 bodies
+/// under the archived kernel.v63 primitives and `ScenarioPolicy::before_v64` (D-93). The engine
+/// v64 bodies (MAJOR_* 1.0.17, SHORT_* 1.0.4 with `max_ttl_hours = 12`, IND_PULLBACK 1.0.2,
+/// REFERENCE_* 0.55.0) verify too. Read-only over the repository `strategies/` tree.
+#[test]
+fn d89_committed_bundles_keep_ir_and_manifest_bytes() -> Fallible<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strategies");
+    let outcomes = execute_bundle_verify(&root)?;
+    let mismatched: Vec<_> = outcomes
+        .iter()
+        .filter(|r| r.status != PackageStatus::Match)
+        .map(|r| r.dir.display().to_string())
+        .collect();
+    assert!(mismatched.is_empty(), "{mismatched:?}");
+    for (id, version) in [
+        ("MAJOR_REJECTION", "1.0.16"),
+        ("MAJOR_ACCEPTANCE", "1.0.16"),
+        ("SHORT_REJECTION", "1.0.3"),
+        ("SHORT_ACCEPTANCE", "1.0.3"),
+        ("IND_PULLBACK", "1.0.1"),
+        ("MAJOR_REJECTION", "1.0.17"),
+        ("MAJOR_ACCEPTANCE", "1.0.17"),
+        ("SHORT_REJECTION", "1.0.4"),
+        ("SHORT_ACCEPTANCE", "1.0.4"),
+        ("IND_PULLBACK", "1.0.2"),
+        ("REFERENCE_A", "0.55.0"),
+        ("REFERENCE_B", "0.55.0"),
+    ] {
+        assert!(
+            outcomes
+                .iter()
+                .any(|r| r.dir.ends_with(Path::new(id).join(version))),
+            "{id} {version} verified"
+        );
+    }
+    let catalog = load_bundle_catalog(&root)?;
+    let read = |id: &str, version: &str| {
+        catalog
+            .fetch(&PackageKey {
+                id: id.into(),
+                version: version.into(),
+            })
+            .ok_or_else(|| format!("{id} {version} loaded"))
+    };
+    for (id, old, new) in [
+        ("MAJOR_REJECTION", "1.0.16", "1.0.17"),
+        ("SHORT_REJECTION", "1.0.3", "1.0.4"),
+        ("SHORT_ACCEPTANCE", "1.0.3", "1.0.4"),
+        ("IND_PULLBACK", "1.0.1", "1.0.2"),
+        ("REFERENCE_A", "0.54.0", "0.55.0"),
+    ] {
+        let (old, new) = (read(id, old)?.ir(), read(id, new)?.ir());
+        assert_eq!(old.engine_version, "crypto-runtime.kernel.v63", "{id}");
+        assert_eq!(new.engine_version, "crypto-runtime.kernel.v64", "{id}");
+        // The v64 common policy (D-88 · D-90 · D-92 · D-94) hashes differently.
+        assert_ne!(old.common_policy_hash, new.common_policy_hash, "{id}");
+        let (old, new) = (
+            &old.declaration.scenario.limits,
+            &new.declaration.scenario.limits,
+        );
+        if id.starts_with("SHORT_") {
+            assert_eq!(
+                (old.max_ttl_bars, old.max_ttl_hours),
+                (Some(12), None),
+                "{id}"
+            );
+            assert_eq!(
+                (new.max_ttl_bars, new.max_ttl_hours),
+                (None, Some(12)),
+                "{id}"
+            );
+        } else {
+            assert_eq!(
+                (new.max_ttl_bars, new.max_ttl_hours),
+                (old.max_ttl_bars, old.max_ttl_hours),
+                "{id}"
+            );
+        }
+    }
+    Ok(())
+}

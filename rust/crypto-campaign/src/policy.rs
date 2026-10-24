@@ -57,14 +57,38 @@ impl StageSplit {
     }
 }
 
+/// `risk.trend_size` multipliers: both readings with the entry, one, none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrendSize {
+    pub both: Rate,
+    pub one: Rate,
+    pub none: Rate,
+}
+
+impl TrendSize {
+    pub fn read(&self, agreeing: u8) -> Rate {
+        match agreeing {
+            0 => self.none,
+            1 => self.one,
+            _ => self.both,
+        }
+    }
+}
+
 /// Sizing, leverage and margin policy of STRATEGY §8 RISK-00 1 · 3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CampaignRiskPolicy {
     /// `risk.r_fraction` 1 % of Equity_snapshot `# unverified initial` (구 PARAM-00, 현행
     /// `style_base_r` 승계; 대표님 결정).
     pub r_fraction: Rate,
-    /// `risk.max_leverage` 10 `# unverified initial` (`risk/models.py:60`).
+    /// `risk.max_leverage` 10 `# unverified initial` (`risk/models.py:60`): every symbol but BTC
+    /// (정민님 2026-10-21 "메이저 알트 10배 상한").
     pub max_leverage: u32,
+    /// `risk.max_leverage_btc` 20 (정민님 2026-10-21 "비트코인 20배"): BTC's cap.
+    pub max_leverage_btc: u32,
+    /// `risk.trend_size` (2026-10-21 search, stage 2): the opening entry's R0_plan multiplier by
+    /// how many of {4H flow, last-24h move} run with the entry. `None` = off (the earlier arms).
+    pub trend_size: Option<TrendSize>,
     /// `risk.margin_mode` ISOLATED (계약 고정).
     pub margin_mode: MarginMode,
     /// `risk.liq_buffer` coefficient on `A_s`: buffer = stress_slip + 0.5·A_s `# unverified initial`
@@ -79,11 +103,22 @@ pub struct CampaignRiskPolicy {
 }
 
 impl CampaignRiskPolicy {
+    /// The leverage cap of `symbol` (BTC 20, the others 10).
+    pub fn read_max_leverage(&self, symbol: crypto_domain::symbol::Symbol) -> u32 {
+        if symbol == crypto_domain::symbol::Symbol::BTC {
+            self.max_leverage_btc
+        } else {
+            self.max_leverage
+        }
+    }
+
     /// The §12 initial values.
     pub const fn v3_initial() -> Self {
         Self {
             r_fraction: hundredths(1),
             max_leverage: 10,
+            max_leverage_btc: 20,
+            trend_size: None,
             margin_mode: MarginMode::Isolated,
             liq_buffer_a_k: hundredths(50),
             slip_allow: Rate(0),

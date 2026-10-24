@@ -7,7 +7,8 @@ use crypto_domain::strategy::AvailablePrimitives;
 use crypto_domain::strategy_activation::{ActivePackage, RegistrySnapshot};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
-use crypto_domain::trend::{Direction, MapBias, MapBiasSource};
+use crypto_domain::num::{E8, Rate};
+use crypto_domain::trend::{Alignment, Direction, MapBias, MapBiasSource};
 use crypto_runtime::strategy_registry::{
     AdmissionPurpose, PackageRegistry, RegistryCardSelector, RegistryContext, RegistryLimits,
 };
@@ -76,7 +77,7 @@ fn custom_registry_with_recipe_limits(
         .retain(|condition| used.contains(&condition.id));
     let compiled = compile_package(&toml::to_string(&recipe)?)?;
     recipes.insert(compiled)?;
-    let text = include_str!("../../../../strategies/packages/REFERENCE_A/0.54.0/bundle.toml")
+    let text = include_str!("../../../../strategies/packages/REFERENCE_A/0.55.0/bundle.toml")
         .replace("max_ttl_bars = 24", &format!("max_ttl_bars = {ttl}"))
         .replace("min_room_r = \"1.2\"", &format!("min_room_r = \"{room}\""))
         .replace(
@@ -379,5 +380,38 @@ fn full_declaration_create_filter_room_floor_and_ttl_change_actual_book_results(
     assert!(out.revisions.iter().any(
         |r| r.card.card_id == card.card_id && r.revision.kind == ScenarioRevisionKind::Expired
     ));
+    Ok(())
+}
+
+/// D-88 reachability through the real book step (package bundle compiled with the v64 common
+/// policy): a WITH card whose net room sits between floor × 0.8 and the package floor is
+/// created — the v61..v63 `max(row, floor)` rule refuses every net room under the floor
+/// (`PackageRoomFail`, the "100" case above).
+#[test]
+fn d88_with_card_between_floor_times_ratio_and_floor_is_created() -> Fallible<()> {
+    let baseline = custom_registry(true, 24, "1.2")?;
+    let out = create(&baseline, &mut ScenarioBook::create())?;
+    let card = book_fixture::card_of(&out, CardKind::SB)?;
+    assert_eq!(card.alignment, Alignment::With);
+    let net = card.net_room_r.0;
+    // floor = net × 1.125: above the net room, and × 0.8 = 0.9 × net below it; it must stay a
+    // valid bundle floor (≥ the AGAINST row 1.2).
+    let floor = net + net / 8;
+    assert!(floor >= 120 * E8 / 100, "fixture net room {net} too small");
+    let text = format!("{}.{:08}", floor / E8, floor % E8);
+    let room = custom_registry(true, 24, &text)?;
+    let out = create(&room, &mut ScenarioBook::create())?;
+    let created = book_fixture::card_of(&out, CardKind::SB)?;
+    assert_eq!(created.net_room_r, card.net_room_r);
+    assert!(created.net_room_r < Rate(floor));
+    let threshold = book_fixture::policy()
+        .package_gate_thresholds(Alignment::With, Some(Rate(floor)))
+        .room_min_r;
+    assert!(threshold <= created.net_room_r);
+    assert!(
+        !out.funnel
+            .iter()
+            .any(|r| r.reason == WhyNot::PackageRoomFail)
+    );
     Ok(())
 }

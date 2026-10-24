@@ -476,7 +476,7 @@ pub fn evaluate_feasibility(
         &terms,
         input.emergency,
         buffer,
-        input.policy.max_leverage,
+        input.policy.read_max_leverage(input.spec.symbol),
     )?;
     if leverage == 0 {
         return Ok(FeasibilityVerdict::Denied(

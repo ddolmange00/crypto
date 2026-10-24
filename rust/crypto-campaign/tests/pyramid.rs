@@ -102,6 +102,12 @@ fn request(layer: u64, share: Rate, limit: Px, emergency: Px) -> Fallible<Capita
 
 /// R0_plan 100 USDT; SCOUT 40 + CONFIRMATION 35 filled and completed (R_filled 75), CONVICTION open.
 fn built_budget() -> Fallible<CampaignBudget> {
+    built_budget_with(ReservationPolicy::INITIAL, &[40, 35])
+}
+
+/// R0_plan 100 USDT under `policy`; SCOUT then CONFIRMATION filled with the given risks
+/// (`fills[i]` USDT, an empty tail = not requested) and completed, CONVICTION open.
+fn built_budget_with(policy: ReservationPolicy, fills: &[i64]) -> Fallible<CampaignBudget> {
     let mut budget = CampaignBudget::open(
         CAMPAIGN,
         usdt(100),
@@ -110,12 +116,13 @@ fn built_budget() -> Fallible<CampaignBudget> {
             EntryStage::Confirmation,
             EntryStage::Conviction,
         ],
-        ReservationPolicy::INITIAL,
+        policy,
     )?;
-    for (stage, layer, share, risk) in [
-        (EntryStage::Scout, 1, Rate(40_000_000), 40),
-        (EntryStage::Confirmation, 2, Rate(35_000_000), 35),
-    ] {
+    let stages = [
+        (EntryStage::Scout, 1, Rate(40_000_000)),
+        (EntryStage::Confirmation, 2, Rate(35_000_000)),
+    ];
+    for ((stage, layer, share), &risk) in stages.into_iter().zip(fills) {
         let leg = LegReservation {
             reservation_id: ReservationId(layer),
             layer_id: LayerId(layer),
@@ -348,7 +355,8 @@ fn retest_after_accept_prices_at_min_of_bid_band_and_p_star() {
     assert_eq!(order.expires_at, hours(13));
     assert_eq!(order.gate.verdict, RoomVerdict::Pass);
     assert!(order.facts.room_passes);
-    assert!(order.size.layer_risk <= order.layer_cap && order.layer_cap == Money(usdt(75).0 / 2));
+    // D-91 (engine v64): the first layer cap is 0.5 × R0_plan 100 (≤ v63: 0.5 × R_filled 75).
+    assert!(order.size.layer_risk <= order.layer_cap && order.layer_cap == usdt(50));
 
     let low_bid = PyramidMarket {
         best_quote: Some(c(10480)),
@@ -435,7 +443,9 @@ fn t15_unfilled_add_is_not_booked_and_protection_moves_independently() {
 /// open BUILD reservation are all refused.
 #[test]
 fn t36_two_layers_keep_campaign_emergency_loss_within_r0_and_losing_adds_nothing() {
-    let (mut budget, spec) = (built_budget().unwrap(), spec().unwrap());
+    // The ≤ v63 arm: layer caps on the BUILD `R_filled` 75 (D-91 off).
+    let budget = built_budget_with(ReservationPolicy::BEFORE_V64, &[40, 35]);
+    let (mut budget, spec) = (budget.unwrap(), spec().unwrap());
     let mut legs = vec![PositionLeg {
         px: c(10000),
         qty: units(10),
@@ -623,4 +633,55 @@ fn t85_window_keeps_reductions_and_defers_pullback_resume_until_after_it() {
     )
     .unwrap();
     assert_eq!(order.expires_at, hours(12));
+}
+
+/// D-91 reachability through the PYRAMID planner (`evaluate_pyramid_event` → `size_layer`): a
+/// campaign whose BUILD filled SCOUT leg 1 only (R_filled 28 = the measured 0.28 · R0 median):
+/// the ≤ v63 layer cap 14 vs the v64 cap 50 (0.5 × R0_plan); the v64 layer actually sizes above
+/// 14 with the campaign line at E_rt ≤ R0_plan; with heavy legs and a stop not ratcheted into
+/// profit the campaign line binds below the layer cap (only ratcheted profit carries an add).
+#[test]
+fn d91_planned_layer_sizes_above_the_r_filled_cap_and_keeps_the_campaign_line() -> Fallible<()> {
+    let spec = spec()?;
+    let trigger = PyramidTrigger::RetestAfterAccept {
+        flipped_zone: FLIPPED,
+    };
+    let policy = PyramidPolicy::INITIAL;
+    let plan = |reservation, legs: &[PositionLeg], e_rt| -> Fallible<PyramidOrder> {
+        let budget = built_budget_with(reservation, &[28])?;
+        let mut market = market(legs, &spec, c(11200));
+        market.e_rt = e_rt;
+        let plan = evaluate_pyramid_event(&budget, &winner_facts(6), &trigger, &market, &policy)?;
+        Ok(planned(plan)?)
+    };
+    let light = [PositionLeg {
+        px: c(10000),
+        qty: units(10),
+    }];
+    let v63 = plan(ReservationPolicy::BEFORE_V64, &light, c(9975))?;
+    assert_eq!(v63.layer_cap, usdt(14));
+    assert!(v63.size.layer_risk <= usdt(14));
+    let v64 = plan(ReservationPolicy::INITIAL, &light, c(9975))?;
+    assert_eq!(v64.layer_cap, usdt(50));
+    assert!(v64.size.layer_risk > usdt(14) && v64.size.layer_risk <= usdt(50));
+    assert!(v64.size.campaign_loss_after <= usdt(100));
+
+    let heavy = [PositionLeg {
+        px: c(10000),
+        qty: units(45),
+    }];
+    let bound = plan(ReservationPolicy::INITIAL, &heavy, c(9800))?;
+    assert_eq!(bound.layer_cap, usdt(50));
+    assert!(bound.size.layer_risk < usdt(14), "{bound:?}");
+    assert!(bound.size.campaign_loss_after <= usdt(100));
+    let after = [
+        heavy[0],
+        PositionLeg {
+            px: bound.price.post_px,
+            qty: bound.size.qty,
+        },
+    ];
+    let loss = compute_campaign_emergency_loss(Side::Long, &after, c(9800), c(5), Rate(50_000))?;
+    assert_eq!(loss, bound.size.campaign_loss_after);
+    Ok(())
 }

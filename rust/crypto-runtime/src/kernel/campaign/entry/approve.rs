@@ -7,15 +7,12 @@ use crypto_campaign::approval::{
     AllocationCandidate, AllocationVerdict, ApprovalError, IncreaseContext, MarginBook,
     RiskApproval, allocate, approve_risk_increase,
 };
-use crypto_campaign::feasibility::{
-    FeasibilityInput, FeasibilityVerdict, IsolatedPosition, MarginClaim, PositionLeg,
-    evaluate_feasibility, resolve_outermost_emergency,
-};
+use crypto_campaign::feasibility::MarginClaim;
 use crypto_campaign::reservation::{CampaignBudget, LegReservation, PyramidLeg};
 use crypto_domain::campaign::{CampaignPin, LayerKind};
 use crypto_domain::capital::{CapitalGrant, CapitalGrantFields, FeasibilityChecks};
-use crypto_domain::ids::{CampaignId, Digest32, ReservationId, Revision};
-use crypto_domain::num::{Money, Px};
+use crypto_domain::ids::{Digest32, ReservationId, Revision};
+use crypto_domain::num::Money;
 use crypto_domain::scenario::EntryStage;
 use crypto_domain::shadow::{OrderIntent, OrderIntentBody};
 use crypto_domain::symbol::{Side, Symbol};
@@ -25,75 +22,88 @@ use crypto_scenario::bundle::readiness::Judgment;
 
 use super::{ApprovedEntry, EntryCandidate, campaign_error};
 use crate::kernel::campaign::StepCampaign;
+use crate::kernel::campaign::siblings::{
+    JointLeg, is_side_joint_admissible, read_inventory_legs, read_working_leg,
+};
 use crate::kernel::commitment::{self, GrantedMarginBook, GrantedMarginSource, MarginRefusal};
+use crate::kernel::level_ban::{SideClaim, SideClaims};
 use crate::kernel::payload::CapitalPayload;
 use crate::kernel::state::{CampaignState, CampaignStepFacts, DecisionState, ManagementMemory};
 use crate::kernel::{KernelConfig, KernelError, StepWork};
 
-/// Held inventory of the joint line: `(symbol, side, leg at the average, E_rt)`.
-type HeldLeg = (Symbol, Side, PositionLeg, Px);
-
-/// Joint same-symbol liquidation line of `allocate` (held inventory + admitted + candidate).
+/// Joint same-symbol liquidation line of `allocate`: held inventory + every working leg that can
+/// still fill (D-86 ⑤, `siblings::read_working_leg`; an unreadable one refuses the side) +
+/// admitted + candidate, at the outermost E (`siblings::is_side_joint_admissible`: when the joint
+/// spans two or more campaigns it must also be feasible at the highest granted L* of its legs; a
+/// single campaign keeps the v63 check, some L ≥ 1 feasible).
 fn build_joint_check<'c>(
     config: &'c KernelConfig,
     state: &DecisionState,
     by_hash: &'c BTreeMap<Digest32, &'c EntryCandidate>,
 ) -> impl Fn(&[&AllocationCandidate], &AllocationCandidate) -> bool + 'c {
-    let held: Vec<HeldLeg> = state
-        .campaigns
-        .values()
-        .filter(|c| c.inventory().0 > 0)
-        .filter_map(|c| {
-            let avg = c.ledger.open_average().ok().flatten()?;
-            let stop = c.protection.map(|p| p.realtime_stop.px)?;
-            let leg = PositionLeg {
-                px: avg,
-                qty: c.inventory(),
-            };
-            Some((c.symbol, c.side, leg, stop))
-        })
-        .collect();
+    // Held inventory at its open cost basis with E_rt and the campaign's highest granted L*
+    // (`siblings::read_inventory_legs`); an inventory that cannot be read (no basis, no
+    // protection) refuses its side (v63 left it out of the line).
+    let mut held: BTreeMap<(Symbol, Side), Option<Vec<JointLeg>>> = BTreeMap::new();
+    for c in state.campaigns.values().filter(|c| c.inventory().0 > 0) {
+        held.entry((c.symbol, c.side))
+            .or_insert_with(|| read_inventory_legs(state, c.symbol, c.side).ok());
+    }
+    let working = read_side_working_legs(state);
     move |admitted: &[&AllocationCandidate], candidate: &AllocationCandidate| {
         let (symbol, side) = (candidate.request.symbol, candidate.request.side);
-        let mut legs: Vec<PositionLeg> = Vec::new();
-        let mut lines: Vec<Px> = Vec::new();
-        for (s, sd, leg, stop) in &held {
-            if *s == symbol && *sd == side {
-                legs.push(*leg);
-                lines.push(*stop);
-            }
+        let mut legs: Vec<JointLeg> = match working.get(&(symbol, side)) {
+            Some(Some(legs)) => legs.clone(),
+            Some(None) => return false,
+            None => Vec::new(),
+        };
+        match held.get(&(symbol, side)) {
+            Some(Some(inventory)) => legs.extend(inventory.iter().copied()),
+            Some(None) => return false,
+            None => {}
         }
         for other in admitted.iter().chain(std::iter::once(&candidate)) {
             if other.request.symbol == symbol && other.request.side == side {
-                legs.push(PositionLeg {
-                    px: other.request.limit_px,
+                let Some(facts) = by_hash.get(&other.request.intent_hash) else {
+                    return false;
+                };
+                legs.push(JointLeg {
+                    campaign_id: other.request.campaign_id,
                     qty: other.qty,
+                    cost: Money::notional(other.request.limit_px, other.qty),
+                    emergency: other.request.emergency_px,
+                    leverage: facts.leverage,
                 });
-                lines.push(other.request.emergency_px);
             }
         }
-        let (Ok(position), Some(emergency), Some(facts), Some(spec)) = (
-            IsolatedPosition::from_legs(side, &legs),
-            resolve_outermost_emergency(side, &lines),
-            by_hash.get(&candidate.request.intent_hash),
-            config.specs.get(&symbol),
-        ) else {
+        let Some(facts) = by_hash.get(&candidate.request.intent_hash) else {
             return false;
         };
-        matches!(
-            evaluate_feasibility(&FeasibilityInput {
-                position,
-                emergency,
-                stress_slip: facts.terms.slip,
-                a_s: facts.a_s,
-                fees: config.policies.scenario.fees,
-                spec,
-                table: &config.mmr,
-                policy: &config.policies.risk,
-            }),
-            Ok(FeasibilityVerdict::Feasible(_))
-        )
+        is_side_joint_admissible(config, symbol, side, &legs, (facts.terms.slip, facts.a_s))
     }
+}
+
+/// D-86 ⑤: the working legs that can still fill per `(symbol, side)`; `None` = a leg of that side
+/// could not be read (the side's joint is refused).
+fn read_side_working_legs(
+    state: &DecisionState,
+) -> BTreeMap<(Symbol, Side), Option<Vec<JointLeg>>> {
+    let mut working: BTreeMap<(Symbol, Side), Option<Vec<JointLeg>>> = BTreeMap::new();
+    for order in state.orders.values() {
+        let slot = working
+            .entry((order.symbol, order.order.side()))
+            .or_insert_with(|| Some(Vec::new()));
+        match read_working_leg(state, order) {
+            Ok(Some(leg)) => {
+                if let Some(legs) = slot {
+                    legs.push(leg);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => *slot = None,
+        }
+    }
+    working
 }
 
 impl StepCampaign<'_> {
@@ -118,14 +128,26 @@ impl StepCampaign<'_> {
             capital_refusal = capital_refusal.or(commitment::refusal(campaign));
         }
         let mut eligible = Vec::new();
-        // D-58 ①: the first NEW campaign of this step per (symbol, side) that `allocate` admits
-        // (v61 review #7c: a candidate losing allocation does not block another).
-        let mut claimed: BTreeMap<(Symbol, Side), CampaignId> = BTreeMap::new();
+        // D-86: the NEW campaigns of this step per (symbol, side) that `allocate` admits and that
+        // were approved, in admission order (v61 review #7c: a candidate losing allocation does
+        // not claim); the ③ cap in money at this step's Equity_snapshot.
+        let mut claimed: SideClaims = BTreeMap::new();
+        let pending_risk_cap = match self.config.policies.entry.side_slot {
+            Some(slot) => Some(
+                crate::kernel::level_ban::compute_pending_risk_cap(
+                    &slot,
+                    equity,
+                    self.config.policies.risk.r_fraction,
+                )
+                .map_err(campaign_error)?,
+            ),
+            None => None,
+        };
         for candidate in candidates {
             let reason = if let Some(refusal) = capital_refusal {
                 Some(refusal.code().to_owned())
             } else if let Some(reason) =
-                self.assess_new_campaign(state, &candidate, &BTreeMap::new())
+                self.assess_new_campaign(state, &candidate, &BTreeMap::new(), pending_risk_cap)
             {
                 Some(reason.to_owned())
             } else if let Err(reason) = self.validate_exchange_candidate(&candidate) {
@@ -213,7 +235,9 @@ impl StepCampaign<'_> {
                     );
                 }
                 AllocationVerdict::Admitted => {
-                    if let Some(reason) = self.assess_new_campaign(state, candidate, &claimed) {
+                    if let Some(reason) =
+                        self.assess_new_campaign(state, candidate, &claimed, pending_risk_cap)
+                    {
                         self.bump_drop("approval", reason);
                         self.record_leg_judgment(
                             candidate.ladder,
@@ -225,7 +249,12 @@ impl StepCampaign<'_> {
                     if let Some(entry) = self.reserve_and_approve(state, candidate, work)? {
                         claimed
                             .entry((candidate.card.symbol, candidate.card.side))
-                            .or_insert(candidate.request.campaign_id);
+                            .or_default()
+                            .entry(candidate.request.campaign_id)
+                            .or_insert(SideClaim {
+                                r0_plan: candidate.r0_plan,
+                                zone: crate::kernel::level_ban::read_card_zone(&candidate.card),
+                            });
                         approved.push(entry);
                     }
                 }
@@ -234,12 +263,13 @@ impl StepCampaign<'_> {
         Ok(approved)
     }
 
-    /// D-58 (`crate::kernel::level_ban::assess_new_campaign`) for one candidate.
+    /// D-58 ② · D-86 (`crate::kernel::level_ban::assess_new_campaign`) for one candidate.
     fn assess_new_campaign(
         &self,
         state: &DecisionState,
         candidate: &EntryCandidate,
-        claimed: &BTreeMap<(Symbol, Side), CampaignId>,
+        claimed: &SideClaims,
+        pending_risk_cap: Option<Money>,
     ) -> Option<&'static str> {
         crate::kernel::level_ban::assess_new_campaign(
             state,
@@ -249,8 +279,11 @@ impl StepCampaign<'_> {
                 symbol: candidate.card.symbol,
                 side: candidate.card.side,
                 level_id: candidate.card.view_id.level_id,
+                zone: crate::kernel::level_ban::read_card_zone(&candidate.card),
+                r0_plan: Some(candidate.r0_plan),
             },
             claimed,
+            pending_risk_cap,
         )
     }
 

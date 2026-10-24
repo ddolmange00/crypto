@@ -1,7 +1,9 @@
 //! CONFIRMATION and CONVICTION qualifiers and the invalidation-first rule (SC-CORE 진입 단계 × 카드
 //! CONFIRMATION · CONVICTION rows; 상태 3축 표 TRIGGERED row; T11).
 use crypto_domain::bar::Bar;
-use crypto_domain::level::{ApproachSide, HeldShape, LevelEvent, LevelEventKind};
+use crypto_domain::level::{ApproachSide, HeldShape, LevelEvent, LevelEventKind, LsmPhase};
+use crypto_domain::num::Px;
+use crypto_domain::time::Tf;
 use crypto_domain::scenario::{Branch, EntryStage};
 use crypto_domain::symbol::Side;
 use crypto_domain::trigger::{TriggerEvent, TriggerEventKind};
@@ -10,7 +12,8 @@ use crypto_map::producers::pivots::{ConfirmedPivot, compute_confirmed_pivots};
 
 use super::series::{Lineage, build_trigger_event, compute_time_box_end, wide};
 use super::{
-    CardContext, EntryRules, Found, NoTrigger, StageInputs, TriggerError, TriggerHit, input_error,
+    CardContext, EntryRules, FeedStatus, Found, NoTrigger, StageInputs, TriggerBar, TriggerError,
+    TriggerHit, input_error,
 };
 
 /// CONFIRMATION = the card's TRIGGERED `LevelEvent`: SB · RF on HELD ∨ BREAK_FAIL, RB · SX on
@@ -21,6 +24,9 @@ pub(super) fn qualify_confirmation(
     policy: &EntryRules<'_>,
 ) -> Result<Found, TriggerError> {
     let Some(level_event) = inputs.triggered_by else {
+        if policy.entry.confirmation_sub_tf {
+            return qualify_sub_tf_confirmation(ctx, inputs, policy);
+        }
         return Ok(Err(NoTrigger::NotTriggered));
     };
     if level_event.track_id != ctx.track_id || level_event.stf != ctx.stf {
@@ -52,12 +58,101 @@ pub(super) fn qualify_confirmation(
         level_event.available_at,
         policy.entry.stage_time_box_stf_bars,
     )?;
+    // D-96 ⓑ: the sTF bar the TRIGGERED event closed (the confirmation bar).
+    let retrace_px = inputs
+        .feed
+        .stf
+        .bars
+        .iter()
+        .find(|item| item.bar.close_time().ok() == Some(level_event.bar_ref.close_time))
+        .map(|item| compute_bar_middle(&item.bar))
+        .transpose()?;
     Ok(Ok(TriggerHit {
         stage: EntryStage::Confirmation,
         event,
         valid_until: Some(valid_until),
         degraded: false,
+        retrace_px,
     }))
+}
+
+/// D-96 ⓐ lower TF of a card sTF: 15m cards read 5m, 1H · 4H cards read 15m.
+fn read_sub_tf(stf: Tf) -> Tf {
+    if stf == Tf::M15 { Tf::M5 } else { Tf::M15 }
+}
+
+/// D-96 ⓐ: a rejection card (SB · RF) in TESTING qualifies CONFIRMATION on its lower TF when two
+/// consecutive confirmed lower-TF bars of the episode both close beyond the zone on the entry
+/// side (long `c > hi`, short `c < lo`). The event is a fresh hold: the latest two confirmed bars
+/// are beyond and the bar before them (inside the episode) is not — one event per excursion, read
+/// at the close that completes it (the first pair of the episode was usually long expired by the
+/// time CONFIRMATION was the next stage, 2026-10-21 replay). Time box 1 sTF bar from that close.
+fn qualify_sub_tf_confirmation(
+    ctx: &CardContext,
+    inputs: &StageInputs<'_>,
+    policy: &EntryRules<'_>,
+) -> Result<Found, TriggerError> {
+    if ctx.kind.branch() != Branch::Rejection || ctx.phase != LsmPhase::Testing {
+        return Ok(Err(NoTrigger::NotTriggered));
+    }
+    let tf = read_sub_tf(ctx.stf);
+    let feed = if tf == Tf::M5 {
+        inputs.feed.m5
+    } else {
+        inputs.feed.m15
+    };
+    if feed.status == FeedStatus::Missing {
+        return Ok(Err(NoTrigger::NotTriggered));
+    }
+    let beyond = |item: &TriggerBar| match ctx.side() {
+        Side::Long => item.bar.close > ctx.geometry.hi,
+        Side::Short => item.bar.close < ctx.geometry.lo,
+    };
+    let mut episode = Vec::new();
+    for item in feed.bars {
+        if item.available_at > inputs.decision_at {
+            break;
+        }
+        if item.bar.close_time()? > ctx.episode_start {
+            episode.push(item);
+        }
+    }
+    let n = episode.len();
+    let fresh = n >= 2
+        && beyond(episode[n - 2])
+        && beyond(episode[n - 1])
+        && (n == 2 || !beyond(episode[n - 3]));
+    if !fresh {
+        return Ok(Err(NoTrigger::NotTriggered));
+    }
+    let confirm = episode[n - 1];
+    let event = build_trigger_event(
+        ctx,
+        TriggerEventKind::Depart,
+        confirm.bar.bar_ref()?,
+        confirm.available_at,
+        Lineage::read_card(ctx),
+    )?;
+    let valid_until = compute_time_box_end(
+        ctx.stf,
+        confirm.available_at,
+        policy.entry.stage_time_box_stf_bars,
+    )?;
+    Ok(Ok(TriggerHit {
+        stage: EntryStage::Confirmation,
+        event,
+        valid_until: Some(valid_until),
+        degraded: false,
+        retrace_px: Some(compute_bar_middle(&confirm.bar)?),
+    }))
+}
+
+/// `(high + low) / 2` of a bar, floored to the e8 unit (the intent aligns it to the tick).
+fn compute_bar_middle(bar: &Bar) -> Result<Px, TriggerError> {
+    let sum = i128::from(bar.high.0) + i128::from(bar.low.0);
+    i64::try_from(sum / 2)
+        .map(Px)
+        .map_err(|_| input_error("bar middle fits Px"))
 }
 
 /// Grammar name of a TRIGGERED `LevelEvent` (PB-CORE table): `LEVEL_HELD{REJECT}` → REJECT,
@@ -128,6 +223,7 @@ pub(super) fn qualify_conviction(
         event,
         valid_until: Some(valid_until),
         degraded: false,
+        retrace_px: Some(compute_bar_middle(&confirm.bar)?),
     }))
 }
 

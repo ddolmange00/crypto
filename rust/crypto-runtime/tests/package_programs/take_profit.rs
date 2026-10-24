@@ -105,7 +105,8 @@ fn exercise_tactical_on(
     });
     let protection = c.protection.ok_or("protection")?;
     let expected = match alignment {
-        Alignment::With => 8_000_000,
+        // D-92 (engine v64): WITH runner 0.75 → TACTICAL 0.2 × 0.25 (v63: 0.2 × 0.4).
+        Alignment::With => 5_000_000,
         Alignment::Neutral => 12_000_000,
         Alignment::Against => 20_000_000,
     };

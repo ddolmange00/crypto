@@ -350,8 +350,9 @@ impl StepCampaign<'_> {
             }
         };
         let layer_id = LayerId(PYRAMID_LAYER_BASE + u64::from(order.layer));
-        let r_filled = c.budget.r_filled().0.max(1);
-        let share = (order.layer_cap.0.max(1) * i128::from(E8) / r_filled).clamp(1, i128::from(E8));
+        // The layer's share of its cap base (`R_filled` ≤ v63, `R0_plan` D-91): 0.5 · 0.5^(n−1).
+        let base = c.budget.pyramid_cap_base().0.max(1);
+        let share = (order.layer_cap.0.max(1) * i128::from(E8) / base).clamp(1, i128::from(E8));
         let request = CapitalRequest::try_from(CapitalRequestFields {
             campaign_id: c.campaign_id,
             layer_id,

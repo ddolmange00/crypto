@@ -37,7 +37,7 @@ use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, MapBiasSource, Rank};
 use crypto_map::targets::{FirstTarget, TargetGeometry};
 
-pub use policy::{MAX_SCOUT_LEGS, ScenarioPolicy, ScoutLadder};
+pub use policy::{MAX_SCOUT_LEGS, RoomFloorMode, ScenarioPolicy, ScoutLadder};
 
 use crate::risk_geometry::{CostTerms, RoomVerdict, compute_a_buffer};
 use crate::room_gate::evaluate_card_gate;

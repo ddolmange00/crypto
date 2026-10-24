@@ -36,10 +36,10 @@ fn bundle(id: &str) -> Fallible<CompiledBundle> {
     ))?)?;
     let source = match id {
         "MAJOR_REJECTION" => {
-            include_str!("../../../strategies/packages/MAJOR_REJECTION/1.0.16/bundle.toml")
+            include_str!("../../../strategies/packages/MAJOR_REJECTION/1.0.17/bundle.toml")
         }
         "MAJOR_ACCEPTANCE" => {
-            include_str!("../../../strategies/packages/MAJOR_ACCEPTANCE/1.0.16/bundle.toml")
+            include_str!("../../../strategies/packages/MAJOR_ACCEPTANCE/1.0.17/bundle.toml")
         }
         _ => return Err("unknown authored bundle".into()),
     };

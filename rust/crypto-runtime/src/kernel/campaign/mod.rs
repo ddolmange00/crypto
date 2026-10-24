@@ -17,6 +17,7 @@ pub mod booking;
 pub mod effects;
 pub mod entry;
 pub mod manage;
+pub mod siblings;
 
 /// Drops of the step by funnel stage and reason (C80-08).
 pub type StepDrops = BTreeMap<(String, String), u64>;
@@ -268,9 +269,11 @@ impl<'c> StepCampaign<'c> {
                     self.bump_drop("trigger", &format!("MANAGE_INCREASE_BLOCKED:{blocks}"));
                     continue;
                 }
-                // E-4 (2026-10-14 pre-shadow review): D-58 refuses a NEW campaign here, before its
-                // trigger is consumed or its SCOUT armed (as D-61 above); refused at approval, the
-                // episode's SCOUT could not arm again. The approval keeps the same-step claims.
+                // E-4 (2026-10-14 pre-shadow review): D-58 · D-86 refuse a NEW campaign here,
+                // before its trigger is consumed or its SCOUT armed (as D-61 above); refused at
+                // approval, the episode's SCOUT could not arm again. The approval keeps the
+                // same-step claims and adds D-86 ③ (the campaign's R0_plan is known only after
+                // sizing).
                 if let Some(book) = lane
                     .book()
                     .read_card(card_id)
@@ -283,8 +286,11 @@ impl<'c> StepCampaign<'c> {
                             symbol: book.card.symbol,
                             side: book.card.side,
                             level_id: book.card.view_id.level_id,
+                            zone: crate::kernel::level_ban::read_card_zone(book.card),
+                            r0_plan: None,
                         },
                         &BTreeMap::new(),
+                        None,
                     )
                 {
                     self.bump_drop("trigger", reason);

@@ -633,7 +633,8 @@ impl crypto_scenario::book::CardPackageSelector for FixturePackages {
     ) -> Result<crypto_scenario::bundle::source::ScenarioLimits, BookError> {
         Ok(crypto_scenario::bundle::source::ScenarioLimits {
             min_room_r: crypto_scenario::recipe::decimal::DecimalText { e8: 0 },
-            max_ttl_bars: u32::MAX,
+            max_ttl_bars: Some(u32::MAX),
+            max_ttl_hours: None,
             target: Default::default(),
         })
     }
@@ -660,7 +661,8 @@ impl crypto_scenario::book::CardPackageSelector for FixturePackages {
             binding: Some(crypto_scenario::book::CardPackageBinding {
                 limits: crypto_scenario::bundle::source::ScenarioLimits {
                     min_room_r: crypto_scenario::recipe::decimal::DecimalText { e8: 0 },
-                    max_ttl_bars: u32::MAX,
+                    max_ttl_bars: Some(u32::MAX),
+                    max_ttl_hours: None,
                     target: Default::default(),
                 },
                 pin: PackagePin {

@@ -729,9 +729,31 @@
         "limits": {
           "type": "object",
           "additionalProperties": false,
+          "description": "Schema minor revision 1.1 (D-89, engine v64): exactly one of max_ttl_bars (the same bar count on every scenario TF) and max_ttl_hours (floor(hours x 60 / TF minutes) bars on the card's TF, clamped by the common TTL). Bundles declaring max_ttl_bars only are unchanged.",
           "required": [
-            "min_room_r",
-            "max_ttl_bars"
+            "min_room_r"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "max_ttl_bars"
+              ],
+              "not": {
+                "required": [
+                  "max_ttl_hours"
+                ]
+              }
+            },
+            {
+              "required": [
+                "max_ttl_hours"
+              ],
+              "not": {
+                "required": [
+                  "max_ttl_bars"
+                ]
+              }
+            }
           ],
           "properties": {
             "min_room_r": {
@@ -739,6 +761,11 @@
               "pattern": "^-?[0-9]+(?:\\.[0-9]{1,8})?$"
             },
             "max_ttl_bars": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "max_ttl_hours": {
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295

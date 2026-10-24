@@ -16,7 +16,10 @@ use crypto_map::targets::{
 use super::evidence::{CardEvidenceKey, build_card_evidence};
 use super::input::{FunnelRecord, RevisionRecord, StfStep, SymbolStep, WhyNot};
 use super::package_create::{PackageFrame, select_card_package};
-use super::pricing::{Pricing, Reprice, compute_pricing, frozen_anchor, read_sweep, view_anchor};
+use super::pricing::{
+    Pricing, Reprice, compute_pricing, frozen_anchor, read_package_room_floor, read_sweep,
+    view_anchor,
+};
 use super::{BookCard, BookError, ScenarioBook, StepContext, input_error};
 use crate::arbitrate::is_campaign_live;
 use crate::arbitrate::{Absorber, DedupeKey, dedupe_key, evaluate_confirm_evidence};
@@ -362,7 +365,16 @@ impl ScenarioBook {
                 Self::reject(ctx, event, symbol, kind, reason, Some(gate.reading))
             }
             CardBuild::Created { card, gate } => {
-                if i128::from(card.net_room_r.0) < binding.limits.min_room_r.e8 {
+                // D-60 ② · D-88: the package floor joins the alignment row by the one rule the
+                // kernel's intent and stage re-gates use (`package_gate_thresholds`).
+                let package_room = ctx
+                    .policy
+                    .package_gate_thresholds(
+                        card.alignment,
+                        Some(read_package_room_floor(&binding.limits)?),
+                    )
+                    .room_min_r;
+                if card.net_room_r < package_room {
                     return Self::reject(
                         ctx,
                         event,
@@ -400,7 +412,12 @@ impl ScenarioBook {
                     );
                 }
                 fields.stages = plan.iter().map(|entry| entry.stage).collect();
-                fields.ttl_bars = fields.ttl_bars.min(binding.limits.max_ttl_bars);
+                // D-89: a bars cap is the same count on every TF; an hours cap converts per TF.
+                let ttl_cap = binding
+                    .limits
+                    .compute_ttl_cap_bars(fields.scenario_tf)
+                    .ok_or(input_error("package TTL limit is unreadable"))?;
+                fields.ttl_bars = fields.ttl_bars.min(ttl_cap);
                 let card = ScenarioCard::try_from(fields)?;
                 let anchor = seed.anchor;
                 let created = self.insert_created(

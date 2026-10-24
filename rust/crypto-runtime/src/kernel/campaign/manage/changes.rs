@@ -103,6 +103,7 @@ impl StepCampaign<'_> {
                 if c.opened_at.is_some() {
                     effects.push(super::ManageEffect::CancelIncreases {
                         campaign_id: c.campaign_id,
+                        source: "SCENARIO_BASIS_REVISED".to_string(),
                     });
                     blocked.insert(c.card_id, "SCENARIO_BASIS_REVISED".into());
                 }
@@ -339,6 +340,7 @@ impl StepCampaign<'_> {
                     pending.payload.scenario_change_revision = Some(record.revision.to);
                     effects.push(super::ManageEffect::CancelIncreases {
                         campaign_id: pending.request.campaign_id,
+                        source: "SCENARIO_MANAGEMENT_REVISED".to_string(),
                     });
                     blocked_cards.insert(
                         pending.request.entry_card_pin.card_id,

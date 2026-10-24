@@ -122,6 +122,22 @@ pub enum EntryPriceRule {
     TriggerClose,
 }
 
+/// `scenario.room_floor_mode`: how the pinned package's `min_room_r` floor joins the alignment row
+/// `card.room_min_r` (D-60 ② · D-88). One rule for the card's creation, its repricing, the entry
+/// intent, every stage re-gate and the touch re-peg ([`ScenarioPolicy::package_gate_thresholds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RoomFloorMode {
+    /// Engine v61..v63 (D-60 ②): `max(row, floor)` — a 1.2 package floor covers the WITH 0.8 and
+    /// NEUTRAL 1.0 rows, so the D-43 alignment dial acts on AGAINST only.
+    MaxOfRowAndFloor,
+    /// Engine v64 (D-88): `floor × row[alignment] / row[NEUTRAL]` (the D-43 ratios WITH 0.8 ·
+    /// NEUTRAL 1.0 · AGAINST 1.2 → MAJOR/SHORT 0.96 · 1.2 · 1.44), rounded up, and never below
+    /// the row itself (a package tightens, never relaxes, the common gate). The win-rate side of
+    /// a smaller WITH room is the entry score's job (D-54 expected R ≥ 0), not a second room cut.
+    AlignmentScaled,
+}
+
 /// Most SCOUT ladder legs `card.scout_ladder` may declare (D-53: upper · middle · lower part of the
 /// zone).
 pub const MAX_SCOUT_LEGS: usize = 3;
@@ -148,10 +164,22 @@ impl ScoutLadder {
     };
 
     /// 30 / 30 / 40 `# unverified initial` (실전 관행 1:2:2 계열, stockbot STR-32;
-    /// `session_20261013_pro_pipeline_v60.md` §7-2).
+    /// `session_20261013_pro_pipeline_v60.md` §7-2). The engine v60..v63 arm; the policy hash
+    /// leaves the field out at this value, so those arms keep their bytes.
     pub const INITIAL: ScoutLadder = ScoutLadder {
         legs: 3,
         weights: [hundredths(30), hundredths(30), hundredths(40)],
+    };
+
+    /// D-90 (engine v64, 정민님 2026-10-20 "권장대로"): 50 / 25 / 25 `# unverified initial` — leg 1
+    /// = R0 × s_SCOUT 0.40 × 0.50 = 20 % of R0 (12 % under [`Self::INITIAL`]). Limit-order adverse
+    /// selection (Linnainmaa 2010 *J. Finance*; Harris 2003 ch. 14): the deep legs fill on the
+    /// trades that run to E, the winners fill leg 1 only (measured first-fill risk / R0 median
+    /// 0.28, v60 replay). The per-leg E-loss rule is unchanged, so all legs filled still lose at
+    /// most R0 × s_SCOUT at E.
+    pub const V64: ScoutLadder = ScoutLadder {
+        legs: 3,
+        weights: [hundredths(50), hundredths(25), hundredths(25)],
     };
 
     /// The shares of the legs in force, leg 1 first.
@@ -242,9 +270,11 @@ pub struct ScenarioPolicy {
     pub rank_mult_primary: Rate,
     /// `risk.rank_mult` SECONDARY 0.7 (구 PARAM-00).
     pub rank_mult_secondary: Rate,
-    /// `mgmt.runner_fraction` WITH 0.6 · NEUTRAL 0.4 · AGAINST 0 (구 PARAM-00; AGAINST = T1 전량,
-    /// T37; 절제 ⑤ ⑬). The single declaration of the key: the card target plan reads it here and
-    /// campaign management receives the pinned table (`crypto_campaign::manage::TargetFacts`).
+    /// `mgmt.runner_fraction` WITH 0.75 · NEUTRAL 0.4 · AGAINST 0 (구 PARAM-00; AGAINST = T1 전량,
+    /// T37; 절제 ⑤ ⑬; WITH 0.6 → 0.75 = D-92, engine v64; 0.6 = the v63 arm
+    /// [`Self::before_v64`]). The single declaration of the key: the card target plan reads it
+    /// here and campaign management receives the pinned table
+    /// (`crypto_campaign::manage::TargetFacts`).
     pub runner_fraction: AlignmentTable<Rate>,
     /// `cost.expected_hold_bars` 1H 12 · 4H 18 sTF bars (v3.1 설계 contract안) · 15m 12
     /// ([`M15_EXPECTED_HOLD_BARS`], D-50).
@@ -271,9 +301,10 @@ pub struct ScenarioPolicy {
     /// `card.anchor_rule` touched view (D-47; arm: v59 nearest blocking view).
     #[serde(skip_serializing_if = "AnchorRule::is_default")]
     pub anchor_rule: AnchorRule,
-    /// `card.scout_ladder` 30/30/40 (D-53, engine v60·v61 default; arm: v59
-    /// [`ScoutLadder::SINGLE`]). Read by the kernel's SCOUT post (`crate::intent::
-    /// build_scout_ladder`) and its per-leg sizing; left out of the config hash at its default.
+    /// `card.scout_ladder` 50/25/25 (D-90, engine v64 [`ScoutLadder::V64`]; arms: v60..v63
+    /// 30/30/40 [`ScoutLadder::INITIAL`], v59 [`ScoutLadder::SINGLE`]). Read by the kernel's SCOUT
+    /// post (`crate::intent::build_scout_ladder`) and its per-leg sizing; left out of the config
+    /// hash at the v60..v63 value.
     #[serde(skip_serializing_if = "ScoutLadder::is_default")]
     pub scout_ladder: ScoutLadder,
     /// `card.anchor_strength` (D-66, `# unverified initial`): a new card pins its anchor view's
@@ -289,10 +320,26 @@ pub struct ScenarioPolicy {
     /// out of the config hash while off.
     #[serde(skip_serializing_if = "is_scout_ttl_from_fill_off")]
     pub scout_ttl_from_fill: bool,
+    /// `scenario.room_floor_mode` ([`RoomFloorMode`]; D-88, engine v64 `AlignmentScaled`). Left
+    /// out of the config hash at the v61..v63 `MaxOfRowAndFloor`, so those arms keep their bytes.
+    #[serde(skip_serializing_if = "is_room_floor_mode_v63")]
+    pub room_floor_mode: RoomFloorMode,
+    /// `risk.alignment_mult` NEUTRAL when the entry score tier is mid or higher (D-94, engine v64,
+    /// `# unverified initial` 1.0; `SizeTier` Base · High · Top = expected R ≥
+    /// `ScorePolicy::low_tier_r` 0.10): the score already gave the card its evidence, so the 0.7
+    /// cut would stack. A low-tier NEUTRAL card keeps `alignment_mult.neutral` 0.7 (the one
+    /// measurement, v60 NEUTRAL 38 trades −$195, points the other way). `None` = the earlier arms
+    /// (NEUTRAL reads 0.7 at every tier; left out of the config hash).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alignment_mult_neutral_scored: Option<Rate>,
 }
 
 fn is_scout_ttl_from_fill_off(on: &bool) -> bool {
     !*on
+}
+
+fn is_room_floor_mode_v63(mode: &RoomFloorMode) -> bool {
+    *mode == RoomFloorMode::MaxOfRowAndFloor
 }
 
 /// Default-off ablation switches (② ⑱) are left out of the config hash at their default
@@ -364,8 +411,22 @@ impl ScenarioPolicy {
                 policy
             }
             Some(n) if n < 63 => Self::before_v63(),
+            Some(n) if n < 64 => Self::before_v64(),
             _ => Self::v3_initial(),
         }
+    }
+
+    /// The common policy packages of engine v63 were frozen against (D-88 · D-90 · D-92 · D-94
+    /// off): `max(row, floor)` room rule, SCOUT ladder 30/30/40, WITH runner 0.6, NEUTRAL size
+    /// 0.7 at every score tier. Byte-identical to the v63 `v3_initial` (every new field is left
+    /// out of the hash at these values), so archived v63 bundles verify unchanged.
+    pub const fn before_v64() -> Self {
+        let mut policy = Self::v3_initial();
+        policy.room_floor_mode = RoomFloorMode::MaxOfRowAndFloor;
+        policy.scout_ladder = ScoutLadder::INITIAL;
+        policy.runner_fraction.with = hundredths(60);
+        policy.alignment_mult_neutral_scored = None;
+        policy
     }
 
     /// The §12 initial values with the v57 emergency margin (`mgmt.emergency_m` 0.5): the book
@@ -382,7 +443,7 @@ impl ScenarioPolicy {
     /// (`scout_ttl_from_fill` off, D-80); only archived bundle verification reads it (the bundle
     /// common policy hash covers this struct, so its v3_initial bytes moved with engine v63).
     pub const fn before_v63() -> Self {
-        let mut policy = Self::v3_initial();
+        let mut policy = Self::before_v64();
         policy.rank_mult_secondary = hundredths(70);
         policy.scout_ttl_from_fill = false;
         policy
@@ -428,8 +489,11 @@ impl ScenarioPolicy {
             // D-2 ⓒ (2026-10-14 pre-shadow review): rank acts through SCOUT permission only; the
             // 0.7 size multiplier stacked a fourth cut on SECONDARY cards. 0.7 = the v62 arm.
             rank_mult_secondary: hundredths(100),
+            // D-92 (engine v64) `# unverified initial`: WITH 0.75 — crypto time-series momentum
+            // (Moskowitz-Ooi-Pedersen 2012 *JFE*; Liu-Tsyvinski 2021 *RFS*) and the disposition
+            // effect (Shefrin-Statman 1985; Odean 1998); 0.25 stays the T1 take (Osler 2003).
             runner_fraction: AlignmentTable {
-                with: hundredths(60),
+                with: hundredths(75),
                 neutral: hundredths(40),
                 against: hundredths(0),
             },
@@ -444,9 +508,51 @@ impl ScenarioPolicy {
             range_rejection_rank: Rank::Primary,
             entry_price: EntryPriceRule::ZoneCap,
             anchor_rule: AnchorRule::TouchedView,
-            scout_ladder: ScoutLadder::INITIAL,
+            scout_ladder: ScoutLadder::V64,
             anchor_strength: true,
             scout_ttl_from_fill: true,
+            room_floor_mode: RoomFloorMode::AlignmentScaled,
+            alignment_mult_neutral_scored: Some(hundredths(100)),
+        }
+    }
+
+    /// The room-gate thresholds of a card pinned to a package with room floor `package_floor`
+    /// ([`RoomFloorMode`]; `None` = no package: the row alone). The single computation read by
+    /// the card's creation and repricing (`book`), the kernel's entry intent, every stage re-gate
+    /// and the touch re-peg (D-60 ② "the same threshold").
+    pub fn package_gate_thresholds(
+        &self,
+        alignment: Alignment,
+        package_floor: Option<Rate>,
+    ) -> GateThresholds {
+        let mut thresholds = self.gate_thresholds(alignment);
+        let Some(floor) = package_floor else {
+            return thresholds;
+        };
+        let applied = match self.room_floor_mode {
+            RoomFloorMode::MaxOfRowAndFloor => floor,
+            RoomFloorMode::AlignmentScaled => {
+                // `floor × row / row_NEUTRAL`, ceil (a threshold never loosens by rounding);
+                // `validate` keeps every row > 0 and ≤ 10, so the product fits i128.
+                let row = i128::from(self.room_min_r.read(alignment).0);
+                let numerator = i128::from(floor.0) * row;
+                let neutral = i128::from(self.room_min_r.neutral.0).max(1);
+                let scaled = numerator.div_euclid(neutral)
+                    + i128::from(numerator.rem_euclid(neutral) != 0);
+                Rate(i64::try_from(scaled).unwrap_or(i64::MAX))
+            }
+        };
+        thresholds.room_min_r = thresholds.room_min_r.max(applied);
+        thresholds
+    }
+
+    /// `m_align` of an entry (RISK-00 1): the alignment row, except a NEUTRAL entry whose score
+    /// tier is mid or higher reads [`Self::alignment_mult_neutral_scored`] when set (D-94).
+    /// `score_low` = the entry's tier is `SizeTier::Low` (expected R < `low_tier_r`).
+    pub fn read_alignment_mult(&self, alignment: Alignment, score_low: bool) -> Rate {
+        match (alignment, self.alignment_mult_neutral_scored) {
+            (Alignment::Neutral, Some(scored)) if !score_low => scored,
+            _ => self.alignment_mult.read(alignment),
         }
     }
 
@@ -504,7 +610,9 @@ impl ScenarioPolicy {
             self.rank_mult_secondary,
         ];
         let m = self.alignment_mult;
-        let table_values = [m.with, m.neutral, m.against];
+        let table_values = [m.with, m.neutral, m.against]
+            .into_iter()
+            .chain(self.alignment_mult_neutral_scored);
         if !fractions
             .into_iter()
             .chain(table_values)

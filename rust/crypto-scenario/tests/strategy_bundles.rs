@@ -272,7 +272,7 @@ fn unsupported_versions_changed_references_and_loosened_bounds_are_refused() -> 
     );
     assert!(
         compile_changed(|source| {
-            source.scenario.limits.max_ttl_bars = 25;
+            source.scenario.limits.max_ttl_bars = Some(25);
         })
         .is_err()
     );
@@ -384,7 +384,7 @@ fn canonical_tampered_ir_and_duplicate_id_version_are_not_admitted() -> Fallible
     let mut catalog = BundleCatalog::default();
     catalog.insert(bundle)?;
     let changed = compile_changed(|source| {
-        source.scenario.limits.max_ttl_bars = 23;
+        source.scenario.limits.max_ttl_bars = Some(23);
     })?;
     assert!(catalog.insert(changed).is_err());
     assert_eq!(catalog.len(), 1);
@@ -463,5 +463,88 @@ fn schema_roots_match_complete_contracts_and_common_policy_changes_cannot_reuse_
         })
         .is_err()
     );
+    Ok(())
+}
+
+/// D-89: exactly one TTL unit — both or neither is refused; an hours cap of 0, or one that leaves a
+/// scope TF without a whole bar (REFERENCE_A scopes H1 · H4: 3 h = 0 H4 bars), is refused; 12 h
+/// compiles and keeps `max_ttl_bars` out of the declaration.
+#[test]
+fn d89_ttl_hours_and_bars_are_exclusive_and_hours_cover_every_scope_tf() -> Fallible<()> {
+    assert!(
+        compile_changed(|source| {
+            source.scenario.limits.max_ttl_hours = Some(12);
+        })
+        .is_err()
+    );
+    assert!(
+        compile_changed(|source| {
+            source.scenario.limits.max_ttl_bars = None;
+        })
+        .is_err()
+    );
+    for hours in [0, 3] {
+        assert!(
+            compile_changed(|source| {
+                source.scenario.limits.max_ttl_bars = None;
+                source.scenario.limits.max_ttl_hours = Some(hours);
+            })
+            .is_err(),
+            "{hours} h"
+        );
+    }
+    let hours = compile_changed(|source| {
+        source.scenario.limits.max_ttl_bars = None;
+        source.scenario.limits.max_ttl_hours = Some(12);
+    })?;
+    let limits = &hours.ir().declaration.scenario.limits;
+    assert_eq!((limits.max_ttl_bars, limits.max_ttl_hours), (None, Some(12)));
+    let declared = serde_json::to_value(limits)?;
+    assert!(declared.get("max_ttl_bars").is_none());
+    assert_eq!(declared["max_ttl_hours"], Value::from(12));
+    assert_ne!(
+        hours.manifest().content_hash,
+        compile(A)?.manifest().content_hash
+    );
+    Ok(())
+}
+
+/// D-89: card TTL = min(common TTL, floor(hours × 60 / TF minutes)). 12 h: M15 min(24, 48) = 24
+/// (6 h, D-50 common), H1 min(24, 12) = 12, H4 min(30, 3) = 3; a bars cap is the same count on
+/// every TF (12 = 3 h on M15 — the v63 defect).
+#[test]
+fn d89_ttl_hours_convert_per_scenario_tf() -> Fallible<()> {
+    use crypto_domain::time::Tf;
+    use crypto_scenario::bundle::source::ScenarioLimits;
+    use crypto_scenario::recipe::decimal::DecimalText;
+    let limits = |bars: Option<u32>, hours: Option<u32>| ScenarioLimits {
+        min_room_r: DecimalText { e8: 0 },
+        max_ttl_bars: bars,
+        max_ttl_hours: hours,
+        target: Default::default(),
+    };
+    let common = ScenarioPolicy::v3_initial().ttl_bars;
+    let card_ttl = |l: &ScenarioLimits, tf: Tf| -> Fallible<u32> {
+        let cap = l.compute_ttl_cap_bars(tf).ok_or("cap")?;
+        Ok(common.read(tf).ok_or("common")?.min(cap))
+    };
+    let hours = limits(None, Some(12));
+    assert_eq!(hours.compute_ttl_cap_bars(Tf::M15), Some(48));
+    assert_eq!(hours.compute_ttl_cap_bars(Tf::H1), Some(12));
+    assert_eq!(hours.compute_ttl_cap_bars(Tf::H4), Some(3));
+    assert_eq!(card_ttl(&hours, Tf::M15)?, 24);
+    assert_eq!(card_ttl(&hours, Tf::H1)?, 12);
+    assert_eq!(card_ttl(&hours, Tf::H4)?, 3);
+    // Floor: 5 h = 1 H4 bar, 20 M15 bars.
+    let five = limits(None, Some(5));
+    assert_eq!(five.compute_ttl_cap_bars(Tf::H4), Some(1));
+    assert_eq!(five.compute_ttl_cap_bars(Tf::M15), Some(20));
+    let bars = limits(Some(12), None);
+    for tf in [Tf::M15, Tf::H1, Tf::H4] {
+        assert_eq!(bars.compute_ttl_cap_bars(tf), Some(12));
+    }
+    assert_eq!(limits(Some(12), Some(12)).compute_ttl_cap_bars(Tf::H1), None);
+    assert_eq!(limits(None, None).compute_ttl_cap_bars(Tf::H1), None);
+    assert_eq!(limits(None, Some(u32::MAX)).compute_ttl_cap_bars(Tf::M15), None);
     Ok(())
 }

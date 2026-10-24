@@ -27,6 +27,50 @@ pub enum ConfirmationPricing {
     Touch,
     /// The v59/v60 arm: the zone-edge cap `min(edge ± peg_cap·A_s, p*)` (CONVICTION: build zone).
     Zone,
+    /// D-96 (engine v64, 정민님 2026-10-21 "확인봉 판단하기 끝에서 하지 말고"): post-only pegged to
+    /// the best quote, capped (long) / floored (short) at the qualifying bar's middle
+    /// `(high + low) / 2` and p* — a pullback into the confirmation bar, never the bar's end.
+    /// Unfilled at the time box = expired (no chase).
+    Retrace,
+}
+
+/// `entry.side_slot` (D-86, engine v64): a NEW campaign of `(symbol, side)` is refused while a
+/// campaign of that `(symbol, side)` has filled (`SYMBOL_SIDE_OPEN`, D-58 ① unchanged: adds go
+/// through that campaign's stages, legs and PYRAMID); otherwise up to `max_unfilled` campaigns
+/// with no fill wait at once, their `R0_plan` sum within `max_pending_risk_r` × `risk.r_fraction`
+/// × Equity, their card zones disjoint. Siblings are not each other's averaging-down: each keeps
+/// its own `R0_plan` (`R_filled ≤ R0_plan` per campaign).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SideSlotPolicy {
+    /// `entry.side_slot.max_unfilled` 3 campaigns (`# unverified initial`; one card per scenario TF
+    /// 4H · 1H · 15m per side, Dalton 2013 level ladder): above it `SIDE_UNFILLED_CAP`.
+    pub max_unfilled: u32,
+    /// `entry.side_slot.max_pending_risk_r` 4 R (`# unverified initial`; one top-tier ×3 card plus a
+    /// base one; Elder 2002 6 % rule family): the unfilled campaigns' `R0_plan` sum with the new
+    /// one above it × `risk.r_fraction` × Equity → `SIDE_PENDING_RISK_CAP`. Not an account heat
+    /// cap (D-8 unchanged): a per-`(symbol, side)` bound replacing D-58 ①'s single campaign.
+    pub max_pending_risk_r: Rate,
+    /// `entry.side_slot.zone_disjoint` (D-86 ④): the new card's fixed zone (TOUCH-frozen
+    /// geometry, else the anchor zone at creation, D-60 ①) may not overlap a sibling's
+    /// (`SIDE_ZONE_OVERLAP`; a shared edge overlaps).
+    pub zone_disjoint: bool,
+}
+
+impl SideSlotPolicy {
+    /// D-86 initial values (정민님 2026-10-20 "권장대로", all `# unverified initial`).
+    pub const V64: Self = Self {
+        max_unfilled: 3,
+        max_pending_risk_r: hundredths(400),
+        zone_disjoint: true,
+    };
+    /// The D-58 ① arm (engine v61..v63): one live campaign per `(symbol, side)`. Under the v64
+    /// predicate a waiting sibling reads `SIDE_UNFILLED_CAP` (v63 named it `SYMBOL_SIDE_OPEN`);
+    /// which campaigns are refused is unchanged (the risk cap, 1000 R, never binds one campaign).
+    pub const ONE_CAMPAIGN: Self = Self {
+        max_unfilled: 1,
+        max_pending_risk_r: hundredths(100_000),
+        zone_disjoint: false,
+    };
 }
 
 /// Trigger-TF policy (STRATEGY §12 PARAM-00; all `# unverified initial`).
@@ -69,11 +113,10 @@ pub struct EntryPolicy {
     /// again or the card leaves the book; the oldest is dropped beyond the cap (5 symbols × a few
     /// open cards each, with room).
     pub pending_carry_cap: u32,
-    /// `entry.one_campaign_per_side` (D-58 ①, `# unverified initial`): a NEW campaign's increase
-    /// is refused while a live (not closed) campaign holds the same `(symbol, side)`
-    /// (`SYMBOL_SIDE_OPEN`); adds go through that campaign's stages, legs and PYRAMID. `false` =
-    /// the v59/v60 arm.
-    pub one_campaign_per_side: bool,
+    /// `entry.side_slot` (D-86, engine v64, replacing D-58 ① `entry.one_campaign_per_side`): the
+    /// `(symbol, side)` slot of a NEW campaign ([`SideSlotPolicy`]). `None` = the v59/v60 arm (no
+    /// slot); [`SideSlotPolicy::ONE_CAMPAIGN`] = the D-58 ① arm (v61..v63).
+    pub side_slot: Option<SideSlotPolicy>,
     /// `entry.broken_level_ban` (D-58 ②, `# unverified initial`): a campaign closed at a loss
     /// through EMERGENCY · THESIS · STRUCTURE_STOP · SCOUT_UNCONFIRMED bans `(symbol, parent
     /// level_id, side)` until an approach / touch from the opposite side or the level's expiry
@@ -95,6 +138,12 @@ pub struct EntryPolicy {
     /// at CONFIRMATION (HELD · opposite BREAK_FAIL) with the planned SCOUT budget added once
     /// (`R_filled ≤ R0_plan` unchanged). 정민님 "지켜보다가 확인하고 진입". `false` = the earlier arms.
     pub counter_trend_confirm_only: bool,
+    /// `entry.confirmation_sub_tf` (D-96 ⓐ, engine v64, `# unverified initial` 2 bars): a
+    /// rejection card (SB · RF) in TESTING also qualifies CONFIRMATION on its lower TF (1H · 4H
+    /// cards 15m, 15m cards 5m): the last two confirmed lower-TF bars of the episode both close
+    /// beyond the zone on the entry side (long > hi, short < lo). The sTF TRIGGERED stays a
+    /// qualifier; the earlier one is used. `false` = the earlier arms (sTF TRIGGERED only).
+    pub confirmation_sub_tf: bool,
 }
 
 impl EntryPolicy {
@@ -106,17 +155,22 @@ impl EntryPolicy {
             k_trail: 2,
             scout_time_box_5m_bars: 3,
             stage_time_box_stf_bars: 1,
-            score: crate::score::ScorePolicy::V63,
+            score: crate::score::ScorePolicy::V64, // D-87 resistance_short (v64)
             quiet_idle_evidence: true,
+            // D-96 ⓑ RETRACE lost in both 11-day combinations (adverse selection, 2026-10-21);
+            // the touch (D-57 ②) stays the default until the 3.1-year arms decide.
             confirmation_pricing: ConfirmationPricing::Touch,
             scout_budget_carry: true,
             pending_carry_cap: 64,
-            one_campaign_per_side: true,
+            side_slot: Some(SideSlotPolicy::V64),
             broken_level_ban: true,
             level_ban_cap: 512,
             arbitration_gate: true,
             sizing_room_floor: true,
             counter_trend_confirm_only: true,
+            // D-96 ⓐ held: the packages' CONFIRMATION entry reads the sTF TRIGGERED facts
+            // (lower-TF hits end PACKAGE_ENTRY_UNKNOWN) — needs a recipe revision first.
+            confirmation_sub_tf: false,
         }
     }
 }
@@ -152,6 +206,11 @@ pub fn validate_entry_policy(policy: &EntryPolicy) -> Result<(), TriggerError> {
     }
     if policy.level_ban_cap == 0 {
         return fail("entry.level_ban_cap >= 1");
+    }
+    if let Some(slot) = policy.side_slot
+        && (slot.max_unfilled == 0 || slot.max_pending_risk_r.0 <= 0)
+    {
+        return fail("entry.side_slot.max_unfilled >= 1, max_pending_risk_r > 0");
     }
     Ok(())
 }

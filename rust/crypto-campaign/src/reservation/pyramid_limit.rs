@@ -129,18 +129,30 @@ impl CampaignBudget {
         blocks
     }
 
-    /// Layer `n` cap `add_risk_r × R_filled(BUILD) × decay^(n−1)` (RISK-00 4); 0 for `n = 0`.
+    /// Layer `n` cap `add_risk_r × base × decay^(n−1)` (RISK-00 4), base = `R_filled(BUILD)`
+    /// (≤ v63) or `R0_plan` (D-91, [`super::PyramidRiskBase`]); 0 for `n = 0`.
     pub fn pyramid_layer_cap(&self, layer: u8) -> Result<Money, NumError> {
         if layer == 0 {
             return Ok(Money(0));
         }
         let mut cap = self
-            .r_filled
+            .pyramid_cap_base()
             .mul_rate(self.policy.add_risk_r, Rounding::Floor)?;
         for _ in 1..layer {
             cap = cap.mul_rate(self.policy.add_risk_decay, Rounding::Floor)?;
         }
         Ok(cap)
+    }
+
+    /// The base of [`Self::pyramid_layer_cap`]: `R_filled(BUILD)` or the fixed `R0_plan`. A
+    /// campaign with no BUILD fill has base 0 under both (no add to a position BUILD never
+    /// opened — e.g. a budget restored around an orphan release — as under the `R_filled` base).
+    pub fn pyramid_cap_base(&self) -> Money {
+        match self.policy.add_risk_base {
+            super::PyramidRiskBase::RFilled => self.r_filled,
+            super::PyramidRiskBase::R0Plan if self.r_filled.0 > 0 => self.r0_plan,
+            super::PyramidRiskBase::R0Plan => Money(0),
+        }
     }
 
     /// Reserves a PYRAMID layer; returns its kind `Pyramid(n)`.

@@ -119,6 +119,7 @@ fn build_timed_scout(
         event,
         valid_until: Some(valid_until),
         degraded: false,
+        retrace_px: None,
     })
 }
 
@@ -236,6 +237,7 @@ fn qualify_breakout_scout(
             event,
             valid_until: None,
             degraded: departure.degraded,
+            retrace_px: None,
         }));
     }
     Ok(Err(NoTrigger::NoQualifyingEvent))

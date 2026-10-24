@@ -1,8 +1,10 @@
 //! Full bundle declarations: every decision section is explicit, including common-policy owners.
 use crypto_domain::capability::Capability;
+use crypto_domain::num::Dur;
 use crypto_domain::scenario::{CardVariant, EntryStage};
 use crypto_domain::strategy::{BundleCompatibility, PackageRef};
 use crypto_domain::symbol::Symbol;
+use crypto_domain::time::Tf;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -32,10 +34,38 @@ pub struct RegimeSection {
 #[serde(deny_unknown_fields)]
 pub struct ScenarioLimits {
     pub min_room_r: DecimalText,
-    pub max_ttl_bars: u32,
+    /// Card TTL cap in scenario-TF bars, the same count on every TF. Exactly one of this and
+    /// `max_ttl_hours` (validator); a present value serializes as before, so earlier bundles keep
+    /// their bytes and hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ttl_bars: Option<u32>,
+    /// D-89 (engine v64): card TTL cap in hours, `floor(hours × 60 / TF minutes)` bars on the
+    /// card's scenario TF ([`ScenarioLimits::compute_ttl_cap_bars`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ttl_hours: Option<u32>,
     /// T1 choice (D-51); absent = `NEXT_BLOCKING`, so earlier bundles keep their bytes and hashes.
     #[serde(default, skip_serializing_if = "TargetRule::is_default")]
     pub target: TargetRule,
+}
+
+impl ScenarioLimits {
+    /// Card TTL cap on `tf` in bars: `max_ttl_bars`, or `floor(max_ttl_hours × 60 / TF minutes)`
+    /// (D-89: 12 h = 48 M15 · 12 H1 · 3 H4 bars). `None` with both or neither set, a TF without a
+    /// fixed interval or an hour count past the integer range — the validator refuses such a body.
+    pub fn compute_ttl_cap_bars(&self, tf: Tf) -> Option<u32> {
+        match (self.max_ttl_bars, self.max_ttl_hours) {
+            (Some(bars), None) => Some(bars),
+            (None, Some(hours)) => {
+                let bar = tf.fixed_interval()?.0;
+                if bar <= 0 {
+                    return None;
+                }
+                let span = i64::from(hours).checked_mul(Dur::HOUR.0)?;
+                u32::try_from(span / bar).ok()
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

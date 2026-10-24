@@ -828,3 +828,79 @@ fn d1_turn_bias_gives_no_reversal_credit_against_the_4h_flow() -> TestResult {
     );
     Ok(())
 }
+
+/// D-87 (engine v64) reachability, constructed input (no recorded v60/v63 short RF refusal is kept
+/// in the repository): an XRP short RF in a NEUTRAL box whose zone holds a round number (10 × the
+/// Range row ×1.5 = 15 hundredths) against costs R_gross 1.4 / R_net 1.2, whose gate needs
+/// t ≥ 100·ln(1.4/1.2) ≈ 15.4 (design C2). V63 refuses it; V64 adds `resistance_short` 5 and
+/// enters.
+#[test]
+fn d87_resistance_short_lifts_a_short_rf_over_the_gate() -> TestResult {
+    let m15 = flat_m15(6, 100, 100.0)?;
+    let mut short = input(&m15, &[], 1.2);
+    short.symbol = Symbol::XRP;
+    short.side = Side::Short;
+    short.kind = CardKind::RF;
+    short.variant = CardVariant::RfR;
+    short.gross_room_r = Some(Rate(140_000_000));
+    let v63 = evaluate_score(&short, &ScorePolicy::V63);
+    let v64 = evaluate_score(&short, &ScorePolicy::V64);
+    assert_eq!((v63.playbook, v63.regime), (Playbook::TrendPullback, Regime::Range));
+    assert_eq!((v63.features.round_number, v63.tilt), (1, 15), "{v63:?}");
+    assert_eq!((v63.features.resistance_short, v64.features.resistance_short), (0, 1));
+    assert_eq!(v64.tilt - v63.tilt, 5);
+    assert!(!v63.enter && v63.expected_r_e8 < 0, "{v63:?}");
+    assert!(v64.enter && v64.expected_r_e8 >= 0, "{v64:?}");
+    assert!(v64.build_feature_note().contains("resistance_short+"));
+    // CounterTrend (against an Up bias) reads the same weight.
+    short.map_bias = Some(MapBias::Up);
+    let v63 = evaluate_score(&short, &ScorePolicy::V63);
+    let v64 = evaluate_score(&short, &ScorePolicy::V64);
+    assert_eq!(v64.playbook, Playbook::CounterTrend);
+    assert_eq!(v64.tilt - v63.tilt, 5);
+    Ok(())
+}
+
+/// D-87: a long SB reads exactly as under V63; a short RF-U (FailedBreak) records the feature with
+/// weight 0; the V63 policy and its readings keep their serialized bytes.
+#[test]
+fn d87_long_sb_unchanged_failed_break_weight_zero_v63_bytes_kept() -> TestResult {
+    let m15 = flat_m15(6, 100, 100.0)?;
+    let mut long = input(&m15, &[], 1.2);
+    long.symbol = Symbol::XRP;
+    long.gross_room_r = Some(Rate(140_000_000));
+    let v63 = evaluate_score(&long, &ScorePolicy::V63);
+    let v64 = evaluate_score(&long, &ScorePolicy::V64);
+    assert_eq!(v63, v64);
+    assert_eq!(v64.features.support_long, 1);
+    assert_eq!(serde_json::to_string(&v63)?, serde_json::to_string(&v64)?);
+    assert!(!serde_json::to_string(&v63)?.contains("resistance_short"));
+
+    let mut failed = input(&m15, &[], 1.2);
+    failed.symbol = Symbol::XRP;
+    failed.gross_room_r = Some(Rate(140_000_000));
+    failed.side = Side::Short;
+    failed.kind = CardKind::RF;
+    failed.variant = CardVariant::RfU;
+    let v63 = evaluate_score(&failed, &ScorePolicy::V63);
+    let v64 = evaluate_score(&failed, &ScorePolicy::V64);
+    assert_eq!(v64.playbook, Playbook::FailedBreak);
+    assert_eq!(v64.features.resistance_short, 1);
+    assert_eq!(
+        (v63.tilt, v63.p_e8, v63.expected_r_e8, v63.enter),
+        (v64.tilt, v64.p_e8, v64.expected_r_e8, v64.enter)
+    );
+    assert!(serde_json::to_string(&v64)?.contains("\"resistance_short\":1"));
+
+    let v63_policy = serde_json::to_string(&ScorePolicy::V63)?;
+    assert!(!v63_policy.contains("resistance_short"));
+    assert!(serde_json::to_string(&ScorePolicy::V64)?.contains("resistance_short"));
+    assert_eq!(
+        ScorePolicy {
+            resistance_short: ScorePolicy::V63.resistance_short,
+            ..ScorePolicy::V64
+        },
+        ScorePolicy::V63
+    );
+    Ok(())
+}

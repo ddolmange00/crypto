@@ -153,6 +153,30 @@ pub fn compute_tactical_price(
     )
 }
 
+/// D-95 TP1 cap `avg ± cap_r·R` (long +, short −), toward-entry tick (floor long, ceil short).
+pub fn compute_tp1_cap_price(
+    side: Side,
+    avg: Px,
+    r_unit: Px,
+    cap_r: Rate,
+    tick: Px,
+) -> Result<Px, NumError> {
+    let scaled = i128::from(r_unit.0.abs()) * i128::from(cap_r.0) / i128::from(E8);
+    let distance = i64::try_from(scaled)
+        .map(Px)
+        .map_err(|_| NumError::OutOfRange { target: "Px" })?;
+    stop_outward(move_favourable(side, avg, distance)?, tick, side)
+}
+
+/// The nearer-to-entry of the T1 TACTICAL price and the D-95 cap (long min, short max).
+pub fn select_tp1_price(side: Side, tactical_px: Px, cap_px: Option<Px>) -> Px {
+    match (side, cap_px) {
+        (_, None) => tactical_px,
+        (Side::Long, Some(cap)) => tactical_px.min(cap),
+        (Side::Short, Some(cap)) => tactical_px.max(cap),
+    }
+}
+
 /// T1_NEAR_REJECT sell limit: long `max(best_ask, c − floor_a·A_pin)`, short `min(best_bid,
 /// c + floor_a·A_pin)`; without BOOK the fixed floor.
 pub fn compute_near_reject_price(

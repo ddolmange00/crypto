@@ -18,9 +18,11 @@ use std::collections::BTreeMap;
 use crypto_domain::campaign::ExitReason;
 use crypto_domain::ids::{CampaignId, LevelId};
 use crypto_domain::level::ApproachSide;
-use crypto_domain::num::Ts;
+use crypto_domain::num::{Money, Rate, Rounding, Ts};
+use crypto_domain::scenario::{ScenarioCard, ZoneBand};
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::time::Tf;
+use crypto_scenario::trigger::SideSlotPolicy;
 use serde::{Deserialize, Serialize};
 
 /// `(symbol, parent level_id, side)` of a banned re-entry.
@@ -215,7 +217,21 @@ pub fn record_closed_level_bans(
     Ok(())
 }
 
-/// A risk-increasing BUILD stage of a campaign not opened yet (D-58 ① · ②).
+/// D-58 ① · D-86 ①: a campaign of the `(symbol, side)` has filled.
+pub const SYMBOL_SIDE_OPEN: &str = "SYMBOL_SIDE_OPEN";
+/// D-86 ②: `entry.side_slot.max_unfilled` campaigns with no fill already wait.
+pub const SIDE_UNFILLED_CAP: &str = "SIDE_UNFILLED_CAP";
+/// D-86 ③: the waiting campaigns' `R0_plan` sum with the new one exceeds the side cap.
+pub const SIDE_PENDING_RISK_CAP: &str = "SIDE_PENDING_RISK_CAP";
+/// D-86 ④: the new card's zone overlaps a waiting sibling's.
+pub const SIDE_ZONE_OVERLAP: &str = "SIDE_ZONE_OVERLAP";
+/// D-86 ⑥: a waiting sibling's working leg is cancelled because the side's joint position with it
+/// would liquidate before its outermost emergency line (`campaign::siblings`).
+pub const SIBLING_LIQ_INFEASIBLE: &str = "SIBLING_LIQ_INFEASIBLE";
+/// D-58 ②.
+pub const LEVEL_BANNED: &str = "LEVEL_BANNED";
+
+/// A risk-increasing BUILD stage of a campaign not opened yet (D-58 ② · D-86).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewCampaign {
     pub campaign_id: CampaignId,
@@ -223,34 +239,117 @@ pub struct NewCampaign {
     pub side: Side,
     /// Parent `level_id` of the card's view.
     pub level_id: LevelId,
+    /// The card's fixed zone ([`read_card_zone`]).
+    pub zone: ZoneBand,
+    /// The campaign's `R0_plan` once sized (approval); `None` before sizing (the trigger-stage
+    /// check), when D-86 ③ is not evaluated.
+    pub r0_plan: Option<Money>,
 }
 
-/// D-58 at entry approval: a NEW campaign (no campaign of its card yet) is refused while a live
-/// campaign holds the same `(symbol, side)` — in the state or claimed earlier in the same step by
-/// another new campaign (`SYMBOL_SIDE_OPEN`) — or while its parent level is banned for that side
-/// (`LEVEL_BANNED`). A stage, ladder leg or PYRAMID of an existing campaign is never refused here.
+/// A NEW campaign approved earlier in the same step (D-86 accumulation per `(symbol, side)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SideClaim {
+    pub r0_plan: Money,
+    pub zone: ZoneBand,
+}
+
+/// This step's approved NEW campaigns per `(symbol, side)`, keyed by campaign (several legs of
+/// one campaign claim once).
+pub type SideClaims = BTreeMap<(Symbol, Side), BTreeMap<CampaignId, SideClaim>>;
+
+/// D-86 ④ / D-60 ①: the card's fixed zone — the TOUCH-frozen geometry, else the anchor zone at
+/// creation (the zone the entry score reads, `entry::package`); never a current-view re-lookup.
+pub fn read_card_zone(card: &ScenarioCard) -> ZoneBand {
+    card.pinned_geometry
+        .map_or(card.anchor_zone, |geometry| ZoneBand {
+            lo: geometry.lo,
+            hi: geometry.hi,
+        })
+}
+
+/// D-86 ③ cap in money: `max_pending_risk_r × risk.r_fraction × Equity_snapshot` (floor).
+pub fn compute_pending_risk_cap(
+    slot: &SideSlotPolicy,
+    equity: Money,
+    r_fraction: Rate,
+) -> Result<Money, crypto_domain::num::NumError> {
+    equity
+        .mul_rate(r_fraction, Rounding::Floor)?
+        .mul_rate(slot.max_pending_risk_r, Rounding::Floor)
+}
+
+fn is_zone_overlapping(a: ZoneBand, b: ZoneBand) -> bool {
+    a.lo <= b.hi && b.lo <= a.hi
+}
+
+/// D-86 (replacing D-58 ①) and D-58 ② at entry for a NEW campaign (no campaign of its card yet);
+/// a stage, ladder leg or PYRAMID of an existing campaign is never refused here. In order:
+/// ① an open campaign of the `(symbol, side)` has filled (`opened_at` or inventory) →
+/// `SYMBOL_SIDE_OPEN` — invariant, whatever `entry.side_slot` (the v59 arm included);
+/// with `entry.side_slot` on:
+/// the waiting siblings = the open campaigns of the `(symbol, side)` with no fill plus the NEW
+/// campaigns `claimed` earlier in this step (each campaign once);
+/// ② siblings + this one above `max_unfilled` → `SIDE_UNFILLED_CAP`;
+/// ③ with `new.r0_plan` and `pending_risk_cap` known, the siblings' `R0_plan` sum + this one above
+/// the cap → `SIDE_PENDING_RISK_CAP`;
+/// ④ `zone_disjoint` and the zone overlaps a sibling's ([`read_card_zone`]) → `SIDE_ZONE_OVERLAP`.
+/// Then the parent level banned for that side → `LEVEL_BANNED`.
 pub fn assess_new_campaign(
     state: &crate::kernel::state::DecisionState,
     policy: &crypto_scenario::trigger::EntryPolicy,
     new: NewCampaign,
-    claimed: &BTreeMap<(Symbol, Side), CampaignId>,
+    claimed: &SideClaims,
+    pending_risk_cap: Option<Money>,
 ) -> Option<&'static str> {
     if state.campaigns.contains_key(&new.campaign_id) {
         return None;
     }
-    let live = state
-        .campaigns
-        .values()
-        .any(|c| c.is_open() && c.symbol == new.symbol && c.side == new.side);
-    let claimed_by_other = claimed
-        .get(&(new.symbol, new.side))
-        .is_some_and(|first| *first != new.campaign_id);
-    if policy.one_campaign_per_side && (live || claimed_by_other) {
-        return Some("SYMBOL_SIDE_OPEN");
+    let same_side = || {
+        state
+            .campaigns
+            .values()
+            .filter(|c| c.is_open() && c.symbol == new.symbol && c.side == new.side)
+    };
+    if same_side().any(|c| c.opened_at.is_some() || c.inventory().0 > 0) {
+        return Some(SYMBOL_SIDE_OPEN);
+    }
+    if let Some(slot) = policy.side_slot {
+        let mut siblings: BTreeMap<CampaignId, SideClaim> = same_side()
+            .map(|c| {
+                let claim = SideClaim {
+                    r0_plan: c.r0_plan,
+                    zone: read_card_zone(&c.card),
+                };
+                (c.campaign_id, claim)
+            })
+            .collect();
+        for (id, claim) in claimed.get(&(new.symbol, new.side)).into_iter().flatten() {
+            siblings.entry(*id).or_insert(*claim);
+        }
+        siblings.remove(&new.campaign_id);
+        let waiting = u32::try_from(siblings.len()).unwrap_or(u32::MAX);
+        if waiting >= slot.max_unfilled {
+            return Some(SIDE_UNFILLED_CAP);
+        }
+        if let (Some(r0_plan), Some(cap)) = (new.r0_plan, pending_risk_cap) {
+            let total = siblings
+                .values()
+                .try_fold(r0_plan, |sum, claim| sum.checked_add(claim.r0_plan).ok());
+            if total.is_none_or(|total| total > cap) {
+                return Some(SIDE_PENDING_RISK_CAP);
+            }
+        }
+        if slot.zone_disjoint
+            && siblings
+                .values()
+                .any(|claim| is_zone_overlapping(claim.zone, new.zone))
+        {
+            return Some(SIDE_ZONE_OVERLAP);
+        }
     }
     let key = (new.symbol, new.level_id, new.side);
     if policy.broken_level_ban && state.level_bans.is_banned(&key) {
-        return Some("LEVEL_BANNED");
+        return Some(LEVEL_BANNED);
     }
     None
 }

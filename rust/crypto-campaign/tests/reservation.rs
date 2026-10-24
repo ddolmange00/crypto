@@ -130,7 +130,20 @@ fn add(layer: u64, risk: Money) -> Fallible<PyramidLeg> {
 
 /// SCOUT 40 + CONFIRMATION 35 filled, CONVICTION never requested: BUILD R_filled = 75 USDT.
 fn built_winner() -> Fallible<CampaignBudget> {
-    let mut budget = all_stages()?;
+    built_winner_with(ReservationPolicy::INITIAL)
+}
+
+fn built_winner_with(policy: ReservationPolicy) -> Fallible<CampaignBudget> {
+    let mut budget = CampaignBudget::open(
+        CAMPAIGN,
+        usdt(100),
+        &[
+            EntryStage::Scout,
+            EntryStage::Confirmation,
+            EntryStage::Conviction,
+        ],
+        policy,
+    )?;
     build(&mut budget, EntryStage::Scout, 1, SCOUT, 40)?;
     build(&mut budget, EntryStage::Confirmation, 2, CONFIRMATION, 35)?;
     Ok(budget)
@@ -262,7 +275,8 @@ fn t40_a_leg_that_would_exceed_the_campaign_cost_budget_is_refused() -> TestResu
 
 #[test]
 fn t83_pyramid_layer_risk_is_capped_by_filled_build_risk_with_decay_and_two_adds() -> TestResult {
-    let mut budget = built_winner()?;
+    // The ≤ v63 arm (D-91 off): the cap base is the BUILD `R_filled`.
+    let mut budget = built_winner_with(ReservationPolicy::BEFORE_V64)?;
     let pyramid_request = request(10, Rate(E8))?;
     // Layer 1 cap = 0.5 × 75 = 37.5 USDT.
     assert!(matches!(
@@ -436,5 +450,76 @@ fn pyramid_eligibility_lists_every_failed_condition() -> TestResult {
         budget.evaluate_pyramid_eligibility(&winner_facts(1)),
         BTreeSet::from([PyramidBlock::ContinuationUsed])
     );
+    Ok(())
+}
+
+/// D-91 (engine v64): the layer cap reads the fixed `R0_plan`. A campaign whose BUILD filled only
+/// SCOUT leg 1 (R_filled 28 = the measured first-fill median 0.28 · R0, v60 replay) gets layer
+/// caps 50 · 25 (≤ v63: 14 · 7), and the post-add campaign line `≤ R0_plan` still refuses an add
+/// above it; PYRAMID risk stays apart from the BUILD `R_filled`.
+#[test]
+fn d91_pyramid_layer_cap_reads_r0_plan_and_campaign_loss_still_gates() -> TestResult {
+    let open = |policy| -> Fallible<CampaignBudget> {
+        let mut budget = CampaignBudget::open(
+            CAMPAIGN,
+            usdt(100),
+            &[
+                EntryStage::Scout,
+                EntryStage::Confirmation,
+                EntryStage::Conviction,
+            ],
+            policy,
+        )?;
+        build(&mut budget, EntryStage::Scout, 1, SCOUT, 28)?;
+        Ok(budget)
+    };
+    let v63 = open(ReservationPolicy::BEFORE_V64)?;
+    assert_eq!(v63.r_filled(), usdt(28));
+    assert_eq!(v63.pyramid_cap_base(), usdt(28));
+    assert_eq!(v63.pyramid_layer_cap(1)?, usdt(14));
+    assert_eq!(v63.pyramid_layer_cap(2)?, usdt(7));
+
+    // No BUILD fill, no add (base 0 under both arms).
+    let empty = CampaignBudget::open(
+        CAMPAIGN,
+        usdt(100),
+        &[EntryStage::Scout],
+        ReservationPolicy::INITIAL,
+    )?;
+    assert_eq!(empty.pyramid_layer_cap(1)?, Money(0));
+    let mut budget = open(ReservationPolicy::INITIAL)?;
+    assert_eq!(budget.pyramid_cap_base(), usdt(100));
+    assert_eq!(budget.pyramid_layer_cap(1)?, usdt(50));
+    assert_eq!(budget.pyramid_layer_cap(2)?, usdt(25));
+    let first = request(10, Rate(50_000_000))?;
+    assert!(matches!(
+        budget.reserve_pyramid(&first, &winner_facts(1), add(10, usdt(51))?),
+        Err(ReservationError::LayerOverCap { layer: 1, cap, .. }) if cap == usdt(50)
+    ));
+    let with_loss = |layer, risk, loss| -> Fallible<PyramidLeg> {
+        Ok(PyramidLeg {
+            campaign_loss_after: usdt(loss),
+            ..add(layer, usdt(risk))?
+        })
+    };
+    assert_eq!(
+        budget.reserve_pyramid(&first, &winner_facts(1), with_loss(10, 50, 101)?),
+        Err(ReservationError::CampaignLossOverPlan {
+            loss: usdt(101),
+            r0_plan: usdt(100),
+        })
+    );
+    // Reachability: a 50 USDT layer (above the v63 cap 14) is granted at a campaign loss of 100.
+    budget.reserve_pyramid(&first, &winner_facts(1), with_loss(10, 50, 100)?)?;
+    fill(&mut budget, 10, 50)?;
+    budget.release(ReservationId(10), ReleaseReason::Completed)?;
+    assert_eq!(budget.r_filled(), usdt(28));
+    assert_eq!(budget.pyramid_risk(1), usdt(50));
+    let second = request(11, Rate(25_000_000))?;
+    assert!(matches!(
+        budget.reserve_pyramid(&second, &winner_facts(2), with_loss(11, 26, 100)?),
+        Err(ReservationError::LayerOverCap { layer: 2, cap, .. }) if cap == usdt(25)
+    ));
+    budget.reserve_pyramid(&second, &winner_facts(2), with_loss(11, 25, 100)?)?;
     Ok(())
 }

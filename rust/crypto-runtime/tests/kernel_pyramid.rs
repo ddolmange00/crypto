@@ -2,7 +2,7 @@
 //! 4 · 5; §8 RISK-00 4; §9 EXEC-00 2): on the synthetic kernel a held long whose card-sTF path
 //! makes an impulse, a correction with an internal lower high, a confirmed higher low and then
 //! the first close through the LH gets a `PYRAMID` decision, a post-only layer order at
-//! `LH + 0.10·A_pin` under the layer cap `add_risk_r × R_filled`, the fill books
+//! `LH + 0.10·A_pin` under the layer cap `add_risk_r × R0_plan` (D-91), the fill books
 //! `LayerKind::Pyramid(1)` with the protection line intact and re-armed; under `KILL_ENTRIES`
 //! nothing posts.
 #[allow(dead_code)]
@@ -278,13 +278,14 @@ fn pullback_resume_posts_a_pyramid_layer_under_the_layer_cap_and_the_fill_books_
         risk.0 > 0 && risk <= cap,
         "layer risk {risk:?} within the cap {cap:?}"
     );
+    // D-91 (engine v64): the layer cap base is the campaign's fixed `R0_plan`, not `R_filled`.
     assert_eq!(
         cap,
-        campaign.budget.r_filled().mul_rate(
+        campaign.budget.r0_plan().mul_rate(
             crypto_domain::num::Rate(50_000_000),
             crypto_domain::num::Rounding::Floor
         )?,
-        "cap = add_risk_r 0.5 × R_filled"
+        "cap = add_risk_r 0.5 × R0_plan"
     );
     assert_eq!(campaign.inventory(), Qty(10 * E8 + reserved_qty));
     let protection = campaign.protection.ok_or("protection")?;

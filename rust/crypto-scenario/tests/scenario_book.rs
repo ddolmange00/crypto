@@ -724,7 +724,8 @@ fn t37c_against_card_targets_t1_in_full_without_runner() -> TestResult {
     let with = book.read_card(sx.card_id)?.ok_or("sx")?.target_plan;
     assert_eq!(
         (with.t1_fraction, with.runner_fraction, with.size_mult),
-        (Rate(40_000_000), Rate(60_000_000), Rate(E8))
+        // D-92 (engine v64): WITH runner 0.75 (v63: 0.6).
+        (Rate(25_000_000), Rate(75_000_000), Rate(E8))
     );
     assert_eq!(with.pyramid, PyramidEligibility::Eligible);
     Ok(())

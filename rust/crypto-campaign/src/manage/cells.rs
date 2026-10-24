@@ -10,8 +10,8 @@ use super::decision::{Draft, IncreaseKind, ManageReason as Why, OrderStyle, Pyra
 use super::input::RetestLayer;
 use super::matrix::{
     MatrixCell, compute_accept_stop, compute_near_reject_price, compute_runner_qty, compute_share,
-    compute_swing_stop, compute_tactical_price, compute_tactical_qty,
-    compute_uncrossed_reduce_price, is_rule_c_keep, is_tighter,
+    compute_swing_stop, compute_tactical_price, compute_tactical_qty, compute_tp1_cap_price,
+    compute_uncrossed_reduce_price, is_rule_c_keep, is_tighter, select_tp1_price,
 };
 use super::policy::RunnerRule;
 use super::rows::{RowResult, Scan};
@@ -70,6 +70,19 @@ fn apply_rest_tactical(scan: &Scan) -> Result<Draft, ManageError> {
         position.tick,
         scan.policy,
     )?;
+    // D-95: the TACTICAL rests no farther than `avg ± tp1_cap_r·R` (a far T1 left 1.5R+ moves
+    // without any take-profit, 2026-10-21 replay).
+    let cap_px = match (scan.policy.tp1_cap_r, target.r_unit_px) {
+        (Some(cap_r), Some(r_unit)) if r_unit.0 > 0 => Some(compute_tp1_cap_price(
+            input.side,
+            position.avg_px,
+            r_unit,
+            cap_r,
+            position.tick,
+        )?),
+        _ => None,
+    };
+    let tactical_px = select_tp1_price(input.side, tactical_px, cap_px);
     // 2026-10-19: never through the market (M-6 rule, `compute_uncrossed_reduce_price`).
     let limit_px = compute_uncrossed_reduce_price(input.side, tactical_px, target.best_opposite);
     let why = Why::T(target.event);
@@ -88,7 +101,9 @@ fn apply_near_reject(scan: &Scan) -> Result<Draft, ManageError> {
     let Some(bar) = target.stf_bar else {
         return Ok(Draft::hold(ManageRule::R11, why));
     };
-    if !scan.policy.near_reject.enabled {
+    // D-92: off in the WITH column from engine v64 (the trend runner is not cut before T1).
+    let near_reject = &scan.policy.near_reject;
+    if !near_reject.enabled || !near_reject.by_alignment.read(scan.column) {
         return Ok(Draft::hold(ManageRule::R11, why));
     }
     let qty = if scan.column == Alignment::Against {

@@ -620,3 +620,88 @@ fn removed_campaign_carry_is_seeded_into_the_reopened_confirmation_budget() -> T
     );
     Ok(())
 }
+
+// ---- D-90 (engine v64) ------------------------------------------------------------------------
+
+/// D-90: the v64 default ladder is 50/25/25 (v63 arm 30/30/40), AGAINST still one leg; leg 1 =
+/// R0 × s_SCOUT × 0.5 = 20 % of R0 (12 % under 30/30/40).
+#[test]
+fn d90_v64_ladder_is_50_25_25_and_leg1_is_twenty_percent_of_r0() -> TestResult {
+    use crypto_domain::trend::Alignment;
+    use crypto_scenario::cards::ScenarioPolicy;
+    ScoutLadder::V64.validate()?;
+    assert_eq!(
+        ScoutLadder::V64.weights(),
+        &[Rate(50_000_000), Rate(25_000_000), Rate(25_000_000)]
+    );
+    assert_eq!(ScenarioPolicy::v3_initial().scout_ladder, ScoutLadder::V64);
+    assert_eq!(ScenarioPolicy::before_v64().scout_ladder, ScoutLadder::INITIAL);
+    assert_eq!(
+        ScoutLadder::V64.for_alignment(Alignment::Against),
+        ScoutLadder::SINGLE
+    );
+    assert_eq!(
+        ScoutLadder::V64.for_alignment(Alignment::Neutral),
+        ScoutLadder::V64
+    );
+    let spec = btc_spec(Qty(1), usdt(5))?;
+    let StageSizing::Sized(leg1) =
+        size_stage_leg(&leg_input(cents(6_050_000), &spec), ScoutLadder::V64.weights()[0])?
+    else {
+        return Err("leg 1 must size".into());
+    };
+    assert_eq!(leg1.leg_budget, usdt(20));
+    let StageSizing::Sized(old) =
+        size_stage_leg(&leg_input(cents(6_050_000), &spec), ScoutLadder::INITIAL.weights()[0])?
+    else {
+        return Err("leg 1 must size".into());
+    };
+    assert_eq!(old.leg_budget, usdt(12));
+    assert!(leg1.qty > old.qty);
+    Ok(())
+}
+
+/// D-90 invariant: all three v64 legs filled lose at most R0 × s_SCOUT at E (each leg sized
+/// against E on its own share), on the e8 grid and on the venue 0.001 step.
+#[test]
+fn d90_all_three_v64_legs_filled_lose_at_most_the_scout_budget() -> TestResult {
+    let budget = usdt(100).mul_rate(SCOUT, Rounding::Floor)?;
+    for spec in [
+        btc_spec(Qty(1), usdt(5))?,
+        btc_spec(Qty(100_000), usdt(50))?,
+    ] {
+        let prices = [cents(6_050_000), cents(6_030_000), cents(6_010_000)];
+        let mut total = Money(0);
+        for (limit, weight) in prices.into_iter().zip(ScoutLadder::V64.weights()) {
+            let StageSizing::Sized(leg) = size_stage_leg(&leg_input(limit, &spec), *weight)? else {
+                return Err("v64 leg skipped".into());
+            };
+            assert!(leg.stage_risk <= leg.leg_budget);
+            assert_eq!(leg.leg_budget, budget.mul_rate(*weight, Rounding::Floor)?);
+            total = total.checked_add(leg.stage_risk)?;
+        }
+        assert!(total <= budget, "legs {total:?} above R0 × s_SCOUT {budget:?}");
+    }
+    Ok(())
+}
+
+/// D-90 reservation: the v64 leg caps are 20 / 10 / 10 of the 40 USDT SCOUT budget; leg 1 above
+/// 20 is refused, the three legs together reserve exactly the SCOUT budget.
+#[test]
+fn d90_v64_legs_reserve_20_10_10_of_the_scout_budget() -> TestResult {
+    let scout = EntryStage::Scout;
+    let mut budget = budget()?;
+    assert!(matches!(
+        budget.reserve_stage_leg(scout, slot(0, 50), &request(1, SCOUT)?, leg(1, 1, 21)),
+        Err(ReservationError::OverStageBudget { budget, .. }) if budget == usdt(20)
+    ));
+    for (id, layer, slot, units) in [
+        (1, 1, slot(0, 50), 20),
+        (2, 21, slot(1, 25), 10),
+        (3, 22, slot(2, 25), 10),
+    ] {
+        budget.reserve_stage_leg(scout, slot, &request(layer, SCOUT)?, leg(id, layer, units))?;
+    }
+    assert_eq!(budget.outstanding_risk()?, usdt(40));
+    Ok(())
+}

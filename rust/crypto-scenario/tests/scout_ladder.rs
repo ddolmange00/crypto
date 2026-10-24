@@ -241,11 +241,15 @@ fn triggered_and_mark_through_e_cancel_every_leg() -> TestResult {
     Ok(())
 }
 
-/// `card.scout_ladder`: 30 / 30 / 40 by default, validated, and left out of the config hash at
-/// its default (the one-leg arm is hashed).
+/// `card.scout_ladder`: 50 / 25 / 25 by default from engine v64 (D-90; hashed), 30 / 30 / 40 in
+/// the v60..v63 arm and left out of the config hash there, validated (the one-leg arm is hashed).
 #[test]
 fn scout_ladder_policy_is_validated_and_hashed_only_off_default() -> TestResult {
-    let policy = ScenarioPolicy::v3_initial();
+    let v64 = ScenarioPolicy::v3_initial();
+    assert_eq!(v64.scout_ladder, ScoutLadder::V64);
+    assert!(v64.validate().is_ok());
+    assert!(serde_json::to_string(&v64)?.contains("scout_ladder"));
+    let policy = ScenarioPolicy::before_v64();
     assert_eq!(policy.scout_ladder, ScoutLadder::INITIAL);
     assert!(policy.validate().is_ok());
     let text = serde_json::to_string(&policy)?;

@@ -87,6 +87,16 @@ pub struct ManagementSnapshot {
     /// L-3 (2026-10-14): absent in snapshots taken before BLUE_SKY management.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blue_sky: Option<BlueSkySnapshot>,
+    /// D-95 (2026-10-21): absent before the profit lock and while no TP1 filled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profit_lock: Option<ProfitLockSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfitLockSnapshot {
+    pub tp1_px: Px,
+    pub peak_px: Px,
 }
 
 impl ManagementSnapshot {
@@ -142,6 +152,10 @@ impl ManagementSnapshot {
                 px: b.px,
                 approach_due: b.approach_due,
             }),
+            profit_lock: m.profit_lock.map(|p| ProfitLockSnapshot {
+                tp1_px: p.tp1_px,
+                peak_px: p.peak_px,
+            }),
         }
     }
 
@@ -169,6 +183,11 @@ impl ManagementSnapshot {
         require(
             self.blue_sky.is_none_or(|b| b.px.0 > 0),
             "BLUE_SKY target price",
+        )?;
+        require(
+            self.profit_lock
+                .is_none_or(|p| p.tp1_px.0 > 0 && p.peak_px.0 > 0),
+            "profit lock prices",
         )?;
         Ok(ManagementMemory {
             scenario_change_refusal: self.scenario_change_refusal,
@@ -219,6 +238,10 @@ impl ManagementSnapshot {
             blue_sky: self.blue_sky.map(|b| crate::kernel::state::BlueSkyTarget {
                 px: b.px,
                 approach_due: b.approach_due,
+            }),
+            profit_lock: self.profit_lock.map(|p| crate::kernel::state::ProfitLock {
+                tp1_px: p.tp1_px,
+                peak_px: p.peak_px,
             }),
         })
     }

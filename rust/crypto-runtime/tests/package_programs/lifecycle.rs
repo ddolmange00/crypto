@@ -44,6 +44,18 @@ fn step(
         &selector,
     )?)
 }
+/// The declared package `min_room_r` (e8) whose D-88 threshold for `initial`'s alignment is the
+/// midpoint of the two cards' net rooms (`floor × row / row_NEUTRAL` = midpoint).
+fn declared_floor_between(
+    initial: &crypto_domain::scenario::ScenarioCard,
+    repriced: &crypto_domain::scenario::ScenarioCard,
+) -> Fallible<i64> {
+    let mid = i128::from((initial.net_room_r.0 + repriced.net_room_r.0) / 2);
+    let rows = book_fixture::policy().room_min_r;
+    let row = i128::from(rows.read(initial.alignment).0);
+    Ok(i64::try_from(mid * i128::from(rows.neutral.0) / row)?)
+}
+
 fn quiet(at: i64, health: Health) -> Fallible<Vec<SymbolData>> {
     let mut input = btc_1h(vec![approaching()], vec![], hour(at))?;
     let mut observed = confirmed_h4();
@@ -217,7 +229,9 @@ fn stricter_pinned_floor_rejects_approaching_reprice_that_common_policy_accepts(
     let repriced = book_fixture::card_of(&out, CardKind::SB)?;
     assert_eq!(repriced.lifecycle, ScenarioLifecycle::Armed);
     assert!(initial.net_room_r > repriced.net_room_r);
-    let floor = (initial.net_room_r.0 + repriced.net_room_r.0) / 2;
+    // D-88: the pinned floor scales by the card's alignment ratio; declare the floor whose
+    // threshold sits between the two net rooms.
+    let floor = declared_floor_between(&initial, &repriced)?;
     let text = format!("{}.{:08}", floor / 100_000_000, floor % 100_000_000);
     let strict = custom_registry_with_invalidation(true, 24, &text, NEVER)?;
     let mut book = ScenarioBook::create();
@@ -313,7 +327,9 @@ fn filled_nearer_target_reprice_preserves_frozen_lines_and_leaves_room_to_stage_
     let repriced = book_fixture::card_of(&out, CardKind::SB)?;
     assert_eq!(repriced.lifecycle, ScenarioLifecycle::Armed);
     assert!(initial.net_room_r > repriced.net_room_r);
-    let floor = (initial.net_room_r.0 + repriced.net_room_r.0) / 2;
+    // D-88: the pinned floor scales by the card's alignment ratio; declare the floor whose
+    // threshold sits between the two net rooms.
+    let floor = declared_floor_between(&initial, &repriced)?;
     let text = format!("{}.{:08}", floor / 100_000_000, floor % 100_000_000);
     let strict = custom_registry_with_invalidation(true, 24, &text, NEVER)?;
     let mut book = ScenarioBook::create();

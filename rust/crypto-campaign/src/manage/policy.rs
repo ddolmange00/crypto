@@ -7,6 +7,7 @@
 //! loads the values from `config/v3` (config_hash, ablation arms are config variants of this
 //! struct); kernel code never hard-codes a threshold outside it.
 use crypto_domain::num::{Dur, E8, Rate};
+use crypto_scenario::cards::policy::AlignmentTable;
 
 use super::ManageError;
 
@@ -18,8 +19,14 @@ const fn hundredths(units: i64) -> Rate {
 /// `mgmt.near_reject` (MGMT-02 T1_NEAR_REJECT; 절제 ⑫ = off).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NearRejectPolicy {
-    /// 켬 `# unverified initial` (v3.1 설계 edge안).
+    /// 켬 `# unverified initial` (v3.1 설계 edge안). The master switch (ablation ⑫ = off).
     pub enabled: bool,
+    /// Per alignment column while [`Self::enabled`] (D-92, engine v64, `# unverified initial`):
+    /// WITH off → the trend runner is not cut before T1 (no measurement of this exit's realized R
+    /// exists; PRINCIPLES §2-1 "근거 없는 조기 익절" out of the default); NEUTRAL · AGAINST on —
+    /// reactive trades guarding a rejection bar at T1 (Osler 2003 *J. Finance*, take-profit orders
+    /// cluster at S/R). All on = the ≤ v63 arm ([`MgmtPolicy::before_v64`]).
+    pub by_alignment: AlignmentTable<bool>,
     /// CLV ≤ 0.3 `# unverified initial` (v3.1 설계 edge안).
     pub clv_max: Rate,
     /// Sell floor `c − 0.25·A_pin` `# unverified initial` (v3.1 설계 edge안).
@@ -93,6 +100,17 @@ pub struct MgmtPolicy {
     pub htf_reversal: HtfReversalAction,
     /// `mgmt.runner_trail_tf` ([`RunnerTrailTf`]; read by the kernel's R13 swing facts).
     pub runner_trail_tf: RunnerTrailTf,
+    /// D-95 `mgmt.tp1_cap_r` 1.5 `# unverified initial`: the TACTICAL rests no farther than
+    /// `avg ± tp1_cap_r·R` (R = |avg − card E|) when the planned T1 is farther. `None` = T1 only
+    /// (≤ v63 arms).
+    pub tp1_cap_r: Option<Rate>,
+    /// D-95 `mgmt.tp1_share` 0.5: TACTICAL share of WITH and NEUTRAL campaigns (runner =
+    /// `1 − share`; AGAINST keeps its T1-in-full column). `None` = the card's `runner_fraction`.
+    pub tp1_share: Option<Rate>,
+    /// D-95 `mgmt.profit_lock_step_r` 1.0 `# unverified initial`: once the TACTICAL filled, E_rt
+    /// goes to break-even (avg ± c_rt) and then one step of this many R for each further step of
+    /// favourable excursion beyond the TP1 price. `None` = no profit lock (D-62 ③ arms).
+    pub profit_lock_step_r: Option<Rate>,
 }
 
 impl MgmtPolicy {
@@ -104,6 +122,11 @@ impl MgmtPolicy {
             runner_rule: RunnerRule::C,
             near_reject: NearRejectPolicy {
                 enabled: true,
+                by_alignment: AlignmentTable {
+                    with: false,
+                    neutral: true,
+                    against: true,
+                },
                 clv_max: hundredths(30),
                 floor_a: hundredths(25),
                 arm_a: hundredths(150),
@@ -115,7 +138,25 @@ impl MgmtPolicy {
             protection_rearm_window: Dur(5 * Dur::MINUTE.0),
             htf_reversal: HtfReversalAction::Degrade,
             runner_trail_tf: RunnerTrailTf::Stf,
+            // D-95 (정민님 2026-10-21): TP1 = min(T1, 1.5R), half, then break-even and 1R steps.
+            tp1_cap_r: Some(hundredths(150)),
+            tp1_share: Some(hundredths(50)),
+            profit_lock_step_r: Some(hundredths(100)),
         }
+    }
+
+    /// The ≤ v63 arm: T1 near-reject early take-profit in every alignment column (D-92 off).
+    pub const fn before_v64() -> Self {
+        let mut policy = Self::v3_initial();
+        policy.near_reject.by_alignment = AlignmentTable {
+            with: true,
+            neutral: true,
+            against: true,
+        };
+        policy.tp1_cap_r = None;
+        policy.tp1_share = None;
+        policy.profit_lock_step_r = None;
+        policy
     }
 
     /// Fractions in `[0, 1]`, distances `≥ 0`, arm and window `> 0` (NUMERIC 경계).
@@ -134,7 +175,10 @@ impl MgmtPolicy {
             && self.protection_rearm_window.0 > 0
             && self
                 .tp_offset_width
-                .is_none_or(|width| width.0 > 0 && width.0 <= E8);
+                .is_none_or(|width| width.0 > 0 && width.0 <= E8)
+            && self.tp1_cap_r.is_none_or(|r| r.0 > 0)
+            && self.tp1_share.is_none_or(|share| share.0 > 0 && share.0 <= E8)
+            && self.profit_lock_step_r.is_none_or(|r| r.0 > 0);
         if ok { Ok(()) } else { Err(ManageError::Policy) }
     }
 }

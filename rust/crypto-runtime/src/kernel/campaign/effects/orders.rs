@@ -229,6 +229,38 @@ impl StepCampaign<'_> {
         // keeps resting until the next market step. Before, the missing card read as an elapsed TTL
         // and a re-pegged order was re-quoted at its emergency price (2026-10-19 pre-build review).
         let control_cut = lanes.is_empty();
+        // D-86 ⑥: after a campaign of a side filled, every working leg of the side is re-certified
+        // on the joint liquidation line (inventory + every leg that can still fill, outermost E,
+        // highest granted L*), newest sibling first (`siblings::select_sibling_cancels`); a
+        // selected leg is cancelled below (`StageRecheckFailed`, `fill:SIBLING_LIQ_INFEASIBLE`).
+        // Selected before the other cancels of this pass, so a leg another cause ends here still
+        // counts in the joint (conservative). Not applied under a kill (the kill cancels every leg).
+        // The stress slip is the range of the symbol's last 1m bar, the bar this tick reads
+        // (`siblings::compute_bar_slip`); no bar → the leg is selected (fail-closed). A control-only
+        // cut (no lanes) cancels nothing here.
+        let sibling = if control_cut {
+            std::collections::BTreeSet::new()
+        } else {
+            crate::kernel::campaign::siblings::select_sibling_cancels(
+                state,
+                self.config,
+                |symbol| {
+                    let bar = lanes
+                        .iter()
+                        .find(|lane| lane.symbol() == symbol)?
+                        .feed
+                        .m1
+                        .bars
+                        .last()?;
+                    crate::kernel::campaign::siblings::compute_bar_slip(
+                        self.config,
+                        symbol,
+                        bar.bar.high,
+                        bar.bar.low,
+                    )
+                },
+            )
+        };
         for key in keys {
             let Some(order) = state.orders.get(&key).cloned() else {
                 continue;
@@ -280,6 +312,10 @@ impl StepCampaign<'_> {
                 let cancel = match cancel {
                     Some(cause) => Some(cause),
                     None if killed => None,
+                    None if sibling.contains(&key) => {
+                        self.bump_drop("fill", crate::kernel::level_ban::SIBLING_LIQ_INFEASIBLE);
+                        Some(UpstreamCancel::StageRecheckFailed)
+                    }
                     None => self.assess_touch_regate(state, lane, &order, quote, venue_tick),
                 };
                 // D-57 ② (lead decision 2026-10-13): risk fixed at E — the re-pegged touch order
@@ -433,11 +469,9 @@ impl StepCampaign<'_> {
             None => order.order.resting_px()?,
         };
         let t1 = book.gate.t1_near;
-        let mut thresholds = policies.scenario.gate_thresholds(book.card.alignment);
-        let pin = book.card.pin.package.as_ref()?;
-        let bundle = state.package_registry.fetch_pinned(pin).ok()?;
-        let floor = i64::try_from(bundle.ir().declaration.scenario.limits.min_room_r.e8).ok()?;
-        thresholds.room_min_r = thresholds.room_min_r.max(crypto_domain::num::Rate(floor));
+        // D-88: the card's one stage threshold (`package_gate_thresholds`), as at creation and
+        // every stage re-gate.
+        let thresholds = self.compute_stage_thresholds(state, book.card).ok()?;
         let reading = room_gate(side, resting, emergency, t1, &terms, thresholds).ok()?;
         if reading.verdict != RoomVerdict::Pass || reading.u.0 <= 0 {
             return None;
@@ -460,6 +494,28 @@ impl StepCampaign<'_> {
             room_limit_px,
         };
         let (joint_position, joint_emergency) = self.read_sweep_joint(state, order, &replan)?;
+        let liquidation_buffer =
+            compute_liq_buffer(&policies.risk, terms.slip, c.geometry.a_f64).ok()?;
+        // D-86: a joint spanning sibling campaigns must also be feasible at its highest granted
+        // L*, as at approval (the certificate below re-checks it at this leg's original L*).
+        let side_leverage = crate::kernel::campaign::siblings::read_side_joint_leverage(
+            state,
+            order.symbol,
+            side,
+        )
+        .ok()?;
+        if let Some(leverage) = side_leverage
+            && !crypto_campaign::feasibility::liq_feasible(
+                &joint_position,
+                leverage,
+                &MaintenanceTerms::from(spec),
+                joint_emergency,
+                liquidation_buffer,
+            )
+            .unwrap_or(false)
+        {
+            return None;
+        }
         let certificate = commitment::assess_sweep_terms(
             c,
             order,
@@ -470,12 +526,7 @@ impl StepCampaign<'_> {
                 at: self.at,
                 joint_position,
                 joint_emergency,
-                liquidation_buffer: compute_liq_buffer(
-                    &policies.risk,
-                    terms.slip,
-                    c.geometry.a_f64,
-                )
-                .ok()?,
+                liquidation_buffer,
             },
             self.config,
         )
@@ -695,7 +746,15 @@ impl StepCampaign<'_> {
         };
         // v61 review #1: the certificate checks the joint at the grant's limit price; the order
         // will rest at the touch, so the joint is re-checked with this leg costed there, at the
-        // original L* (the certificate's margin fields stay the grant's).
+        // original L* (the certificate's margin fields stay the grant's). D-86: a joint spanning
+        // sibling campaigns is checked at its highest granted L*, as at approval.
+        let Ok(side_leverage) = crate::kernel::campaign::siblings::read_side_joint_leverage(
+            state,
+            order.symbol,
+            order.order.side(),
+        ) else {
+            return skip(self, "STAGE_SKIPPED:TOUCH_INPUTS");
+        };
         let repriced = is_repriced_leg_feasible(
             &joint_position,
             RepricedLeg {
@@ -703,7 +762,7 @@ impl StepCampaign<'_> {
                 granted_px: source.limit_px,
                 touch_px: px,
             },
-            source.leverage,
+            side_leverage.map_or(source.leverage, |l| l.max(source.leverage)),
             &MaintenanceTerms::from(spec),
             (joint_emergency, liquidation_buffer),
         );

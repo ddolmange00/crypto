@@ -202,6 +202,7 @@ fn build_manage_input(event: TEvent, alignment: Alignment, set: &ArmPolicySet) -
             event,
             alignment,
             runner_fraction: set.scenario.runner_fraction,
+            r_unit_px: None,
             zone: ZoneBand {
                 lo: px(110),
                 hi: px(112),
@@ -226,7 +227,9 @@ fn build_manage_input(event: TEvent, alignment: Alignment, set: &ArmPolicySet) -
 pub fn build_manage_fixtures(set: &ArmPolicySet) -> Vec<ManageInput> {
     let mut r7 = build_manage_input(TEvent::None, Alignment::With, set);
     r7.thesis.htf_opposite_confirmed = true;
-    let mut near = build_manage_input(TEvent::NearReject, Alignment::With, set);
+    // NEUTRAL: from engine v64 the WITH column holds on a near reject (D-92), so arm ⑫ would not
+    // move the fixture there.
+    let mut near = build_manage_input(TEvent::NearReject, Alignment::Neutral, set);
     near.position.tactical_resting_qty = Qty(40_000_000);
     near.target.stf_bar = Some(StfBar {
         high: Px(109 * E8 + 80_000_000),

@@ -199,6 +199,38 @@ fn apply_order_bars(
                 .or_default() += 1;
             continue;
         }
+        if order.order.state() != crypto_domain::shadow::OrderState::CancelPending
+            && !super::campaign::siblings::is_sibling_joint_feasible(
+                state,
+                config,
+                &order,
+                || {
+                    super::campaign::siblings::compute_bar_slip(
+                        config,
+                        order.symbol,
+                        bar.high,
+                        bar.low,
+                    )
+                },
+                None,
+            )
+        {
+            // D-86 ⑥ at fill time: another campaign of this side holds inventory (booked earlier,
+            // this minute included) and this leg's fill would leave the side's joint position
+            // liquidating before its outermost E at the joint's highest L*, the buffer's stress
+            // slip being this bar's own range (deterministic in catch-up and on resume; no input →
+            // not feasible). The leg does not fill;
+            // the order tick of this step re-certifies it (`SIBLING_LIQ_INFEASIBLE`). Two waiting
+            // siblings reached in one minute therefore never both fill unless jointly certified.
+            *work
+                .drops
+                .entry((
+                    "fill".into(),
+                    super::level_ban::SIBLING_LIQ_INFEASIBLE.into(),
+                ))
+                .or_default() += 1;
+            continue;
+        }
         let stop_line = state
             .campaigns
             .get(&order.campaign_id)
@@ -370,6 +402,15 @@ fn apply_tactical_fills(
             state.tactical.remove(&campaign_id);
             if let Some(campaign) = state.campaigns.get_mut(&campaign_id) {
                 campaign.step_facts.tactical_filled = qty;
+                // D-95: the first TP1 fill starts the break-even / 1R-step lock.
+                if config.policies.management.profit_lock_step_r.is_some()
+                    && campaign.mgmt.profit_lock.is_none()
+                {
+                    campaign.mgmt.profit_lock = Some(crate::kernel::state::ProfitLock {
+                        tp1_px: order.limit_px,
+                        peak_px: order.limit_px,
+                    });
+                }
             }
         }
     }

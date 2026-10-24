@@ -7,6 +7,7 @@ use crypto_domain::campaign::{
 };
 use crypto_domain::num::{Px, Qty};
 use crypto_domain::scenario::EntryStage;
+use crypto_domain::shadow::ProtectionStatus;
 
 use super::ManageError;
 use super::input::ManageInput;
@@ -216,7 +217,22 @@ impl Draft {
         let exits = self.has(ManageAction::Exit);
         let any_resting = position.resting_increase || position.tactical_resting_qty.0 > 0;
         let cancel_for_exit = exits && any_resting;
-        let cancel_for_block = !increase_blocks.is_empty() && position.resting_increase;
+        // Blocks that only hold NEW increases and leave the resting planned ones (D-53 cancels
+        // the ladder legs only on card invalid · mark E · TRIGGERED · TTL · kill):
+        // - AwaitingObservation: the first sTF close after the fill is not seen yet;
+        // - ProtectionDebt while the protection is being armed at this very decision (the first
+        //   fill armed E_rt PENDING and this step's R4 REARM confirms it). A PENDING older than
+        //   this decision is real debt and still cancels.
+        // 2026-10-21 replay: the arming-step R4 cancelled legs 2·3 one minute after leg 1 filled
+        // (16 of 17 filled ladders kept leg 1 only; funnel `cancel:INCREASE:BLOCK:ProtectionDebt`).
+        let arming_now = input.protection.status != ProtectionStatus::Protected
+            && input.protection.unprotected_since == Some(input.decided_at);
+        let cancel_for_block = position.resting_increase
+            && increase_blocks.iter().any(|block| match block {
+                IncreaseBlock::AwaitingObservation => false,
+                IncreaseBlock::ProtectionDebt => !arming_now,
+                _ => true,
+            });
         if cancel_for_exit || cancel_for_block {
             self.actions.insert(ManageAction::Cancel);
         }

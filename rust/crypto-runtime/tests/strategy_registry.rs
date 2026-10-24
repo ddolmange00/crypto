@@ -461,16 +461,16 @@ fn declared_priority_and_key_tie_break_are_independent_of_catalog_order() -> Fal
     dependencies.insert(compile_package(include_str!(
         "../../../strategies/packages/A/1.0.0/strategy.toml"
     ))?)?;
-    // The engine-current body (0.54.0, kernel.v63): an older body pinned to another engine is
+    // The engine-current body (0.55.0, kernel.v64): an older body pinned to another engine is
     // refused by `bundle.compatibility` (only engine strings differ from 0.39.0).
     let first = compile_bundle(
-        include_str!("../../../strategies/packages/REFERENCE_A/0.54.0/bundle.toml"),
+        include_str!("../../../strategies/packages/REFERENCE_A/0.55.0/bundle.toml"),
         &dependencies,
         &AvailablePrimitives::v3_initial(KERNEL_ENGINE_VERSION),
         &CampaignCommonBounds::INITIAL,
         &ScenarioPolicy::v3_initial(),
     )?;
-    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.54.0/bundle.toml")
+    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.55.0/bundle.toml")
         .replace("id = \"REFERENCE_A\"", "id = \"REFERENCE_SECOND\"");
     let second = compile_bundle(
         &text,

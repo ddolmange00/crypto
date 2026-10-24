@@ -105,6 +105,21 @@ pub fn build_multipliers(card: &ScenarioPolicy, alignment: Alignment, rank: Rank
     }
 }
 
+/// [`build_multipliers`] of a campaign's opening entry, whose score tier is known: a NEUTRAL entry
+/// at tier mid or higher reads `ScenarioPolicy::alignment_mult_neutral_scored` (D-94, engine v64;
+/// `score_low` = tier `Low`). Every other entry and the earlier arms read [`build_multipliers`].
+pub fn build_scored_multipliers(
+    card: &ScenarioPolicy,
+    alignment: Alignment,
+    rank: Rank,
+    score_low: bool,
+) -> Multipliers {
+    Multipliers {
+        alignment: card.read_alignment_mult(alignment, score_low),
+        rank: card.rank_mult(rank),
+    }
+}
+
 /// `R0_plan = r_fraction × Equity_snapshot × m_align × m_rank` (RISK-00 1), floored per factor.
 /// Computed once from the first `CapitalRequest`'s snapshot and fixed for the campaign.
 pub fn compute_r0_plan(

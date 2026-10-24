@@ -158,7 +158,7 @@ pub fn apply_v59_strategy_arms(policies: &mut KernelPolicies) {
     // engine v61 (D-57) arms off.
     policies.entry.confirmation_pricing = crypto_scenario::trigger::ConfirmationPricing::Zone;
     policies.entry.scout_budget_carry = false;
-    policies.entry.one_campaign_per_side = false;
+    policies.entry.side_slot = None;
     policies.entry.broken_level_ban = false;
     policies.entry.arbitration_gate = false;
     policies.entry.sizing_room_floor = false;
@@ -681,20 +681,26 @@ pub struct RestingOrder {
 
 /// Reserves `order`'s stage in `budget` (the budget must plan that stage); returns `u_px`.
 pub fn reserve_order_stage(budget: &mut CampaignBudget, order: &RestingOrder) -> Fallible<Px> {
-    reserve_stage_for_intent(budget, order, Digest32([5 + order.layer as u8; 32]))
+    reserve_stage_for_intent(
+        budget,
+        order,
+        Digest32([5 + order.layer as u8; 32]),
+        Side::Long,
+    )
 }
 
 fn reserve_stage_for_intent(
     budget: &mut CampaignBudget,
     order: &RestingOrder,
     intent_hash: Digest32,
+    side: Side,
 ) -> Fallible<Px> {
-    let u_px = Px(px(order.limit).0 - px(order.emergency).0);
+    let u_px = Px((px(order.limit).0 - px(order.emergency).0).abs());
     let request = CapitalRequest::try_from(CapitalRequestFields {
         campaign_id: budget.campaign_id(),
         layer_id: LayerId(order.layer),
         symbol: Symbol::BTC,
-        side: Side::Long,
+        side,
         risk_fraction: Rate(1_000_000),
         multipliers: Multipliers {
             alignment: Rate(E8),
@@ -737,24 +743,37 @@ pub fn rest_campaign_stage_order(
     campaign_id: CampaignId,
     order: &RestingOrder,
 ) -> Fallible<Digest32> {
+    rest_campaign_stage_order_with(state, config, campaign_id, order, FIXTURE_ORIGINAL_LEVERAGE)
+}
+
+/// [`rest_campaign_stage_order`] on the campaign's side (a short rests a post-only sell, ticked on
+/// a last trade below the limit) with the original grant at `leverage` (D-86 sibling joints).
+pub fn rest_campaign_stage_order_with(
+    state: &mut DecisionState,
+    config: &KernelConfig,
+    campaign_id: CampaignId,
+    order: &RestingOrder,
+    leverage: u32,
+) -> Fallible<Digest32> {
     use crypto_domain::ids::ApprovalId;
     use crypto_domain::shadow::{FillArm, OrderIntent, OrderIntentBody};
     use crypto_domain::trigger::LimitPolicy;
     use crypto_runtime::kernel::state::StageOrder;
     use crypto_shadow::limit_policy::{LimitTick, QuoteBasis, WorkingOrder};
     let campaign = state.campaigns.get_mut(&campaign_id).ok_or("campaign")?;
+    let side = campaign.side;
     let intent = OrderIntent::seal(OrderIntentBody {
         recipe: campaign.pin.entry_recipe.clone(),
         package: campaign.pin.package.clone(),
         campaign_id,
         layer_id: LayerId(order.layer),
         symbol: Symbol::BTC,
-        side: Side::Long,
+        side,
         qty: Qty(order.qty),
         reduce_only: false,
         approval_id: Some(ApprovalId(order.layer)),
         limit_policy: Some(LimitPolicy {
-            side: Side::Long,
+            side,
             post_only: true,
             peg_to_best: false,
             cap_px: px(order.limit),
@@ -764,7 +783,12 @@ pub fn rest_campaign_stage_order(
         }),
         created_at: Ts(order.at),
     })?;
-    let u_px = reserve_order_stage(&mut campaign.budget, order)?;
+    let u_px = reserve_stage_for_intent(
+        &mut campaign.budget,
+        order,
+        Digest32([5 + order.layer as u8; 32]),
+        side,
+    )?;
     let approval_intent_hash = campaign
         .budget
         .reservation_source(ReservationId(order.reservation))
@@ -777,7 +801,7 @@ pub fn rest_campaign_stage_order(
             qty: Qty(order.qty),
             cost: Money::notional(px(order.limit), Qty(order.qty)),
         },
-        FIXTURE_ORIGINAL_LEVERAGE,
+        leverage,
         emergency,
         config.policies.scenario.fees,
     )?;
@@ -790,7 +814,7 @@ pub fn rest_campaign_stage_order(
         limit_px: px(order.limit),
         emergency_px: emergency,
         u_px,
-        leverage: FIXTURE_ORIGINAL_LEVERAGE,
+        leverage,
         margin: original_claim.margin,
         expected_fees: original_claim.expected_fees,
     };
@@ -813,7 +837,10 @@ pub fn rest_campaign_stage_order(
         &LimitTick {
             now: Ts(order.at),
             tick: Px(1),
-            quote: QuoteBasis::LastTrade(px(order.limit + 0.5)),
+            quote: QuoteBasis::LastTrade(px(match side {
+                Side::Long => order.limit + 0.5,
+                Side::Short => order.limit - 0.5,
+            })),
             authority: &state.authority,
             mark_extreme: None,
             sweep_extreme: None,

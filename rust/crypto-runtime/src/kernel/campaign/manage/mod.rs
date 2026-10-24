@@ -102,6 +102,8 @@ fn manage_error(detail: impl ToString) -> KernelError {
 pub(crate) enum ManageEffect {
     CancelIncreases {
         campaign_id: CampaignId,
+        /// Why the working increases leave (funnel `cancel:INCREASE:<source>`; diagnostics only).
+        source: String,
     },
     Exit {
         campaign_id: CampaignId,
@@ -318,6 +320,10 @@ impl StepCampaign<'_> {
         {
             c.htf_latch = true;
         }
+        // D-95: every evaluation of a campaign past its TP1 (a HOLD included), not on an exit.
+        if !actions.contains(&ManageAction::Exit) {
+            self.apply_profit_lock(state, lane, campaign_id, input, work)?;
+        }
         if only_hold {
             return Ok(());
         }
@@ -347,7 +353,15 @@ impl StepCampaign<'_> {
         }
         let exit_reason = decision.bundle.exit.map(|cause| cause.reason);
         if actions.contains(&ManageAction::Cancel) {
-            effects.push(ManageEffect::CancelIncreases { campaign_id });
+            let source = match (decision.bundle.exit, decision.increase_blocks.iter().next()) {
+                (Some(cause), _) => format!("EXIT:{:?}", cause.reason),
+                (None, Some(block)) => format!("BLOCK:{block:?}"),
+                (None, None) => "MANAGE".to_string(),
+            };
+            effects.push(ManageEffect::CancelIncreases {
+                campaign_id,
+                source,
+            });
         }
         if actions.contains(&ManageAction::Exit) {
             effects.push(ManageEffect::Exit {
@@ -427,6 +441,74 @@ impl StepCampaign<'_> {
                 work.push(K::ManageIntent, self.at, &payload)
             }
         }
+    }
+
+    /// D-95 profit lock: after the TP1 (TACTICAL) fill, E_rt goes to break-even (avg ± c_rt) and
+    /// then one `profit_lock_step_r`·R step for each further step of the most favourable 1m extreme
+    /// beyond the TP1 price (R = |avg − card E|). The `S_close` candidate is the lock ± the D-62 ②
+    /// trail margin, so the derived E_rt lands on the lock; the ratchet keeps no-retreat and the
+    /// structural candidates (the more protective line wins).
+    fn apply_profit_lock(
+        &mut self,
+        state: &mut DecisionState,
+        lane: &SymbolLane<'_>,
+        campaign_id: CampaignId,
+        input: &ManageInput,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        let Some(step_r) = self.config.policies.management.profit_lock_step_r else {
+            return Ok(());
+        };
+        let Some(r_unit) = input.target.r_unit_px.filter(|r| r.0 > 0) else {
+            return Ok(());
+        };
+        let bars = &lane.feed.m1.bars;
+        let end = bars.partition_point(|bar| bar.available_at <= self.at);
+        let last = bars[..end].last().map(|bar| (bar.bar.high, bar.bar.low));
+        let Some(c) = state.campaigns.get_mut(&campaign_id) else {
+            return Ok(());
+        };
+        let side = c.side;
+        let Some(lock) = c.mgmt.profit_lock.as_mut() else {
+            return Ok(());
+        };
+        if let Some((high, low)) = last {
+            lock.peak_px = match side {
+                crypto_domain::symbol::Side::Long => lock.peak_px.max(high),
+                crypto_domain::symbol::Side::Short => lock.peak_px.min(low),
+            };
+        }
+        let beyond = match side {
+            crypto_domain::symbol::Side::Long => lock.peak_px.0 - lock.tp1_px.0,
+            crypto_domain::symbol::Side::Short => lock.tp1_px.0 - lock.peak_px.0,
+        };
+        let step_px = i128::from(r_unit.0) * i128::from(step_r.0) / i128::from(crypto_domain::num::E8);
+        let steps = if step_px > 0 { i128::from(beyond.max(0)) / step_px } else { 0 };
+        let locked = i128::from(input.target.round_trip_cost_px.0) + steps * step_px;
+        let margin = crypto_scenario::risk_geometry::compute_a_buffer(
+            self.config.policies.scenario.trail_emergency_m,
+            c.geometry.a_f64,
+        )
+        .map_err(manage_error)?;
+        let tick = self
+            .config
+            .specs
+            .get(&c.symbol)
+            .ok_or_else(|| manage_error("profit lock instrument spec unavailable"))?
+            .tick;
+        let margin = i128::from(margin.0.max(tick.0));
+        let avg = i128::from(input.position.avg_px.0);
+        let candidate = match side {
+            crypto_domain::symbol::Side::Long => avg + locked + margin,
+            crypto_domain::symbol::Side::Short => avg - locked - margin,
+        };
+        let candidate = i64::try_from(candidate)
+            .map(Px)
+            .map_err(|_| manage_error("profit lock price out of range"))?;
+        if candidate.0 <= 0 {
+            return Ok(());
+        }
+        self.apply_close_stop(state, campaign_id, candidate, work)
     }
 
     pub(super) fn apply_close_stop(

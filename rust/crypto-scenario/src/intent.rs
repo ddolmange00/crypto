@@ -207,8 +207,18 @@ pub fn build_entry_intent(
     }
     let (ctx, stage) = (req.ctx, req.hit.stage);
     let touch = is_touch_priced(stage, policy);
+    let retrace = is_retrace_priced(stage, policy);
     let cap = match (policy.card.entry_price, stage) {
         _ if touch => compute_touch_px(ctx, req)?,
+        // D-96 ⓑ: the qualifying bar's middle; a hit without its bar (the sTF bar left the feed)
+        // rests at the zone cap — never at the touch.
+        _ if retrace => match req.hit.retrace_px {
+            Some(middle) => match ctx.side() {
+                Side::Long => floor_to_tick(middle, ctx.tick)?,
+                Side::Short => ceil_to_tick(middle, ctx.tick)?,
+            },
+            None => compute_stage_cap(ctx, stage, policy)?,
+        },
         (EntryPriceRule::TriggerClose, EntryStage::Scout | EntryStage::Confirmation) => {
             let reference = req.reference_px.ok_or(TriggerError::Input {
                 rule: "TRIGGER_CLOSE entry needs the decision's last 1m close",
@@ -271,6 +281,13 @@ pub fn build_entry_intent(
         intent: EntryIntent::seal(body)?,
         limit_px,
     })
+}
+
+/// D-96 ⓑ: CONFIRMATION and CONVICTION rest at the qualifying bar's middle under
+/// `entry.confirmation_pricing = RETRACE`.
+fn is_retrace_priced(stage: EntryStage, policy: &EntryRules<'_>) -> bool {
+    policy.entry.confirmation_pricing == ConfirmationPricing::Retrace
+        && matches!(stage, EntryStage::Confirmation | EntryStage::Conviction)
 }
 
 /// D-57 ②: CONFIRMATION and CONVICTION rest at the touch under

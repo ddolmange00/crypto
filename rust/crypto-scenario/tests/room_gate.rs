@@ -3,6 +3,7 @@
 //! C50-02 · C50-05, T40c · T42c · T98; design 06 §I-1a "Ztop RB(03:00)" row).
 use crypto_domain::num::{Dur, E8, Px, Rate};
 use crypto_domain::symbol::Side;
+use crypto_domain::trend::Alignment;
 use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::risk_geometry::{
     CostTerms, FeeSchedule, GateThresholds, RoomVerdict, SlipInputs, emergency_line,
@@ -262,5 +263,120 @@ fn funding_fallback_is_paid_both_ways_and_measured_funding_is_side_signed() -> T
     let short = estimate_fund_rate(Side::Short, longs_pay, hold, fallback, interval)?;
     assert_eq!((long.fund_rate, long.estimated), (Rate(15_000), false));
     assert_eq!(short.fund_rate, Rate(0));
+    Ok(())
+}
+
+/// D-88 package floor 1.2 (MAJOR_* · SHORT_*).
+fn major_floor() -> Option<Rate> {
+    Some(Rate(120 * E8 / 100))
+}
+
+fn zero_cost() -> CostTerms {
+    CostTerms {
+        fees: FeeSchedule {
+            maker: Rate(0),
+            taker: Rate(0),
+        },
+        slip: Px(0),
+        fund_rate: Rate(0),
+    }
+}
+
+/// D-88: v64 threshold = package floor × alignment ratio (WITH 0.96 · NEUTRAL 1.2 · AGAINST
+/// 1.44); the v63 arm keeps `max(row, floor)` = 1.2 everywhere; the common row stays a floor; no
+/// package = the row alone.
+#[test]
+fn d88_room_threshold_is_the_package_floor_times_the_alignment_ratio() -> TestResult {
+    let v64 = ScenarioPolicy::v3_initial();
+    let v63 = ScenarioPolicy::before_v64();
+    for (alignment, scaled, row) in [
+        (Alignment::With, 96, 80),
+        (Alignment::Neutral, 120, 100),
+        (Alignment::Against, 144, 120),
+    ] {
+        let at64 = v64.package_gate_thresholds(alignment, major_floor());
+        assert_eq!(at64.room_min_r, Rate(scaled * E8 / 100), "{alignment:?}");
+        assert_eq!(at64.cost_multiple, v64.cost_multiple);
+        let at63 = v63.package_gate_thresholds(alignment, major_floor());
+        assert_eq!(at63.room_min_r, Rate(120 * E8 / 100), "{alignment:?}");
+        let bare = v64.package_gate_thresholds(alignment, None);
+        assert_eq!(bare, v64.gate_thresholds(alignment));
+        assert_eq!(bare.room_min_r, Rate(row * E8 / 100));
+    }
+    // IND_PULLBACK floor 1.5, WITH only → 1.2.
+    let ind = v64.package_gate_thresholds(Alignment::With, Some(Rate(150 * E8 / 100)));
+    assert_eq!(ind.room_min_r, Rate(120 * E8 / 100));
+    // A floor whose scaled value falls under the common row never relaxes it (0.9 × 0.8 = 0.72).
+    let low = v64.package_gate_thresholds(Alignment::With, Some(Rate(90 * E8 / 100)));
+    assert_eq!(low.room_min_r, Rate(80 * E8 / 100));
+    // Rounding up: 1.00000001 × 0.8 = 0.800000008 → 0.80000001.
+    let odd = v64.package_gate_thresholds(Alignment::With, Some(Rate(E8 + 1)));
+    assert_eq!(odd.room_min_r, Rate(80_000_001));
+    Ok(())
+}
+
+/// D-88 cases of the design (zero cost, so the net room is exactly `(T − P) / (P − E)`): WITH
+/// net 1.0 passes (0.96), NEUTRAL net 1.0 fails (1.2), AGAINST net 1.4 fails (1.44); the v63
+/// arm fails WITH net 1.0 (1.2).
+#[test]
+fn d88_with_net_one_passes_neutral_one_and_against_one_point_four_fail() -> TestResult {
+    let v64 = ScenarioPolicy::v3_initial();
+    let v63 = ScenarioPolicy::before_v64();
+    let terms = zero_cost();
+    let gate = |policy: &ScenarioPolicy, alignment: Alignment, t1: &str| {
+        let thresholds = policy.package_gate_thresholds(alignment, major_floor());
+        let reading = room_gate(Side::Long, px("100")?, px("99")?, px(t1)?, &terms, thresholds)?;
+        Ok::<_, Box<dyn std::error::Error>>(reading)
+    };
+    let with = gate(&v64, Alignment::With, "101")?;
+    assert_eq!(with.net_room_r, Some(Rate(E8)));
+    assert_eq!(with.verdict, RoomVerdict::Pass);
+    assert_eq!(
+        gate(&v64, Alignment::Neutral, "101")?.verdict,
+        RoomVerdict::RoomFail
+    );
+    let against = gate(&v64, Alignment::Against, "101.4")?;
+    assert_eq!(against.net_room_r, Some(Rate(140 * E8 / 100)));
+    assert_eq!(against.verdict, RoomVerdict::RoomFail);
+    assert_eq!(
+        gate(&v64, Alignment::Against, "101.44")?.verdict,
+        RoomVerdict::Pass
+    );
+    assert_eq!(
+        gate(&v63, Alignment::With, "101")?.verdict,
+        RoomVerdict::RoomFail
+    );
+    Ok(())
+}
+
+/// D-60 ② under D-88: the entry intent's limit p* (`entry_price_limit`) and the stage re-gate
+/// (`room_gate`) read the one threshold `package_gate_thresholds` — p* passes the re-gate and one
+/// tick more aggressive fails it, both sides, every alignment; the WITH limit moves toward T1 vs
+/// the v63 arm (the dial acts at the intent too).
+#[test]
+fn d88_intent_limit_and_stage_regate_read_one_threshold() -> TestResult {
+    let v64 = ScenarioPolicy::v3_initial();
+    let v63 = ScenarioPolicy::before_v64();
+    let terms = terms("0.05", Rate(0))?;
+    for (side, t1, e, direction) in [
+        (Side::Long, "110", "95", 1),
+        (Side::Short, "90", "105", -1),
+    ] {
+        let (t1, e) = (px(t1)?, px(e)?);
+        for alignment in [Alignment::With, Alignment::Neutral, Alignment::Against] {
+            let thresholds = v64.package_gate_thresholds(alignment, major_floor());
+            let limit = entry_price_limit(side, t1, e, &terms, thresholds, tick())?;
+            let regate = room_gate(side, limit, e, t1, &terms, thresholds)?;
+            assert_eq!(regate.verdict, RoomVerdict::Pass, "{side:?} {alignment:?}");
+            let beyond = Px(limit.0 + direction * tick().0);
+            let regate = room_gate(side, beyond, e, t1, &terms, thresholds)?;
+            assert_ne!(regate.verdict, RoomVerdict::Pass, "{side:?} {alignment:?}");
+        }
+        let with64 = v64.package_gate_thresholds(Alignment::With, major_floor());
+        let with63 = v63.package_gate_thresholds(Alignment::With, major_floor());
+        let limit64 = entry_price_limit(side, t1, e, &terms, with64, tick())?;
+        let limit63 = entry_price_limit(side, t1, e, &terms, with63, tick())?;
+        assert!((limit64.0 - limit63.0) * direction > 0, "{side:?}");
+    }
     Ok(())
 }

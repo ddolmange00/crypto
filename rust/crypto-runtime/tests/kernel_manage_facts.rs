@@ -108,18 +108,19 @@ fn hold_checkpoint_fires_at_the_horizon_and_reduces_to_the_runner_fraction_once(
         .filter(|(_, payload)| payload["rule"] == "R12")
         .collect();
     // Second close: the horizon fires, room_now is negative (T below the mark), R_E PnL > 0 and
-    // REDUCE is unused → keep 60 % (WITH). Third close: the next due (elapsed + horizon/2) fires
-    // again, HOLD is still impossible and REDUCE was used → EXIT (MGMT-07 "REDUCE는 캠페인당 1회").
+    // REDUCE is unused → keep 75 % (WITH runner, D-92 engine v64; v63: 60 %). Third close: the
+    // next due (elapsed + horizon/2) fires again, HOLD is still impossible and REDUCE was used →
+    // EXIT (MGMT-07 "REDUCE는 캠페인당 1회").
     assert_eq!(r12.len(), 2, "REDUCE then EXIT: {intents:?}");
     let (at, payload) = r12[0];
     assert_eq!(*at, Ts(SYNTH_START + 2 * HOUR), "the second 1H close");
     assert_eq!(payload["reason"], "Checkpoint");
-    assert_eq!(payload["reduce_e8"], 4 * E8);
+    assert_eq!(payload["reduce_e8"], 25 * E8 / 10);
     assert_eq!(payload["exit"], serde_json::json!({"CHECKPOINT": "REDUCE"}));
     let (at, payload) = r12[1];
     assert_eq!(*at, Ts(SYNTH_START + 3 * HOUR), "the third 1H close");
     assert_eq!(payload["exit"], serde_json::json!({"CHECKPOINT": "EXIT"}));
-    assert_eq!(payload["reduce_e8"], 6 * E8, "the kept runner exits");
+    assert_eq!(payload["reduce_e8"], 75 * E8 / 10, "the kept runner exits");
     assert!(
         intents.iter().all(|(_, p)| p["rule"] == "R12"),
         "{intents:?}"

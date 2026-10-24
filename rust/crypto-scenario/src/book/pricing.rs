@@ -279,17 +279,27 @@ pub(super) fn read_package_target(
     }
 }
 
-/// A package may tighten, never relax, the common room threshold on any repricing.
+/// A package may tighten, never relax, the common room threshold on any repricing; the floor
+/// joins the alignment row by `ScenarioPolicy::package_gate_thresholds` (D-60 ② · D-88), the
+/// rule of the card's creation and of the kernel's intent and stage re-gates.
 pub(super) fn read_package_thresholds(
     ctx: &StepContext<'_, '_>,
     card: &crypto_domain::scenario::ScenarioCard,
 ) -> Result<GateThresholds, BookError> {
-    let mut thresholds = ctx.policy.gate_thresholds(card.alignment);
-    if let Some(pin) = &card.pin.package {
-        let limits = ctx.input.packages.read_limits(pin)?;
-        let floor = i64::try_from(limits.min_room_r.e8)
-            .map_err(|_| input_error("package room floor fits the numeric rate contract"))?;
-        thresholds.room_min_r = thresholds.room_min_r.max(Rate(floor));
-    }
-    Ok(thresholds)
+    let floor = match &card.pin.package {
+        Some(pin) => Some(read_package_room_floor(
+            &ctx.input.packages.read_limits(pin)?,
+        )?),
+        None => None,
+    };
+    Ok(ctx.policy.package_gate_thresholds(card.alignment, floor))
+}
+
+/// The package's `min_room_r` as a [`Rate`].
+pub(super) fn read_package_room_floor(
+    limits: &crate::bundle::source::ScenarioLimits,
+) -> Result<Rate, BookError> {
+    i64::try_from(limits.min_room_r.e8)
+        .map(Rate)
+        .map_err(|_| input_error("package room floor fits the numeric rate contract"))
 }

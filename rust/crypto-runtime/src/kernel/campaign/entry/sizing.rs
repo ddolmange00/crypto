@@ -6,8 +6,8 @@ use crypto_campaign::feasibility::{
 };
 use crypto_campaign::reservation::LadderSlot;
 use crypto_campaign::sizing::{
-    SizedStage, StageSizing, StageSizingInput, StageSkip, build_multipliers, compute_r0_plan,
-    size_stage_leg_with,
+    SizedStage, StageSizing, StageSizingInput, StageSkip, build_multipliers,
+    build_scored_multipliers, compute_r0_plan, size_stage_leg_with,
 };
 use crypto_domain::campaign::LayerKind;
 use crypto_domain::capital::{CapitalRequest, CapitalRequestFields};
@@ -73,6 +73,38 @@ impl StepCampaign<'_> {
         }
     }
 
+    /// `risk.trend_size` reading: how many of {the card sTF lane's 4H `flow`, the last-24h 15m
+    /// close-to-close move} run with the card side (an unknown reading counts as not with).
+    fn count_trend_agreement(
+        &self,
+        lane: &SymbolLane<'_>,
+        card: &crypto_domain::scenario::ScenarioCard,
+    ) -> u8 {
+        use crypto_domain::symbol::Side;
+        use crypto_domain::trend::Direction;
+        let lanes = lane.lanes();
+        let flow = lanes
+            .iter()
+            .find(|l| l.stf == card.scenario_tf)
+            .and_then(|l| l.trend)
+            .and_then(|observed| observed.value)
+            .map(|trend| trend.flow);
+        let flow_with = matches!(
+            (card.side, flow),
+            (Side::Long, Some(Direction::Up)) | (Side::Short, Some(Direction::Down))
+        );
+        let bars = &lane.feed.m15.bars;
+        let end = bars.partition_point(|bar| bar.available_at <= self.at);
+        let move_with = end > 96 && {
+            let (now, then) = (bars[end - 1].bar.close.0, bars[end - 97].bar.close.0);
+            match card.side {
+                Side::Long => now > then,
+                Side::Short => now < then,
+            }
+        };
+        u8::from(flow_with) + u8::from(move_with)
+    }
+
     /// `(request, R0_plan)` of a posted stage (the campaign's fixed R0 when it exists).
     fn build_stage_request(
         &mut self,
@@ -84,7 +116,7 @@ impl StepCampaign<'_> {
         let policies = &self.config.policies;
         let card = &posted.card;
         let campaign_id = campaign_id_of(card.card_id);
-        let multipliers = build_multipliers(&policies.scenario, card.alignment, card.rank);
+        let mut multipliers = build_multipliers(&policies.scenario, card.alignment, card.rank);
         let pending = state
             .pending_carry
             .get(&card.card_id)
@@ -97,13 +129,32 @@ impl StepCampaign<'_> {
             // D-54 · D-63: the opening stage's score tier scales the campaign risk once (×0.5 ·
             // 1 · 2 · 3, `entry.score`); R0_plan stays fixed for every later stage, leg and
             // PYRAMID check (T16).
-            (None, None) => compute_r0_plan(equity, policies.risk.r_fraction, multipliers)
-                .map_err(campaign_error)?
-                .mul_rate(
-                    posted.score_tier.read_multiplier(&policies.entry.score),
-                    crypto_domain::num::Rounding::Floor,
-                )
-                .map_err(campaign_error)?,
+            // D-94: m_align of the opening entry reads its score tier (NEUTRAL 1.0 at tier mid or
+            // higher, 0.7 at Low); the request records the multipliers R0_plan was built from.
+            (None, None) => {
+                multipliers = build_scored_multipliers(
+                    &policies.scenario,
+                    card.alignment,
+                    card.rank,
+                    posted.score_tier == crypto_scenario::score::SizeTier::Low,
+                );
+                let r0 = compute_r0_plan(equity, policies.risk.r_fraction, multipliers)
+                    .map_err(campaign_error)?
+                    .mul_rate(
+                        posted.score_tier.read_multiplier(&policies.entry.score),
+                        crypto_domain::num::Rounding::Floor,
+                    )
+                    .map_err(campaign_error)?;
+                match policies.risk.trend_size {
+                    Some(table) => r0
+                        .mul_rate(
+                            table.read(self.count_trend_agreement(lane, card)),
+                            crypto_domain::num::Rounding::Floor,
+                        )
+                        .map_err(campaign_error)?,
+                    None => r0,
+                }
+            }
         };
         let layer_index = card
             .stages
@@ -176,8 +227,8 @@ impl StepCampaign<'_> {
         else {
             return Ok(Err(LegDrop::Recorded));
         };
-        // D-60 ② (⚠-5): the same thresholds as the intent — the package `min_room_r` floor applied
-        // with max to the alignment row (`compute_stage_thresholds`); v59/v60 arm: the row only.
+        // D-60 ② (⚠-5) · D-88: the same thresholds as the intent — the package `min_room_r` floor
+        // joined with the alignment row (`compute_stage_thresholds`); v59/v60 arm: the row only.
         let thresholds = if policies.entry.sizing_room_floor {
             self.compute_stage_thresholds(state, card)?
         } else {

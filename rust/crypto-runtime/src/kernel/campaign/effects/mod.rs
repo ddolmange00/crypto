@@ -57,7 +57,9 @@ fn effect_error(detail: impl ToString) -> KernelError {
 
 /// What a request stands for, by request index.
 enum Plan {
-    Cancel,
+    Cancel {
+        source: String,
+    },
     Exit {
         reason: Option<crypto_domain::campaign::ExitReason>,
     },
@@ -132,7 +134,10 @@ impl StepCampaign<'_> {
         plans: &mut Vec<Plan>,
     ) -> Result<(), KernelError> {
         match effect {
-            ManageEffect::CancelIncreases { campaign_id } => {
+            ManageEffect::CancelIncreases {
+                campaign_id,
+                source,
+            } => {
                 for order in state
                     .orders
                     .values()
@@ -142,7 +147,9 @@ impl StepCampaign<'_> {
                         campaign_id,
                         intent_hash: order.order.intent_hash(),
                     });
-                    plans.push(Plan::Cancel);
+                    plans.push(Plan::Cancel {
+                        source: source.clone(),
+                    });
                 }
             }
             ManageEffect::Exit {
@@ -275,9 +282,15 @@ impl StepCampaign<'_> {
                 if !manage.contains(&exit) {
                     manage.push(exit);
                 }
-                let cancel = ManageEffect::CancelIncreases { campaign_id };
-                if !manage.contains(&cancel) {
-                    manage.push(cancel);
+                let cancels = manage.iter().any(|effect| {
+                    matches!(effect, ManageEffect::CancelIncreases { campaign_id: owner, .. }
+                        if *owner == campaign_id)
+                });
+                if !cancels {
+                    manage.push(ManageEffect::CancelIncreases {
+                        campaign_id,
+                        source: "EXIT:MANDATORY_RESIDUAL".to_string(),
+                    });
                 }
             }
             if (state
@@ -381,7 +394,7 @@ impl StepCampaign<'_> {
                     },
                 );
             }
-            Plan::Cancel | Plan::Rearm | Plan::Increase(_) => {}
+            Plan::Cancel { .. } | Plan::Rearm | Plan::Increase(_) => {}
         }
     }
 
@@ -397,9 +410,16 @@ impl StepCampaign<'_> {
             return Ok(());
         };
         match (outcome, plan) {
-            (EffectOutcome::Admitted(AdmittedEffect::CancelIncrease { intent_hash, .. }), _) => {
-                if let Some(order) = state.orders.get_mut(&intent_hash) {
+            (EffectOutcome::Admitted(AdmittedEffect::CancelIncrease { intent_hash, .. }), plan) => {
+                if let Some(order) = state.orders.get_mut(&intent_hash)
+                    && !order.pending_cancel
+                {
                     order.pending_cancel = true;
+                    // `fill:ORDER_CANCEL:Upstream(Exit)` names every pending cancel; this counter
+                    // keeps who asked for it (2026-10-21: block cancels read as "Exit").
+                    if let Plan::Cancel { source } = &plan {
+                        self.bump_drop("cancel", &format!("INCREASE:{source}"));
+                    }
                 }
                 Ok(())
             }

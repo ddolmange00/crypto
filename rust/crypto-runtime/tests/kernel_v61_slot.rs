@@ -12,20 +12,22 @@ use crypto_domain::campaign::ExitReason;
 use crypto_domain::ids::{CampaignId, LevelId};
 use crypto_domain::level::ApproachSide;
 use crypto_domain::num::Ts;
+use crypto_domain::scenario::ZoneBand;
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_runtime::chain::HashChain;
 use crypto_runtime::kernel::level_ban::{
-    NewCampaign, assess_new_campaign, record_closed_level_bans,
+    NewCampaign, SideClaim, SideClaims, assess_new_campaign, record_closed_level_bans,
 };
 use crypto_runtime::kernel::state::DecisionState;
 use crypto_runtime::kernel::{Kernel, KernelConfig, SymbolSource};
 use crypto_runtime::replay::context::EMPTY_CONTEXT;
+use crypto_scenario::trigger::SideSlotPolicy;
 use kernel_fixture::*;
 
 /// The fixture config with the v61 D-58 flags on.
 fn v61_config() -> Fallible<KernelConfig> {
     let mut config = synthetic_config()?;
-    config.policies.entry.one_campaign_per_side = true;
+    config.policies.entry.side_slot = Some(SideSlotPolicy::ONE_CAMPAIGN);
     config.policies.entry.broken_level_ban = true;
     Ok(config)
 }
@@ -47,6 +49,11 @@ fn new_campaign(id: u64, side: Side, level: u64) -> NewCampaign {
         symbol: Symbol::BTC,
         side,
         level_id: LevelId(level),
+        zone: ZoneBand {
+            lo: px(90.0),
+            hi: px(91.0),
+        },
+        r0_plan: None,
     }
 }
 
@@ -99,34 +106,90 @@ fn d58_second_same_side_campaign_is_refused_while_the_first_lives() -> Fallible<
     let config = v61_config()?;
     let policy = &config.policies.entry;
     let state = long_campaign_state(&config, &open_long())?;
-    let none = BTreeMap::new();
+    let none = SideClaims::new();
     assert_eq!(
-        assess_new_campaign(&state, policy, new_campaign(99, Side::Long, 30), &none),
+        assess_new_campaign(
+            &state,
+            policy,
+            new_campaign(99, Side::Long, 30),
+            &none,
+            None
+        ),
         Some("SYMBOL_SIDE_OPEN")
     );
     assert_eq!(
-        assess_new_campaign(&state, policy, new_campaign(99, Side::Short, 30), &none),
+        assess_new_campaign(
+            &state,
+            policy,
+            new_campaign(99, Side::Short, 30),
+            &none,
+            None
+        ),
         None
     );
     assert_eq!(
-        assess_new_campaign(&state, policy, new_campaign(CAMPAIGN.0, Side::Long, 11), &none),
+        assess_new_campaign(
+            &state,
+            policy,
+            new_campaign(CAMPAIGN.0, Side::Long, 11),
+            &none,
+            None
+        ),
         None,
         "the live campaign's own stages, legs and PYRAMID pass"
     );
     let empty = DecisionState::genesis(Ts(SYNTH_START));
-    let claimed = BTreeMap::from([((Symbol::BTC, Side::Long), CampaignId(98))]);
+    let claimed: SideClaims = BTreeMap::from([(
+        (Symbol::BTC, Side::Long),
+        BTreeMap::from([(
+            CampaignId(98),
+            SideClaim {
+                r0_plan: crypto_domain::num::Money(1),
+                zone: ZoneBand {
+                    lo: px(80.0),
+                    hi: px(81.0),
+                },
+            },
+        )]),
+    )]);
+    // D-86: under the v64 predicate the D-58 ① arm (one campaign) names a waiting sibling
+    // `SIDE_UNFILLED_CAP` (v63: `SYMBOL_SIDE_OPEN`); the refusal itself is unchanged.
     assert_eq!(
-        assess_new_campaign(&empty, policy, new_campaign(99, Side::Long, 30), &claimed),
+        assess_new_campaign(
+            &empty,
+            policy,
+            new_campaign(99, Side::Long, 30),
+            &claimed,
+            None
+        ),
+        Some("SIDE_UNFILLED_CAP")
+    );
+    assert_eq!(
+        assess_new_campaign(
+            &empty,
+            policy,
+            new_campaign(98, Side::Long, 30),
+            &claimed,
+            None
+        ),
+        None
+    );
+    // 2026-10-21 safety review S2-5: `SYMBOL_SIDE_OPEN` (a campaign of the side has filled) is
+    // invariant, so the v59 arm (no slot) refuses it too; a waiting sibling it admits.
+    let mut arm = *policy;
+    arm.side_slot = None;
+    assert_eq!(
+        assess_new_campaign(&state, &arm, new_campaign(99, Side::Long, 30), &none, None),
         Some("SYMBOL_SIDE_OPEN")
     );
     assert_eq!(
-        assess_new_campaign(&empty, policy, new_campaign(98, Side::Long, 30), &claimed),
-        None
-    );
-    let mut arm = *policy;
-    arm.one_campaign_per_side = false;
-    assert_eq!(
-        assess_new_campaign(&state, &arm, new_campaign(99, Side::Long, 30), &none),
+        assess_new_campaign(
+            &empty,
+            &arm,
+            new_campaign(99, Side::Long, 30),
+            &claimed,
+            None
+        ),
         None
     );
     Ok(())
@@ -157,30 +220,56 @@ fn d58_losing_emergency_close_bans_the_level_until_an_opposite_approach() -> Fal
     let key = (Symbol::BTC, LevelId(11), Side::Long);
     assert!(after.level_bans.is_banned(&key));
     let policy = &config.policies.entry;
-    let none = BTreeMap::new();
+    let none = SideClaims::new();
     assert_eq!(
-        assess_new_campaign(&after, policy, new_campaign(99, Side::Long, 11), &none),
+        assess_new_campaign(
+            &after,
+            policy,
+            new_campaign(99, Side::Long, 11),
+            &none,
+            None
+        ),
         Some("LEVEL_BANNED")
     );
     assert_eq!(
-        assess_new_campaign(&after, policy, new_campaign(99, Side::Long, 12), &none),
+        assess_new_campaign(
+            &after,
+            policy,
+            new_campaign(99, Side::Long, 12),
+            &none,
+            None
+        ),
         None
     );
     assert_eq!(
-        assess_new_campaign(&after, policy, new_campaign(99, Side::Short, 11), &none),
+        assess_new_campaign(
+            &after,
+            policy,
+            new_campaign(99, Side::Short, 11),
+            &none,
+            None
+        ),
         None
     );
     after
         .level_bans
         .clear_level(Symbol::BTC, LevelId(11), ApproachSide::Above);
-    assert!(after.level_bans.is_banned(&key), "same-side approach keeps it");
+    assert!(
+        after.level_bans.is_banned(&key),
+        "same-side approach keeps it"
+    );
     after
         .level_bans
         .clear_level(Symbol::BTC, LevelId(11), ApproachSide::Below);
     assert_eq!(
-        assess_new_campaign(&after, policy, new_campaign(99, Side::Long, 11), &none),
+        assess_new_campaign(
+            &after,
+            policy,
+            new_campaign(99, Side::Long, 11),
+            &none,
+            None
+        ),
         None
     );
     Ok(())
 }
-
