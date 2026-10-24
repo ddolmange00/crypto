@@ -596,7 +596,7 @@ tests = []
 [[store]]
 id = "z"
 name = "데스크 피드"
-path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json, book/<SYM>.json, liq_prints/<SYM>.json, liq_prints/_ring.json, liq/<SYM>.json, hl_whales.json, _cache/hl_leaderboard_slim.json, news.json, forecast/<SYM>.json, backtests.json, bt/<id>.json}"
+path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json, book/<SYM>.json, liq_prints/<SYM>.json, liq_prints/_ring.json, liq/<SYM>.json, hl_whales.json, _cache/hl_leaderboard_slim.json, news.json, forecast/<SYM>.json, signals/<SYM>.json, signals/catalog.json, terdien/<SYM>.json, terdien/model.json, backtests.json, bt/<id>.json}"
 format = "JSON 스냅샷(덮어쓰기, tmp→replace 원자 교체, 추가 0)"
 writer = "scripts/ops/crypto_desk_feed.py(커맨더 job crypto-desk-feed 5분) · crypto_book_relay.py(호가) · crypto_liq_relay.py(청산 체결 — OKX 공개 REST, _ring.json 24h·심볼당 ≤ 12,000건 ≈ ≤ 3MB) · crypto_backtest.py(백테스트 목록 · 실행별 차트 파일, 결과와 함께 최근 50개)"
 readers = ["crypto-surface /api/v1/feed/{name}(읽기 전용)"]

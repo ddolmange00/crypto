@@ -505,12 +505,12 @@ def lake_json(rel: str):
 
 def run_side_feeds() -> None:
     """Desk-only side feeds (정민님 2026-10-21 "수집도 연결해놔"): Hyperliquid whales (15 min), liquidation heatmap
-    from the lake (60 min), classified news (15 min), horizon forecast + scorecard (15 min, storage row ac). Each script throttles itself and keeps its previous file on error;
+    from the lake (60 min), classified news (15 min), horizon forecast + scorecard (15 min, storage row ac), verified signal marks (15 min), TERDIEN score line + marks (30 min). Each script throttles itself and keeps its previous file on error;
     a failure here never blocks market.json. News may take minutes (local model), so it runs detached."""
     import subprocess
     import sys
     low = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-    for script, timeout in (("crypto_hl_whales.py", 90), ("crypto_liq_heatmap.py", 120), ("crypto_forecast.py", 60)):
+    for script, timeout in (("crypto_hl_whales.py", 90), ("crypto_liq_heatmap.py", 120), ("crypto_forecast.py", 60), ("crypto_signal_marks.py", 90), ("crypto_terdien.py", 120)):
         try:
             subprocess.run([sys.executable, str(ROOT / "scripts" / "ops" / script), "--once"], cwd=ROOT, timeout=timeout, creationflags=low)
         except Exception as e:  # noqa: BLE001
