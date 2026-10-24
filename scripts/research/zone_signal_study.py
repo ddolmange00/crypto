@@ -293,8 +293,13 @@ def load_series(sym: str, stream: str, col: str, key: str) -> tuple[np.ndarray, 
     path = f"{E.lake(sym)}/{sym}/{stream}"
     if not os.path.isdir(path):
         return np.array([], dtype=np.int64), np.array([])
-    q = f"""select epoch_us(available_at)::BIGINT a, {col}/1e8 v
-            from read_parquet('{path}/year=202[1-6]/*/*.parquet')
+    src = f"read_parquet('{path}/year=202[1-6]/*/*.parquet')"
+    cols = {r[0] for r in duckdb.connect().execute(f"describe select * from {src}").fetchall()}
+    # research alt lake (fetch_alt_lake.py) writes funding without available_at: a settled funding
+    # rate is known at its settlement time, so the key column is the availability time there
+    avail = "available_at" if "available_at" in cols else key
+    q = f"""select epoch_us({avail})::BIGINT a, {col}/1e8 v
+            from {src}
             qualify row_number() over (partition by {key} order by revision desc) = 1 order by 1"""
     r = duckdb.connect().execute(q).fetchnumpy()
     return r["a"], r["v"]
