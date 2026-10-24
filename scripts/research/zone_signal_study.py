@@ -40,6 +40,16 @@ Exploratory scan: every pair of the predicates below x side x style, selected on
 (n >= 30, mean > 0, t >= 2), then reported on VAL and GAP. A survivor needs VAL and GAP mean > 0
 and n >= 30 each; with ~1,000 cells this is a screening list, not proof (Harvey-Liu-Zhu t > 3).
 
+v2 (2026-10-24, after the first run — definition corrections, not threshold tuning):
+  * capitulation v1 was not directional (a 2x-volume bar and a 2 ATR bar anywhere in 24h, up or
+    down) and fired on ~40 % of support touches — a volatility flag, not 투매. v2 = v1 AND the move
+    into the zone >= 3 ATR1H (support: drop from the 24h high close; resistance: rise). v1 kept as
+    `capit_v1` for transparency.
+  * stops on the 1H-ATR scale made costs dominate (round trip 0.12-0.2 % of price against a ~0.5-1 %
+    stop). Gross R, cost R and the stop size in % of price are now stored and reported so cost and
+    edge are separated. No threshold was changed. GAP has now been looked at once — say so when
+    reporting any v2 survivor.
+
 Windows: DISC 2022-08-01..2023-12-31 · VAL 2024-01-01..2025-03-26 · GAP 2025-04-01..2026-05-15.
 Nothing after 2026-05-15 is loaded (no rule may be tuned on 2026).
 
@@ -370,7 +380,9 @@ def build(sym: str) -> pl.DataFrame:
         touched_stop = (l[i] <= stop) if long else (h[i] >= stop)
         for tp in (2.0, 3.0):
             g = -1.0 if touched_stop else fixed_exit(h, l, c, i + 1, p, stop, long, tp, i + 1 + MAX_HOLD)
+            row[f"fade_g{int(tp)}"] = g
             row[f"fade_r{int(tp)}"] = g - cost_r(p, stop, E.MAKER)
+        row["fade_risk"] = abs(p - stop) / p
         for mode, name, trade_long in ((0, "break", not long), (1, "reclaim", long)):
             j, ent, stp = find_trigger(t, o, h, l, c, i, p, a, side, mode, H, TRIGGER_H * H, BREAK_K, SWEEP_PAD)
             ok = j > 0 and abs(ent - stp) > 0 and (trade_long == (ent > stp))
@@ -379,9 +391,12 @@ def build(sym: str) -> pl.DataFrame:
             for tp in (2.0, 3.0):
                 if ok:
                     g = fixed_exit(h, l, c, j, ent, stp, trade_long, tp, j + MAX_HOLD)
+                    row[f"{name}_g{int(tp)}"] = g
                     row[f"{name}_r{int(tp)}"] = g - cost_r(ent, stp, E.TAKER + SLIP)
                 else:
+                    row[f"{name}_g{int(tp)}"] = np.nan
                     row[f"{name}_r{int(tp)}"] = np.nan
+            row[f"{name}_risk"] = abs(ent - stp) / ent if ok else np.nan
         rows.append(row)
     df = pl.DataFrame(rows)
     print(sym, "events", len(df), f"{time.time() - t0:.0f}s", flush=True)
@@ -394,14 +409,15 @@ def add_states(df: pl.DataFrame) -> pl.DataFrame:
     against = ((s == 1) & (pl.col("dir4h") == -1)) | ((s == -1) & (pl.col("dir4h") == 1))
     one_way = against & (pl.col("er4h") >= ER_ONE_WAY)
     move24 = pl.when(s == 1).then(pl.col("drop24")).otherwise(pl.col("rise24"))
-    capit = (pl.col("climax24") >= CLIMAX) & (pl.col("max_rng24") >= RANGE_CAPIT)
+    capit_v1 = (pl.col("climax24") >= CLIMAX) & (pl.col("max_rng24") >= RANGE_CAPIT)
+    capit = capit_v1 & (move24 >= 3.0)  # v2: directional — the move INTO the zone
     orderly = one_way & (pl.col("vol_slope24") < 0) & (pl.col("rvol24") <= RVOL_DRY) & (pl.col("max_rng24") < RANGE_ORDERLY)
     df = df.sort("sym", "t").with_row_index("rid").with_columns(
         window=pl.when(pl.col("t") < WINDOWS["DISC"][1]).then(pl.lit("DISC"))
         .when(pl.col("t") < WINDOWS["VAL"][1]).then(pl.lit("VAL"))
         .when(pl.col("t") >= WINDOWS["GAP"][0]).then(pl.lit("GAP")).otherwise(pl.lit("SKIP")),
         against=against, with_trend=((s == 1) & (pl.col("dir4h") == 1)) | ((s == -1) & (pl.col("dir4h") == -1)),
-        one_way=one_way, capitulation=capit, orderly=orderly,
+        one_way=one_way, capitulation=capit, capit_v1=capit_v1, orderly=orderly,
         oi_flush=pl.col("oi_chg4h") <= OI_FLUSH, climax=pl.col("climax24") >= CLIMAX,
         vol_drying=(pl.col("vol_slope24") < 0) & (pl.col("rvol24") <= RVOL_DRY),
         deep_move=move24 >= 3.0,
@@ -440,11 +456,18 @@ def stats(r: np.ndarray) -> tuple[int, float, float, float]:
 
 def cell_rows(df: pl.DataFrame, label: str, mask: pl.Expr, style: str, tp: int = 2) -> list[dict]:
     col = f"{style}_r{tp}"
+    gcol = f"{style}_g{tp}"
     out = []
     for w in WINDOWS:
-        r = df.filter(mask & (pl.col("window") == w))[col].to_numpy().astype(float)
+        sub = df.filter(mask & (pl.col("window") == w))
+        r = sub[col].to_numpy().astype(float)
         n, m, tt, win = stats(r)
-        out.append({"cell": label, "style": style, "tp": tp, "window": w, "n": n, "mean_r": m, "t": tt, "win": win})
+        row = {"cell": label, "style": style, "tp": tp, "window": w, "n": n, "mean_r": m, "t": tt, "win": win}
+        if gcol in sub.columns:
+            g = sub[gcol].to_numpy().astype(float)
+            row["gross_r"] = float(np.nanmean(g)) if np.isfinite(g).any() else math.nan
+            row["risk_pct"] = float(np.nanmedian(sub[f"{style}_risk"].to_numpy().astype(float)) * 100) if np.isfinite(g).any() else math.nan
+        out.append(row)
     return out
 
 
@@ -471,10 +494,14 @@ def report() -> None:
     show(base_df.pivot(on="window", index=["cell", "style"], values=["n", "mean_r"]))
 
     sup, res = pl.col("side") == 1, pl.col("side") == -1
-    hyp = {"H1 support&capit&oi_flush&shelf -> reclaim (>0)": (sup & pl.col("capitulation") & pl.col("oi_flush") & pl.col("vp_shelf"), "reclaim"),
+    hyp = {"H0 all support touches -> fade": (sup, "fade"),
+           "H0 all support touches -> break short": (sup, "break"),
+           "H0 all support touches -> reclaim": (sup, "reclaim"),
+           "H1 support&capit&oi_flush&shelf -> reclaim (>0)": (sup & pl.col("capitulation") & pl.col("oi_flush") & pl.col("vp_shelf"), "reclaim"),
            "H1b support&capit&shelf -> reclaim (OI-free)": (sup & pl.col("capitulation") & pl.col("vp_shelf"), "reclaim"),
            "H2 support&orderly -> fade (<0)": (sup & pl.col("orderly"), "fade"),
            "H3a support&capit -> fade (touch)": (sup & pl.col("capitulation"), "fade"),
+           "H3v1 support&capit_v1 -> reclaim (v1 def, reference)": (sup & pl.col("capit_v1"), "reclaim"),
            "H3b support&capit -> reclaim": (sup & pl.col("capitulation"), "reclaim"),
            "H4 support&late_capit -> break short (<0)": (sup & pl.col("late_capit"), "break"),
            "H5 resistance&capit&oi_flush&shelf -> reclaim short (>0)": (res & pl.col("capitulation") & pl.col("oi_flush") & pl.col("vp_shelf"), "reclaim")}
@@ -485,7 +512,9 @@ def report() -> None:
     hdf = pl.DataFrame(hrows)
     hdf.write_csv(os.path.join(OUT, "hypotheses.csv"))
     print("\n== pre-registered hypotheses (net R) ==")
-    show(hdf.pivot(on="window", index=["cell", "style", "tp"], values=["n", "mean_r", "t"]))
+    vals = ["n", "mean_r", "t"] + (["gross_r", "risk_pct"] if "gross_r" in hdf.columns else [])
+    show(hdf.filter(pl.col("tp") == 2).pivot(on="window", index=["cell", "style"], values=vals))
+    print("(tp=3 rows are in hypotheses.csv; gross_r = before costs, risk_pct = median stop distance % of price)")
 
     scan = []
     for side, sname in ((1, "support"), (-1, "resistance")):
