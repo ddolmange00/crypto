@@ -90,11 +90,20 @@ MERGE_MIN = 240        # minutes; same-side touches closer than this ...  # unve
 MERGE_ATR = 0.5        # ... and within this x ATR1H are one event  # unverified initial
 SHELF_SHARE = 0.10     # meaningful shelf = >= 10 % of the window volume  # unverified initial
 BREAK_K = 0.25         # 1H close this x ATR1H through = break / sweep depth  # unverified initial
-TRIGGER_H = 12         # hours a break / reclaim may take after the touch  # unverified initial
+# Trade scale (v3, pre-registered 2026-10-24 BEFORE any 4h result): v2 at the 1H scale showed gross
+# R ~ 0 for every style (H0 fade -0.02/-0.03/+0.00, break +0.02/+0.10/+0.07, reclaim -0.04/-0.04/0.00)
+# with stops ~1 % of price, so costs (~0.2R) decided the sign. ZS_SCALE=4h re-runs the same events
+# logic with ATR4H stops / approach / merge, 4H-close triggers within 48h and a 10-day max hold.
+# Decision rule fixed now: if H0 gross is <= +0.05R in any window for every style at 4h, the
+# zone-touch entry branch is closed (zones stay for targets/stops only).
+SCALE = os.environ.get("ZS_SCALE", "1h")
+SUFFIX = "" if SCALE == "1h" else f"_{SCALE}"
+TRIGGER_H = 12 if SCALE == "1h" else 48  # hours a break / reclaim may take after the touch  # unverified initial
+BAR_US = (1 if SCALE == "1h" else 4) * 3600 * 10**6  # trigger bar = 1H or 4H close
 FADE_STOP = 1.0        # x ATR1H beyond the level  # unverified initial
 BREAK_STOP = 0.5       # x ATR1H back across the level  # unverified initial
 SWEEP_PAD = 0.1        # x ATR1H beyond the sweep extreme  # unverified initial
-MAX_HOLD = 3 * 1440    # 1m bars (edge_scan.MAX_HOLD_MIN)
+MAX_HOLD = (3 if SCALE == "1h" else 10) * 1440  # 1m bars (edge_scan.MAX_HOLD_MIN at 1h)
 SLIP = 0.0005          # per taker side (volume_dryup_lab.SLIP)
 # state thresholds — 정의서 D-3~D-5
 ER_ONE_WAY = 0.35      # 4H efficiency ratio  # unverified initial
@@ -336,7 +345,7 @@ def build(sym: str) -> pl.DataFrame:
     w1 = E.resample(m1, 10080)
     f1, f4 = h1_features(h1), h4_features(h4)
     ct1, ct4, ctd = h1["close_t"].to_numpy(), h4["close_t"].to_numpy(), d1["close_t"].to_numpy()
-    atr_m = E.asof(t, ct1, f1["atr1h"])
+    atr_m = E.asof(t, ct1, f1["atr1h"]) if SCALE == "1h" else E.asof(t, ct4, E.wilder_atr(h4))
     cd = d1["c"].to_numpy()
     ed50, ed200 = E.ema(cd, 50), E.ema(cd, 200)
 
@@ -384,7 +393,7 @@ def build(sym: str) -> pl.DataFrame:
             row[f"fade_r{int(tp)}"] = g - cost_r(p, stop, E.MAKER)
         row["fade_risk"] = abs(p - stop) / p
         for mode, name, trade_long in ((0, "break", not long), (1, "reclaim", long)):
-            j, ent, stp = find_trigger(t, o, h, l, c, i, p, a, side, mode, H, TRIGGER_H * H, BREAK_K, SWEEP_PAD)
+            j, ent, stp = find_trigger(t, o, h, l, c, i, p, a, side, mode, BAR_US, TRIGGER_H * H, BREAK_K, SWEEP_PAD)
             ok = j > 0 and abs(ent - stp) > 0 and (trade_long == (ent > stp))
             if ok and mode == 1:
                 ok = 0.3 * a <= abs(ent - stp) <= 3.0 * a
@@ -477,7 +486,7 @@ def show(df: pl.DataFrame) -> None:
 
 
 def report() -> None:
-    df = pl.concat([pl.read_parquet(os.path.join(OUT, f"events_{s}.parquet")) for s in SYMS], how="diagonal_relaxed")
+    df = pl.concat([pl.read_parquet(os.path.join(OUT, f"events_{s}{SUFFIX}.parquet")) for s in SYMS], how="diagonal_relaxed")
     df = add_states(df)
     df = df.with_columns([pl.col(p).fill_null(False) for p in PREDICATES])
     print(f"events {len(df)} | by window", dict(df.group_by("window").len().iter_rows()))
@@ -489,7 +498,7 @@ def report() -> None:
             for st in STYLES:
                 base += cell_rows(df, f"{sname}&{fam}", (pl.col("side") == side) & pl.col(fam), st)
     base_df = pl.DataFrame(base)
-    base_df.write_csv(os.path.join(OUT, "baseline.csv"))
+    base_df.write_csv(os.path.join(OUT, f"baseline{SUFFIX}.csv"))
     print("\n== baseline (2R, net) ==")
     show(base_df.pivot(on="window", index=["cell", "style"], values=["n", "mean_r"]))
 
@@ -510,7 +519,7 @@ def report() -> None:
         for tp in (2, 3):
             hrows += cell_rows(df, label, mask, st, tp)
     hdf = pl.DataFrame(hrows)
-    hdf.write_csv(os.path.join(OUT, "hypotheses.csv"))
+    hdf.write_csv(os.path.join(OUT, f"hypotheses{SUFFIX}.csv"))
     print("\n== pre-registered hypotheses (net R) ==")
     vals = ["n", "mean_r", "t"] + (["gross_r", "risk_pct"] if "gross_r" in hdf.columns else [])
     show(hdf.filter(pl.col("tp") == 2).pivot(on="window", index=["cell", "style"], values=vals))
@@ -532,7 +541,7 @@ def report() -> None:
     if len(sdf):
         sdf = sdf.with_columns(survivor=(pl.col("VAL_n") >= 30) & (pl.col("GAP_n") >= 30)
                                & (pl.col("VAL_mean_r") > 0) & (pl.col("GAP_mean_r") > 0)).sort("survivor", "VAL_t", descending=True)
-        sdf.write_csv(os.path.join(OUT, "scan.csv"))
+        sdf.write_csv(os.path.join(OUT, f"scan{SUFFIX}.csv"))
     print(f"\n== exploratory scan: {len(sdf)} cells passed DISC; survivors (VAL&GAP >0, n>=30) ==")
     if len(sdf):
         show(sdf.filter(pl.col("survivor")))
@@ -544,7 +553,7 @@ def main() -> None:
     cmd = sys.argv[1] if len(sys.argv) > 1 else "report"
     if cmd == "build":
         for s in SYMS:
-            build(s).write_parquet(os.path.join(OUT, f"events_{s}.parquet"))
+            build(s).write_parquet(os.path.join(OUT, f"events_{s}{SUFFIX}.parquet"))
     report()
 
 
