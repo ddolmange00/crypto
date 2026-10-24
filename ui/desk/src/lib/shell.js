@@ -67,14 +67,14 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
   <div class="work">
     <div class="chartcol">
       <div class="chartbox" id="mainChart"><span class="sublabel" id="mainLabel"></span><span class="patlabel" id="patLabel" hidden></span>
-        <span class="sublabel" id="paneVol" hidden></span><span class="sublabel" id="paneOi" hidden></span><span class="sublabel" id="paneFund" hidden></span><div class="ztip" id="zoneTip" hidden></div></div>
+        <span class="sublabel" id="paneVol" hidden></span><span class="sublabel" id="paneOi" hidden></span><span class="sublabel" id="paneFund" hidden></span><span class="sublabel" id="paneTer" hidden></span><div class="ztip" id="zoneTip" hidden></div></div>
       <p class="faint" style="font-size:12px" id="dataNote"></p>
       <div class="synth" id="synth"></div>
     </div>
     <aside class="panel" id="obsPanel" aria-label="관찰 도구"><div class="pin">
       <section class="pp" data-pp="trend" hidden><div class="ph2"><h3>추세</h3><span class="meta">태그 = 엔진 지금 상태 · 화살표·확률 = 예측</span></div><div id="trendBox"></div>
         <p class="cap">예측 = 수집 신호 전부 × 문헌 사전 가중치(과거 데이터로 맞추지 않음). 10-12 조사에서 개별 신호 예측력이 약했으므로 적중 기록으로 판정합니다 · <button class="linkbtn" id="rulesBtn" type="button">해석 규칙</button></p></section>
-      <section class="pp" data-pp="setup"><div class="ph2"><h3>셋업</h3><div class="seg" id="setSeg" role="group" aria-label="셋업 범위"><button data-setf="0" aria-pressed="true">가까운 4</button><button data-setf="1">전체</button></div></div><div id="scenGrid"></div></section>
+      <section class="pp" data-pp="setup"><div class="ph2"><h3>셋업 <small style="font-weight:400;font-size:12px;color:var(--ink3)">엔진 카드 · 봇이 실제로 매매에 쓰는 시나리오</small></h3><div class="seg" id="setSeg" role="group" aria-label="셋업 범위"><button data-setf="0" aria-pressed="true">가까운 4</button><button data-setf="1">전체</button></div></div><div id="scenGrid"></div></section>
       <section class="pp" data-pp="book" hidden><div class="ph2"><h3>호가</h3><span class="meta" id="obMeta"></span></div><div class="ob" id="ob"></div>
         <div style="margin-top:8px"><div class="pn-h" style="font-size:12px;border:0;padding:0"><span class="faint">매수 잔량 비중 (20단)</span><span class="num" id="imbTxt"></span></div><div class="imb"><i id="imb"></i></div></div>
         <svg class="svgbox" id="depth" viewBox="0 0 320 110" style="margin-top:8px"></svg></section>
@@ -82,6 +82,7 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
       <section class="pp" data-pp="liq" hidden><div class="ph2"><h3>청산</h3><span class="meta" id="liqMeta"></span></div><div id="liqBox"></div></section>
       <section class="pp" data-pp="opt" hidden id="optSection"><div class="ph2"><h3>옵션 · BTC</h3><span class="meta">데리비트 공개 호가</span></div><div id="optChips"></div><div id="optStrike"></div><div id="optTerm"></div><div id="optPain"></div></section>
       <section class="pp" data-pp="der" hidden><div class="ph2"><h3>파생</h3><span class="meta">7일</span></div><div id="derivBox"></div><div id="fundHeat"></div></section>
+      <section class="pp" data-pp="sig" hidden><div class="ph2"><h3>신호</h3><span class="meta" id="sigMeta"></span></div><div id="sigBox"></div></section>
       <section class="pp" data-pp="news" hidden><div class="ph2"><h3>뉴스</h3><div class="seg" id="newsSeg" role="group" aria-label="뉴스 범위"><button data-newsf="0" aria-pressed="true">전체</button><button data-newsf="1">이 심볼</button></div></div><div id="newsBox"></div></section>
       <section class="pp" data-pp="ev" hidden><div class="ph2"><h3>경제 일정</h3><div class="seg" id="evSeg" role="group" aria-label="일정 범위"><button data-evf="0" aria-pressed="true">전체</button><button data-evf="1">핵심만</button></div></div><div id="evBox"></div></section>
     </div></aside>

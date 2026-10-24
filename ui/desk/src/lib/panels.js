@@ -265,5 +265,90 @@ export function makePanels(c) {
   }
   document.addEventListener('click', e => { const b = e.target.closest('[data-newsf]'); if (!b) return; newsF = +b.dataset.newsf; document.querySelectorAll('#newsSeg [data-newsf]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); news(c.obsSym ? c.obsSym() : 'BTC'); });
 
-  return { trend, liq, fundHeat, events, news, briefNews };
+  // ── 검증 신호(데스크 피드 signals/<SYM>.json · signals/catalog.json, scripts/ops/crypto_signal_marks.py, 2026-10-21 정민님
+  //    "건수 적어도 근거 있는 신호는 차트에 표시, 승률과 함께"). 포함 = 세 구간(앞·뒤·2026) 모두 평균 R > 0, 구간당 5건 이상.
+  //    강한 신호 = 세 구간 모두 평균 +0.2R 이상. 봇은 이 신호를 쓰지 않는다.
+  // 고르기 상태(브라우저 기억): 어떤 신호를 차트에 띄울지 · 판정 모양 · 진입·손절·목표선. 처음엔 강한 신호만.
+  const SIG_KEY = 'desk.sig.v1';
+  const sigPref = (() => { try { return JSON.parse(localStorage.getItem(SIG_KEY) || 'null'); } catch (e) { return null; } })() || { sel: null, geo: true, lines: true, on: false };
+  const saveSig = () => { try { localStorage.setItem(SIG_KEY, JSON.stringify(sigPref)); } catch (e) { /* 저장 불가(사생활 모드 등) — 이번 화면에서만 유지 */ } };
+  const WIN = ['앞', '뒤', '2026'];
+  const SIG_SHORT = { '권총차트(지속)': ['권총', '권총'], '쌍바닥쌍봉': ['쌍바닥', '쌍봉'], '골든데드크로스': ['골든', '데드'], '깃발': ['깃발', '깃발'], '일봉 20일 돌파': ['20일 돌파', '20일 이탈'],
+    '상승하락삼각형': ['상승삼각', '하락삼각'], '90일신고가': ['90일 신고가', '90일 신저가'], '인사이드바': ['인사이드', '인사이드'], 'A안 20봉 채널 돌파': ['20봉 돌파', '20봉 이탈'], 'OI동반돌파': ['OI 돌파', 'OI 이탈'] };
+  const sigLabel = (g, short) => { const nm = SIG_SHORT[g.name], txt = nm ? nm[g.dir === '롱' ? 0 : 1] : g.name; return short ? txt + (g.tf === '1D' ? '·일' : '') : `${txt} · ${g.tf === '1D' ? '일봉' : '4시간'}`; };
+  const isStrong = g => g.included && WIN.every(k => g.stats[k] && g.stats[k].r != null && g.stats[k].r >= 0.2);
+  const pooled = g => { const n = WIN.reduce((a, k) => a + (g.stats[k].n || 0), 0); return n ? { n, win: WIN.reduce((a, k) => a + (g.stats[k].win || 0) * g.stats[k].n, 0) / n, r: WIN.reduce((a, k) => a + (g.stats[k].r || 0) * g.stats[k].n, 0) / n } : { n: 0, win: 0, r: 0 }; };
+  const rTxt = r => r == null ? '—' : `${r >= 0 ? '+' : '−'}${Math.abs(r).toFixed(2)}R`;
+  const STATE_CLS = { '목표 도달': 'okc', '추적 익절': 'okc', '본절': 'faint', '손절': 'warnc', '진행 중': '' };
+  const GROUPS = [['패턴', '패턴형 — 모양이 완성되고 돌파'], ['돌파', '돌파형 — 신고가·채널·전 고점'], ['교차', '교차형 — 이평선 교차']];
+  let sigCat = null;
+  const selSet = () => new Set(sigPref.sel || (sigCat ? sigCat.signals.filter(isStrong).map(g => g.id) : []));
+  function pick(mode) {
+    if (!sigCat) return;
+    const all = sigCat.signals;
+    sigPref.sel = mode === 'strong' ? all.filter(isStrong).map(g => g.id) : mode === 'inc' ? all.filter(g => g.included).map(g => g.id) : mode === 'all' ? all.map(g => g.id) : [];
+    saveSig();
+  }
+  async function signals(s) {
+    const [cat, mk] = await Promise.all([feed('signals/catalog.json', 600000), feed(`signals/${s}.json`, 60000)]);
+    if (c.obsSym && c.obsSym() !== s) return null;
+    const box = $('#sigBox'), meta = $('#sigMeta'); if (!box) return null;
+    if (!cat || !mk || !cat.signals) { box.innerHTML = '<p class="faint" style="font-size:13px">신호 피드 없음 — 데스크 피드가 15분마다 만듭니다(crypto_signal_marks).</p>'; meta.textContent = ''; return { marks: [], geo: false, lines: false }; }
+    sigCat = cat;
+    const byId = Object.fromEntries(cat.signals.map(g => [g.id, g])), sel = selSet();
+    const marks = mk.marks.filter(m => byId[m.id] && sel.has(m.id)).map(m => ({ ...m, g: byId[m.id] }));
+    meta.innerHTML = `연구 검증 신호 · 봇 미사용 · ${ago(mk.at)} 계산${mk.researched ? '' : ' · <span class="warnc">연구에 없던 심볼 — 같은 규칙만 적용</span>'}`;
+    const counts = {}; mk.marks.forEach(m => { counts[m.id] = (counts[m.id] || 0) + 1; });
+    if (sigPref.on === false) marks.length = 0;
+    sigDlgData = { cat, counts, byId };
+    let h = `<div id="sigEng"></div><div id="sigTer"></div>`
+      + `<div class="irow"><span class="nm">검증 신호 목록<small>TERDIEN 밖 신호까지 · ${sel.size}종 고름</small></span><button class="iconbtn eye" type="button" data-sigeye="1" aria-pressed="${sigPref.on !== false}" aria-label="검증 신호 보이기" title="보이기">${c.EYE}</button><button class="iconbtn" type="button" data-sigcfg="1" aria-label="검증 신호 설정" title="신호 고르기">${c.GEAR}</button></div>`
+      + `<div id="sigPat"></div>`;
+    const live = marks.filter(m => m.state === '진행 중').sort((a, b) => b.t - a.t);
+    h += `<div class="ph2" style="margin:18px 0 6px"><h3 style="font-size:13.5px">지금 살아 있는 신호</h3><span class="meta">${live.length}개</span></div>`;
+    if (live.length) h += live.map(m => { const p = pooled(m.g), up = m.dir === '롱';
+      return `<div style="padding:8px 0;border-bottom:1px solid var(--line)"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b class="${up ? 'up' : 'down'}" style="font-weight:600">${up ? '▲' : '▼'} ${esc(sigLabel(m.g))} ${esc(m.dir)}</b><span class="num faint" style="font-size:12px">${kst(m.t)}</span></div>
+        ${m.clear || m.stack ? `<div style="margin-top:2px">${m.clear ? '<span class="tag2">목표까지 저항 없음</span> ' : ''}${m.stack ? `<span class="tag2">겹친 신호 ${m.stack}</span>` : ''}</div>` : ''}
+        <div class="num" style="font-size:12.5px;color:var(--ink2);margin-top:2px">기준 ${fp(s, m.entry)} · 손절 ${fp(s, m.stop)}${m.target != null ? ` · 목표 ${fp(s, m.target)}` : ''}</div>
+        <div style="font-size:12px;color:var(--ink3);margin-top:2px">과거 ${p.n}건 승률 ${(p.win * 100).toFixed(0)}% · 평균 <span class="num ${cls(p.r)}">${rTxt(p.r)}</span> · 2026 <span class="num ${cls(m.g.stats['2026'].r)}">${rTxt(m.g.stats['2026'].r)}</span> (${m.g.stats['2026'].n}건)</div></div>`; }).join('');
+    else h += `<p class="faint" style="font-size:12.5px">${sel.size ? '고른 신호 중 지금 진행 중인 것 없음' : '고른 신호 없음 — 위에서 체크하세요'}</p>`;
+    const done = marks.filter(m => m.state !== '진행 중').slice(-8).reverse();
+    h += `<div class="ph2" style="margin:18px 0 6px"><h3 style="font-size:13.5px">최근 결과 · 이 심볼</h3><span class="meta">4시간 180일 · 일봉 540일</span></div>`;
+    h += done.length ? `<table class="t" style="font-size:12.5px"><thead><tr><th>신호</th><th>발생</th><th>결과</th><th>R</th></tr></thead><tbody>${done.map(m => `<tr><td class="${m.dir === '롱' ? 'up' : 'down'}">${esc(sigLabel(m.g, true))} ${esc(m.dir)}</td><td class="num muted">${kday(m.t)}</td><td class="${STATE_CLS[m.state] || ''}">${esc(m.state)}</td><td class="num ${cls(m.r || 0)}">${rTxt(m.r)}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="faint" style="font-size:12.5px">이 기간 끝난 신호 없음</p>';
+    h += `<p class="cap">${esc(cat.rule)}. 구간 = 앞 ${esc(cat.windows['앞'])} · 뒤 ${esc(cat.windows['뒤'])} · 2026 ${esc(cat.windows['2026'])}. 강 = 세 구간 모두 +0.2R 이상 · 보류 = 한 구간 이상 손실이거나 표본 부족. 판정은 섀도우 적중으로.</p>`;
+    box.innerHTML = h;
+    if (c.fillSigToggles) c.fillSigToggles();
+    return { marks, geo: sigPref.geo, lines: sigPref.lines };
+  }
+  let sigDlgData = null;
+  function sigDialog() {
+    if (!sigDlgData || !c.openDlg) return;
+    const { cat, counts } = sigDlgData, sel = selSet();
+    let h = `<div class="pn-h"><h2>검증 신호 고르기</h2><button class="btn" data-close="1">닫기</button></div>
+      <div class="seg" role="group" aria-label="신호 묶음" style="margin-bottom:10px"><button data-sigpick="strong">강한 신호</button><button data-sigpick="inc">포함 전체</button><button data-sigpick="all">보류까지</button><button data-sigpick="none">모두 끄기</button></div>
+      <label class="sigrow"><input type="checkbox" data-sigopt2="geo" ${sigPref.geo ? 'checked' : ''}><span class="nm">판정 모양 그리기</span><span class="sst">박스·추세선·넥라인·채널</span></label>
+      <label class="sigrow"><input type="checkbox" data-sigopt2="lines" ${sigPref.lines ? 'checked' : ''}><span class="nm">진입·손절·목표선</span><span class="sst">진행 중인 신호만 · 신호마다 최신 1개</span></label>`;
+    GROUPS.forEach(([gk, gname]) => { const gs = cat.signals.filter(g => g.group === gk).sort((a, b) => (b.included - a.included) || (pooled(b).r - pooled(a).r)); if (!gs.length) return;
+      h += `<p class="ovgrp">${gname}</p>` + gs.map(g => { const p = pooled(g), up = g.dir === '롱';
+        return `<label class="sigrow"><input type="checkbox" data-sigid="${esc(g.id)}" ${sel.has(g.id) ? 'checked' : ''}><span class="nm"><span class="${up ? 'up' : 'down'}">${up ? '▲' : '▼'} ${esc(sigLabel(g))}</span>${g.included ? (isStrong(g) ? ' <span class="tag2">강</span>' : '') : ' <span class="tag2 faint">보류</span>'}</span><span class="sst num">${p.n}건 · 승률 ${(p.win * 100).toFixed(0)}% · 평균 <b class="${cls(p.r)}" style="font-weight:500">${rTxt(p.r)}</b> · 이 심볼 ${counts[g.id] || 0}회</span></label>`; }).join(''); });
+    h += `<p class="cap">${esc(cat.rule)}. 강 = 세 구간 모두 +0.2R 이상 · 보류 = 한 구간 이상 손실이거나 표본 부족.</p>`;
+    c.openDlg(h);
+  }
+  document.addEventListener('click', e => {
+    if (e.target.closest('[data-sigcfg]')) { sigDialog(); return; }
+    const se = e.target.closest('[data-sigeye]'); if (se) { sigPref.on = sigPref.on === false; saveSig(); if (c.onSigScope) c.onSigScope(); return; }
+    const p = e.target.closest('[data-sigpick]'); if (p) { pick(p.dataset.sigpick); if (c.onSigScope) c.onSigScope(); sigDialog(); return; }
+    const o = e.target.closest('[data-sigopt]'); if (o) { const k = o.dataset.sigopt; sigPref[k] = !sigPref[k]; saveSig(); if (c.onSigScope) c.onSigScope(); }
+  });
+  document.addEventListener('change', e => { const o2 = e.target.closest('[data-sigopt2]'); if (o2) { sigPref[o2.dataset.sigopt2] = o2.checked; saveSig(); if (c.onSigScope) c.onSigScope(); return; } });
+  document.addEventListener('change', e => { const b = e.target.closest('[data-sigid]'); if (!b) return; const sel = selSet(); b.checked ? sel.add(b.dataset.sigid) : sel.delete(b.dataset.sigid); sigPref.sel = [...sel]; saveSig(); if (c.onSigScope) c.onSigScope(); });
+
+  // TERDIEN 지표(데스크 피드 terdien/<SYM>.json · terdien/model.json, scripts/ops/crypto_terdien.py) — 차트 쪽이 그린다
+  async function terdien(s) {
+    const [doc, model] = await Promise.all([feed(`terdien/${s}.json`, 300000), feed('terdien/model.json', 600000)]);
+    return { doc, model };
+  }
+
+  return { trend, liq, fundHeat, events, news, briefNews, signals, sigLabel, terdien };
 }
