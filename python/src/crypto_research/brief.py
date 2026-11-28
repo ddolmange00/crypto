@@ -176,6 +176,9 @@ def _read_optional(path: Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
+DVOL_BAR_US = 3600 * 10**6  # Deribit DVOL resolution 3600 s; `at_us` = candle open
+
+
 def latest_row(rows: list[dict], time_key: str, at_us: int) -> dict | None:
     """The last row of ``rows`` (ascending by ``time_key``) with ``rows[time_key] <= at_us``, or ``None``."""
     candidates = [row for row in rows if row[time_key] <= at_us]
@@ -193,11 +196,12 @@ def latest_gamma(lake_root: Path, currency: str, at_us: int) -> dict | None:
 
 
 def latest_dvol(lake_root: Path, currency: str, at_us: int) -> dict | None:
-    """Most recent `options/dvol_<currency>.v1.json` row at/before ``at_us`` (PLAN I38-e)."""
+    """Most recent `options/dvol_<currency>.v1.json` row KNOWN at ``at_us`` (PLAN I38-e). A row's `at_us` is its 1h
+    candle open, so its close is known only from `at_us + 1h` (engine DvolPolicy::bar)."""
     doc = _read_optional(lake_root / "options" / f"dvol_{currency.lower()}.v1.json")
     if doc is None:
         return None
-    return latest_row(doc.get("rows", []), "at_us", at_us)
+    return latest_row(doc.get("rows", []), "at_us", at_us - DVOL_BAR_US)
 
 
 def latest_premium(lake_root: Path, symbol: str, at_us: int) -> dict | None:

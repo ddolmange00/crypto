@@ -1618,7 +1618,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("target", choices=["bot"])
     parser.add_argument("action", choices=["start", "stop", "restart", "status", "keepalive",
                                            "kill-manual", "kill-clear", "activate", "prepare-inbox"])
-    parser.add_argument("--backend", choices=["arm-a", "native"], default="arm-a")
+    # 2026-10-25: Arm A 저장소(data/auto_trade_runtime)는 Drive 콜드 사본 뒤 삭제 — 기본 대상은 v3 native 상주 엔진
+    parser.add_argument("--backend", choices=["arm-a", "native"], default="native")
     parser.add_argument("--config", default=DEFAULT_NATIVE_CONFIG, help="native resident TOML (repo root 기준)")
     parser.add_argument("--for", dest="native_for", default="24h",
                         help="native resident 최대 실행 시간 (예: 1h; 기본 24h, unverified initial)")

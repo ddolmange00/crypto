@@ -113,7 +113,8 @@ def scan(sym, mac):
         F[f"{mv}_c60"] = asof(st, cor, bct); F[f"{mv}_x_c"] = F[mv] * F[f"{mv}_c60"]
     # Liquidation proxy from 5-minute OI and price: OI falling while price falls = longs forced out (and mirror), summed over
     # 24 h as a share of OI; OI rising while price falls 24 h = shorts building into weakness (squeeze fuel), and mirror
-    oi = parquet_1m(os.path.join(E.lake(sym), sym, "open_interest_hist_1m"), ["sum_open_interest_e8"]).with_columns(v=pl.col("sum_open_interest_e8").cast(pl.Float64) / 1e8)
+    oi = parquet_1m(os.path.join(E.lake(sym), sym, "open_interest_hist_1m"), ["sum_open_interest_e8"])
+    oi = oi.with_columns(v=E.real_expr(oi, "sum_open_interest_e8"))
     ot, oav, ov = oi["t"].to_numpy(), oi["av"].to_numpy(), oi["v"].to_numpy()
     op = asof(t1, c1, ot + 5 * 60 * 10**6 - 1)
     dO = np.diff(ov, prepend=np.nan) / np.where(ov > 0, ov, np.nan); dP = np.diff(op, prepend=np.nan)

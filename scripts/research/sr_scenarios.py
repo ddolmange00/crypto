@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edge_scan as E
 from trend_combo import rsi
 from trend_scan import load_funding
-from feature_scan import series, load_json_rows, macd, LAKE as XLAKE
+from feature_scan import series, dvol_series, load_json_rows, macd, LAKE as XLAKE
 
 H = 3600 * 10**6
 SLIP = 0.0005
@@ -86,7 +86,7 @@ def manage(h, l, c, start, entry, long, stop0, R, mode, tlo, thi, a1, tgt, end, 
 
 
 def oi_series(con, sym):
-    a = con.execute(f"""select epoch_us(available_at)::BIGINT a, sum_open_interest_e8/1e8 v
+    a = con.execute(f"""select epoch_us(available_at)::BIGINT a, {E.real_sql("sum_open_interest_e8")} v
         from read_parquet('{E.lake(sym)}/{sym}/open_interest_hist_1m/year=202[1-6]/*/*.parquet')
         qualify row_number() over (partition by open_time order by revision desc)=1 order by 1""").fetchnumpy()
     return a["a"], a["v"]
@@ -230,7 +230,7 @@ def build(sym, dvol):
 
 def main():
     dv = load_json_rows(os.path.join(XLAKE, "options", "dvol_btc.v1.json"))
-    dvol = series(dv, "at_us", "close_e8")
+    dvol = dvol_series(dv)
     T, Rw = [], []
     for s in E.SYMBOLS:
         a, b = build(s, dvol); T += a; Rw += b

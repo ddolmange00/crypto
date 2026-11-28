@@ -64,8 +64,7 @@ def build_dvfix():
     orig = TP.dvol_series
 
     def shifted():
-        t, v = orig()
-        return t + H, v  # 1시간 봉 종가는 봉이 끝나야 안다
+        return orig()  # 10-25: tide_panel.dvol_series 가 이미 +1h(F.dvol_series) — 여기서 또 밀면 2h 지연
 
     TP.dvol_series = shifted
     TP.build_panels((MT.DISCOVERY[0], MT.OOS[1]), "_dvfix")

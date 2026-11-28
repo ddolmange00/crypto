@@ -6,6 +6,7 @@
   · 레이크(binance_um, data.binance.vision 일별·월별 파일 → 스테이징 → `crypto-runtime lake ingest`):
       bars_1m · mark_1m (plan-download → download → stage --months) /
       open_interest_hist_1m · positioning_1m(metrics 일별) · funding_1m(월별만 발행 — 달이 끝나야 들어온다) (lake context)
+      + 이번 달 펀딩은 공개 REST /fapi/v1/fundingRate 로 같은 스트림에 채운다(crypto_etl funding-rest, 10-25)
       각 (심볼, 원천)마다 레이크 마지막 날 다음날부터 어제(UTC)까지. 이미 있으면 건너뛴다.
   · 보조 원천(JSON, 기존 파일에 합쳐 씀): Deribit DVOL BTC·ETH · Alternative.me 공포탐욕 · CFTC TFF BTC·ETH ·
       DefiLlama 스테이블코인 · Bybit/OKX OI·펀딩(v2) → 교차 거래소 OI 합계.
@@ -90,8 +91,21 @@ def refresh_lake(log: dict) -> None:
             plan = WORK / f"plan_{sym}_{st}.json"
             code, out = etl("lake", "context", "--stream", st, "--symbol", sym, "--from", first, "--through", yday, "--out", str(plan), "--download", "--stage")
             if code != 0 and '"job_dir"' not in out:
+                if st == "funding_1m" and code == 1 and '"unavailable_days"' in out:
+                    log[f"{sym}/{st}"] = "월 파일 미발행 — 이번 달은 REST 보충(1b)"; continue
                 log[f"{sym}/{st}"] = f"rc={code} {out.strip()[-240:]}"; continue
             log[f"{sym}/{st}"] = ingest(out) or f"새 파일 없음({first}~{yday})"
+    # 1b) funding of the CURRENT month (monthly archive not published yet) from public REST, same lake stream (10-25)
+    for sym in SYMS:
+        code, out = etl("funding-rest", "--symbol", sym, "--root", str(ROOT))
+        if code != 0:
+            log[f"{sym}/funding_1m 이번 달"] = f"rc={code} {out.strip()[-200:]}"; continue
+        res = ingest(out)
+        log[f"{sym}/funding_1m 이번 달"] = res
+        if res and all(r.startswith("ok") for r in res):
+            zp = json.loads(out.strip().splitlines()[-1]).get("zip")
+            if zp:
+                (ROOT / zp).unlink(missing_ok=True)  # 적재 끝난 원본 zip (봉인된 레이크가 증거)
     # 2) bars · mark: one public plan for every symbol, then stage the months that changed
     plan = WORK / "plan_bars.json"
     gap = min(utc_day(last[(s_, "bars_1m")] + DAY_US) for s_ in SYMS if (s_, "bars_1m") in last)
@@ -114,9 +128,10 @@ def refresh_lake(log: dict) -> None:
 
 def refresh_json(log: dict) -> None:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d"); wk = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")  # DVOL: through the last CLOSED hour of today
     q = (datetime.now(timezone.utc) - timedelta(days=90)).strftime("%Y-%m-%d"); lr = str(LAKE)
-    steps = [("dvol BTC", ["options", "dvol", "--lake-root", lr, "--currency", "BTC", "--start", wk, "--end", today]),
-             ("dvol ETH", ["options", "dvol", "--lake-root", lr, "--currency", "ETH", "--start", wk, "--end", today]),
+    steps = [("dvol BTC", ["options", "dvol", "--lake-root", lr, "--currency", "BTC", "--start", wk, "--end", tomorrow]),
+             ("dvol ETH", ["options", "dvol", "--lake-root", lr, "--currency", "ETH", "--start", wk, "--end", tomorrow]),
              ("공포탐욕", ["fear-greed", "--lake-root", lr]),
              ("CFTC BTC", ["cftc-tff", "--lake-root", lr, "--symbol", "BTC", "--from", q]),
              ("CFTC ETH", ["cftc-tff", "--lake-root", lr, "--symbol", "ETH", "--from", q]),
@@ -148,7 +163,11 @@ def main() -> int:
         (WORK / "last_run.json").write_text(json.dumps(dict(at=int(time.time()), seconds=round(time.time() - t0), steps=log), ensure_ascii=False, indent=1), encoding="utf-8")
     for k, v in log.items():
         print(k, v)
-    return 0
+    subprocess.run([str(PY if PY.is_file() else sys.executable), str(ROOT / "scripts" / "ops" / "crypto_data_health.py"), "--quiet"], cwd=ROOT, timeout=120)  # 상태판 갱신
+    bad = [k for k, v in log.items() if isinstance(v, str) and (v.startswith("rc=") or v.startswith("실패"))]
+    if bad:
+        print("실패 단계: " + ", ".join(bad))
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

@@ -210,7 +210,7 @@ def test_bot_start_points_at_the_desk_ui(monkeypatch, capsys) -> None:
     monkeypatch.setattr(crypto_ctl, "env_report", lambda _env: "env ok")
     monkeypatch.setattr(crypto_ctl, "child_env", lambda **_kwargs: {})
 
-    assert crypto_ctl.main(["bot", "start", "--dry-run"]) == 0
+    assert crypto_ctl.main(["bot", "start", "--dry-run", "--backend", "arm-a"]) == 0
     out = capsys.readouterr().out
     assert str(crypto_ctl.DESK_PORT) in out
     assert "9102" not in out

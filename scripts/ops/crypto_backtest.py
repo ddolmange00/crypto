@@ -124,12 +124,14 @@ def load_bars(sym: str, start_s: int, end_s: int, sec: int) -> list[list]:
           .sort(["open_time", "revision"]).unique("open_time", keep="last").sort("open_time"))
     if df.is_empty():
         return []
+    # volume_e8 is Decimal(38, 8) = the value itself in the core lake (prices are Int64 × 1e8) — crypto_desk_feed.real_units
+    vdiv = 1.0 if isinstance(df.schema["volume_e8"], pl.Decimal) else 1e8
     df = (df.with_columns((pl.col("open_time").dt.epoch("s") // sec * sec).alias("k"),
                           *(pl.col(f"{c}_e8").cast(pl.Float64) for c in ("open", "high", "low", "close", "volume")))
           .group_by("k", maintain_order=True)
           .agg(pl.col("open_e8").first(), pl.col("high_e8").max(), pl.col("low_e8").min(), pl.col("close_e8").last(), pl.col("volume_e8").sum()))
     dg = DIGITS.get(sym, 4)
-    return [[int(k), round(o / 1e8, dg), round(h / 1e8, dg), round(lo_ / 1e8, dg), round(c / 1e8, dg), round(v / 1e8, 2)]
+    return [[int(k), round(o / 1e8, dg), round(h / 1e8, dg), round(lo_ / 1e8, dg), round(c / 1e8, dg), round(v / vdiv, 2)]
             for k, o, h, lo_, c, v in df.iter_rows()]
 
 

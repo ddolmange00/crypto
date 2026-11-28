@@ -440,6 +440,7 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
         let mut order_trace = OrderTrace::new();
         let mut package_trace = PackageTrace::new();
         let mut campaign_trace = CampaignTrace::new();
+        let mut breakout_trace = BreakoutTrace::new();
         let outcome =
             crypto_runtime::replay::kernel_run::execute_kernel_run_observed_with_registry(
                 &spec,
@@ -450,6 +451,7 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
                     order_trace.record(at, rows);
                     package_trace.record(at, rows);
                     campaign_trace.record(at, rows);
+                    breakout_trace.record(rows);
                 },
             )?;
         #[derive(serde::Serialize)]
@@ -459,12 +461,14 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
             order_trace: &'a OrderTrace,
             package_trace: &'a PackageTrace,
             campaign_trace: &'a CampaignTrace,
+            breakout_trace: &'a BreakoutTrace,
         }
         serde_json::to_string(&ObservedRun {
             outcome: &outcome,
             order_trace: &order_trace,
             package_trace: &package_trace,
             campaign_trace: &campaign_trace,
+            breakout_trace: &breakout_trace,
         })?
     } else {
         serde_json::to_string(&crypto_runtime::perf::replay_run::execute_perf_replay(
@@ -566,6 +570,42 @@ impl OrderTrace {
                 self.rows_bytes += bytes.len();
                 self.rows.push(selected);
             }
+        }
+    }
+}
+
+// Unverified initial resource policy: every breakout lane row of a run (≈ 10 rows per trade).
+const MAX_BREAKOUT_TRACE_ROWS: usize = 50_000;
+
+/// Every `BreakoutLane` payload of the run, whole (session 20261026 §40 kernel parity, desk).
+#[derive(serde::Serialize)]
+struct BreakoutTrace {
+    schema: &'static str,
+    max_rows: usize,
+    rows_seen: usize,
+    truncated_rows: usize,
+    rows: Vec<serde_json::Value>,
+}
+
+impl BreakoutTrace {
+    fn new() -> Self {
+        Self {
+            schema: "crypto.v3.breakout_trace.v1",
+            max_rows: MAX_BREAKOUT_TRACE_ROWS,
+            rows_seen: 0,
+            truncated_rows: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, rows: &[crypto_runtime::chain::DurableTransition]) {
+        for row in rows.iter().filter(|row| row.kind == DurableTransitionKind::BreakoutLane) {
+            self.rows_seen = self.rows_seen.saturating_add(1);
+            if self.rows.len() >= MAX_BREAKOUT_TRACE_ROWS {
+                self.truncated_rows = self.truncated_rows.saturating_add(1);
+                continue;
+            }
+            self.rows.push(row.payload.clone());
         }
     }
 }

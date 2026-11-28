@@ -18,7 +18,7 @@ const expectedSurfacePid = Number(args[1])
 // Read the generated SSOT declaration without adding a TypeScript runtime or duplicating axes.
 const contract = await readFile(new URL('../src/lib/readmodel.generated.ts', import.meta.url), 'utf8')
 const axes = JSON.parse(contract.match(/^export const AXES = (\[[^\r\n]+\]) as const$/m)?.[1] ?? 'null')
-if (!Array.isArray(axes) || axes.length !== 12 || new Set(axes).size !== 12 || !axes.includes('health') || axes.some(axis => typeof axis !== 'string' || !/^[a-z]+$/.test(axis))) throw new Error('NATIVE_AXIS_DECLARATION_REFUSED')
+if (!Array.isArray(axes) || axes.length !== 13 || new Set(axes).size !== 13 || !axes.includes('health') || axes.some(axis => typeof axis !== 'string' || !/^[a-z]+$/.test(axis))) throw new Error('NATIVE_AXIS_DECLARATION_REFUSED')
 const limits = { getRequests: 192, responseBytes: 8 * 1024 * 1024, totalGetBytes: 64 * 1024 * 1024, rowsPerPage: 200, axisRows: 50_000, cdpEvents: 20000, workerSessions: 16, reportBytes: 256 * 1024, screenshotBytes: 16 * 1024 * 1024, surfaceReceiptWaitMilliseconds: 60_000 }
 let getRequests = 0
 let getBytes = 0

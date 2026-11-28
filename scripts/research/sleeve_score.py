@@ -8,7 +8,7 @@ from sklearn.linear_model import RidgeCV
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import combo_lab as C
 import edge_scan as E
-from feature_scan import features_for, load_json_rows, series, LAKE
+from feature_scan import features_for, load_json_rows, series, dvol_series, LAKE
 from score_model import FEATS as BASE_FEATS
 from score_wf import QUARTERS, us
 
@@ -27,7 +27,7 @@ def ext_series():
     dv = load_json_rows(os.path.join(LAKE, "options", "dvol_btc.v1.json")); fg = load_json_rows(os.path.join(LAKE, "sentiment", "fear_greed.v1.json"))
     st = load_json_rows(os.path.join(LAKE, "liquidity", "stablecoin_supply.v1.json")); mc = json.load(open(os.path.join(LAKE, "macro", "macro_calendar.v1.json")))["events"]
     ext = {}
-    ext["dvol_t"], ext["dvol_v"] = series(dv, "at_us", "close_e8"); ext["fg_t"], ext["fg_v"] = series(fg, "at_us", "value", avail="available_at_us")
+    ext["dvol_t"], ext["dvol_v"] = dvol_series(dv); ext["fg_t"], ext["fg_v"] = series(fg, "at_us", "value", avail="available_at_us")
     ext["st_t"], ext["st_v"] = series(st, "at_us", "total_circulating_usd_e8", avail="available_at_us")
     ext["macro_t"] = np.sort(np.array([e.get("release_at_us") or e.get("at_us") for e in mc if (e.get("release_at_us") or e.get("at_us"))], dtype=np.int64))
     return ext

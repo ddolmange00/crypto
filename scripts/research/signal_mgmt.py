@@ -114,7 +114,7 @@ def run_sym(sym, catalog):
     fts, frs = load_funding(sym); fcum = np.concatenate([[0.0], np.cumsum(frs)])
     start_us = int(np.datetime64(E.START, "us").astype(np.int64)); rows = []
     import duckdb
-    oi = duckdb.connect().execute(f"""select epoch_us(available_at)::BIGINT a, sum_open_interest_e8/1e8 v
+    oi = duckdb.connect().execute(f"""select epoch_us(available_at)::BIGINT a, {E.real_sql("sum_open_interest_e8")} v
         from read_parquet('{E.lake(sym)}/{sym}/open_interest_hist_1m/year=202[1-6]/*/*.parquet')
         qualify row_number() over (partition by open_time order by revision desc)=1 order by 1""").fetchnumpy()
     for tf, mins in TFS.items():

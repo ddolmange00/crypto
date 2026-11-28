@@ -67,7 +67,7 @@ def scan(sym, every_bar=False):
     for i in range(270, len(frs)):
         fpct[i] = (frs[i - 270:i] < frs[i]).mean()
     con = duckdb.connect()
-    oi = con.execute(f"""select epoch_us(available_at)::BIGINT avail, sum_open_interest_e8/1e8 v
+    oi = con.execute(f"""select epoch_us(available_at)::BIGINT avail, {E.real_sql("sum_open_interest_e8")} v
         from read_parquet('{E.lake(sym)}/{sym}/open_interest_hist_1m/year=202[1-6]/*/*.parquet')
         qualify row_number() over (partition by open_time order by revision desc)=1 order by 1""").fetchnumpy()
     b = E.resample(m1, int(os.environ.get("TC_TF", "240")))  # bar minutes (default 4H; 60/1440 = 1H/1D variants)

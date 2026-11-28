@@ -1,3 +1,4 @@
+
 // 관찰 오른쪽 도구 패널 — 추세(지평별) · 청산 · 펀딩 히트맵 · 경제 일정. 2026-10-21 TERDIEN 스타일 이식.
 // 원칙: 화면 값은 전부 엔진 readmodel·데스크 피드에서 온다. 없는 값은 지어내지 않고 '미수집'·'계약 공백'으로 둔다.
 // 추세 판단 = 엔진 추세 사실(readmodel 지도 축 TREND 행)만. 다른 신호는 근거로 보이기만 하고 합산하지 않는다
@@ -301,7 +302,7 @@ export function makePanels(c) {
     const counts = {}; mk.marks.forEach(m => { counts[m.id] = (counts[m.id] || 0) + 1; });
     if (sigPref.on === false) marks.length = 0;
     sigDlgData = { cat, counts, byId };
-    let h = `<div id="sigEng"></div><div id="sigTer"></div>`
+    let h = `<div id="sigTer"></div>`
       + `<div class="irow"><span class="nm">검증 신호 목록<small>TERDIEN 밖 신호까지 · ${sel.size}종 고름</small></span><button class="iconbtn eye" type="button" data-sigeye="1" aria-pressed="${sigPref.on !== false}" aria-label="검증 신호 보이기" title="보이기">${c.EYE}</button><button class="iconbtn" type="button" data-sigcfg="1" aria-label="검증 신호 설정" title="신호 고르기">${c.GEAR}</button></div>`
       + `<div id="sigPat"></div>`;
     const live = marks.filter(m => m.state === '진행 중').sort((a, b) => b.t - a.t);
@@ -344,10 +345,14 @@ export function makePanels(c) {
   document.addEventListener('change', e => { const o2 = e.target.closest('[data-sigopt2]'); if (o2) { sigPref[o2.dataset.sigopt2] = o2.checked; saveSig(); if (c.onSigScope) c.onSigScope(); return; } });
   document.addEventListener('change', e => { const b = e.target.closest('[data-sigid]'); if (!b) return; const sel = selSet(); b.checked ? sel.add(b.dataset.sigid) : sel.delete(b.dataset.sigid); sigPref.sel = [...sel]; saveSig(); if (c.onSigScope) c.onSigScope(); });
 
-  // TERDIEN 지표(데스크 피드 terdien/<SYM>.json · terdien/model.json, scripts/ops/crypto_terdien.py) — 차트 쪽이 그린다
+  // 섀도우 차트 표식 = 세 엔진 표식을 합친 것(돌파 breakout_v3 · 지지 눌림 zone3_sp · 20일 신저가 숏 turtle_short(BTC만) /<SYM>.json), 성적 = BTC 묶음 계좌 shadow_mix/model.json.
   async function terdien(s) {
-    const [doc, model] = await Promise.all([feed(`terdien/${s}.json`, 300000), feed('terdien/model.json', 600000)]);
-    return { doc, model };
+    const [b, z, t, model] = await Promise.all([feed(`breakout_v3/${s}.json`, 300000), feed(`zone3_sp/${s}.json`, 300000),
+      s === 'BTC' ? feed(`turtle_short/${s}.json`, 300000) : Promise.resolve(null), feed('shadow_mix/model.json', 300000)]);
+    if (!b && !z && !t) return { doc: null, model };
+    const docs = [b, z, t].filter(Boolean);
+    return { doc: { at: Math.max(...docs.map(d => d.at || 0)), data_end: Math.min(...docs.map(d => d.data_end || Infinity)), line: [], sources: {},
+      marks: docs.flatMap(d => d.marks || []).sort((x, y) => x.t - y.t) }, model };
   }
 
   return { trend, liq, fundHeat, events, news, briefNews, signals, sigLabel, terdien };

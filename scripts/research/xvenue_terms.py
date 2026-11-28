@@ -48,7 +48,7 @@ def series_for(sym):
     bt = bt + step  # 구간 끝에 안다고 본다
     E.START, E.END = "2022-08-01", "2026-10-19"
     oi = parquet_1m(os.path.join(E.lake(sym), sym, "open_interest_hist_1m"), ["sum_open_interest_e8"])
-    oav = oi["av"].to_numpy(); ov = (oi["sum_open_interest_e8"].cast(pl.Float64) / 1e8).to_numpy()
+    oav = oi["av"].to_numpy(); ov = oi.select(E.real_expr(oi, "sum_open_interest_e8")).to_series().to_numpy()
     cd = json.load(open(os.path.join(LAKE, "cross_venue", f"candles_{sym.lower()}.v1.json"), encoding="utf-8"))["rows"]
     ct = np.array([r["at_us"] for r in cd], np.int64) + DAY
     cc = np.array([r["close_e8"] / 1e8 for r in cd])

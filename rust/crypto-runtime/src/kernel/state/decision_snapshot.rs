@@ -88,6 +88,9 @@ pub struct DecisionStateSnapshot {
         crate::kernel::level_ban::LevelBanKey,
         crate::kernel::level_ban::LevelBan,
     )>,
+    /// TERDIEN V3 breakout lane; absent before it primes (a restore without it primes again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakout: Option<crate::kernel::breakout::BreakoutBook>,
 }
 
 impl DecisionState {
@@ -193,6 +196,7 @@ impl DecisionState {
             opposite_holds: self.opposite_holds.iter().copied().collect(),
             funding_releases: self.capture_funding_release_references()?,
             level_bans: self.level_bans.capture_snapshot(),
+            breakout: self.breakout.clone(),
             pending_carry: self
                 .pending_carry
                 .iter()
@@ -328,6 +332,7 @@ impl DecisionState {
             )
             .map_err(refused)?,
             funding_releases: BTreeMap::new(),
+            breakout: s.breakout,
             last_decision_at: s.last_decision_at,
         };
         validate::state(&restored, config, at)?;

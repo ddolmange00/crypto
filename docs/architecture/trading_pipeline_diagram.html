@@ -1,1332 +1,1003 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>CRYPTO V3 — 매매 시스템 상세 맵</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Sora:wght@500;600;700&display=swap" rel="stylesheet">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>크립토 파이프라인 지도</title>
 <style>
 :root{
-  --bg:#070b10; --panel:#101820; --panel2:#15202b; --panel3:#1a2734;
-  --line:#273545; --line-soft:#1e2c3a;
-  --text:#e8eef5; --sub:#9aacc0; --mute:#6d7f93;
-  --teal:#3ec9b0; --teal-dim:rgba(62,201,176,.12);
-  --cyan:#5ab8d9; --blue:#6aa8e8;
-  --violet:#9b8cff; --violet-dim:rgba(155,140,255,.12);
-  --amber:#d4a054; --amber-dim:rgba(212,160,84,.12);
-  --orange:#e08a4f; --red:#e25c5c; --red-dim:rgba(226,92,92,.12);
-  --green:#5cbf7a; --green-dim:rgba(92,191,122,.12);
-  --scalp:#e08a4f; --day:#6aa8e8; --swing:#9b8cff;
-  --font:"IBM Plex Sans",system-ui,sans-serif;
-  --display:"Sora","IBM Plex Sans",sans-serif;
-  --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
-  --max:1240px;
+  --bg:#111111; --s1:#161616; --s2:#1A1A1A; --s3:#242424; --line:#2A2A2A; --line2:#333333;
+  --ink:#E0E0E0; --ink2:#A1A1A1; --ink3:#8C8C8C;
+  --acc:oklch(0.80 0.13 78);          /* 강조 1색: 켜짐·핵심 수치 */
+  --acc-dim:oklch(0.80 0.13 78 / .14);
+  --up:oklch(0.66 0.19 25);           /* 상승·위험 = 빨강 */
+  --down:oklch(0.66 0.13 250);        /* 하락 = 파랑 */
+  --r12:12px; --r8:8px; --r4:4px;
+  --ease:cubic-bezier(.25,1,.5,1);
+  --font:"Pretendard","Pretendard Variable","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
+  --mono:ui-monospace,"Cascadia Mono",Consolas,monospace;
 }
 *{box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{
-  margin:0;background:var(--bg);color:var(--text);font-family:var(--font);line-height:1.55;
-  background-image:
-    radial-gradient(ellipse 900px 480px at 8% -8%,rgba(62,201,176,.07),transparent 55%),
-    radial-gradient(ellipse 700px 400px at 95% 5%,rgba(155,140,255,.05),transparent 50%);
+html,body{margin:0;overflow-x:clip;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.6;-webkit-font-smoothing:antialiased}
+a{color:inherit}
+h1,h2,h3{font-weight:600;margin:0;text-wrap:balance}
+.wrap{max-width:1600px;margin:0 auto;padding:0 24px}
+
+/* 상단 */
+header.top{position:sticky;top:0;z-index:20;background:oklch(0.17 0 0 / .86);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+header.top .wrap{display:flex;align-items:center;gap:24px;height:56px}
+header.top h1{font-size:15px;font-weight:700;white-space:nowrap}
+nav.tabs{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;min-width:0}
+nav.tabs a{padding:6px 12px;border-radius:999px;color:var(--ink2);text-decoration:none;font-size:14px;white-space:nowrap}
+nav.tabs a:hover{background:var(--s3);color:var(--ink)}
+.asof{margin-left:auto;color:var(--ink3);font-size:12px;white-space:nowrap}
+
+/* 상태 띠 */
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:24px;padding:24px 0 16px}
+.strip .k{color:var(--ink3);font-size:12px}
+.strip .v{font-size:20px;font-variant-numeric:tabular-nums}
+.strip .v.acc{color:var(--acc)}
+.strip .n{color:var(--ink2);font-size:14px}
+
+section{padding:32px 0 8px;scroll-margin-top:64px}
+section > h2{font-size:20px;margin-bottom:4px}
+section > .lede{color:var(--ink2);max-width:75ch;margin:0 0 16px}
+
+/* 캔버스 */
+.canvas{position:relative;background:var(--s1);border:1px solid var(--line);border-radius:var(--r12);overflow:hidden}
+.canvas svg{display:block;width:100%;height:auto}
+.legend{display:flex;flex-wrap:wrap;gap:16px;padding:12px 16px;border-top:1px solid var(--line);color:var(--ink2);font-size:14px}
+.legend span{display:inline-flex;align-items:center;gap:8px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.dot.on{background:var(--acc)}
+.dot.off{border:1.5px solid var(--ink3)}
+.dot.unk{border:1.5px dashed var(--ink3)}
+.dot.idle{background:var(--ink3)}
+
+svg .lane-h{fill:var(--ink3);font-size:14px}
+svg .lane-bg{fill:transparent}
+svg .lane-sep{stroke:var(--line);stroke-width:1}
+svg .edge{fill:none;stroke:var(--line2);stroke-width:1.5}
+svg .edge.hot{stroke:oklch(0.80 0.13 78 / .45)}
+svg .edge.dead{stroke-dasharray:4 5;stroke:#3a3a3a}
+svg .edge.skip{opacity:0;transition:opacity .2s var(--ease)}
+svg .edge.show{opacity:1;stroke:var(--acc);stroke-width:2}
+svg .pulse{fill:var(--acc)}
+svg g.node{cursor:pointer}
+svg g.node rect.box{fill:var(--s2);stroke:var(--line2);stroke-width:1;transition:stroke .2s var(--ease),fill .2s var(--ease)}
+svg g.node:hover rect.box,svg g.node:focus-visible rect.box{stroke:var(--acc);fill:var(--s3)}
+svg g.node:focus{outline:none}
+svg g.node text.t{fill:var(--ink);font-size:14px}
+svg g.node text.s{fill:var(--ink3);font-size:12px}
+svg g.node.dim{opacity:.32}
+svg g.node .st-on{fill:var(--acc)}
+svg g.node .st-off{fill:none;stroke:var(--ink3);stroke-width:1.5}
+svg g.node .st-unk{fill:none;stroke:var(--ink3);stroke-width:1.5;stroke-dasharray:2 2}
+svg g.node .st-idle{fill:var(--ink3)}
+svg g.node .tier{fill:var(--ink3);font-size:12px}
+
+/* 캔버스 필터 */
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.filters button{font:inherit;font-size:14px;color:var(--ink2);background:transparent;border:1px solid var(--line2);border-radius:999px;padding:4px 12px;cursor:pointer}
+.filters button[aria-pressed="true"]{color:var(--bg);background:var(--ink);border-color:var(--ink)}
+
+/* 모바일 목록 대체 */
+.mlist{display:none}
+.mlist h3{font-size:14px;color:var(--ink3);margin:16px 0 8px;font-weight:400}
+.mlist button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;font:inherit;color:var(--ink);background:var(--s2);border:1px solid var(--line);border-radius:var(--r8);padding:12px;margin-bottom:8px;cursor:pointer}
+.mlist button small{color:var(--ink3);margin-left:auto;font-size:12px}
+
+/* 표 */
+.tbl{width:100%;border-collapse:collapse;font-size:14px}
+.tbl th{color:var(--ink3);font-weight:400;text-align:left;padding:8px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+.tbl td{padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl tr.click{cursor:pointer}
+.tbl tr.click:hover td{background:var(--s2)}
+.tbl td.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.tbl .verdict{white-space:nowrap}
+.tblwrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--r12);background:var(--s1)}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line2);color:var(--ink2);white-space:nowrap}
+.pill.acc{border-color:var(--acc);color:var(--acc)}
+.pill.warn{border-color:var(--up);color:var(--up)}
+
+/* 보고 4단 */
+.four{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px}
+.four h3{font-size:15px;margin:0 0 8px;color:var(--ink)}
+.four ol{margin:0;padding-left:18px;color:var(--ink2)}
+.four li{margin-bottom:8px}
+.four li b{color:var(--ink);font-weight:600}
+
+/* 팝업 */
+dialog.pop{border:1px solid var(--line2);border-radius:var(--r12);background:var(--s1);color:var(--ink);padding:0;width:min(1120px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow:hidden}
+dialog.pop::backdrop{background:rgb(0 0 0 / .62)}
+dialog.pop[open]{animation:popIn .26s var(--ease)}
+@keyframes popIn{from{opacity:0;transform:translateY(10px) scale(.985)}to{opacity:1;transform:none}}
+.pop .head{display:flex;align-items:flex-start;gap:16px;padding:20px 24px 16px;border-bottom:1px solid var(--line)}
+.pop .head h2{font-size:20px}
+.pop .head .sub{color:var(--ink2);font-size:14px;margin-top:2px}
+.pop .head .badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.pop .x{margin-left:auto;font:inherit;font-size:20px;line-height:1;color:var(--ink2);background:transparent;border:1px solid var(--line2);border-radius:999px;width:32px;height:32px;cursor:pointer;flex:none}
+.pop .x:hover{color:var(--ink);border-color:var(--ink3)}
+.pop .body{display:grid;grid-template-columns:180px minmax(0,1fr);max-height:calc(100vh - 160px)}
+.pop .toc{padding:16px 0 16px 24px;border-right:1px solid var(--line);overflow:auto}
+.pop .toc a{display:block;padding:6px 12px;color:var(--ink3);text-decoration:none;font-size:14px;border-radius:var(--r4)}
+.pop .toc a.on,.pop .toc a:hover{color:var(--ink);background:var(--s3)}
+.pop .content{padding:8px 32px 32px;overflow:auto;scroll-behavior:smooth}
+.pop .sec{padding-top:20px}
+.pop .sec > h3{font-size:15px;margin-bottom:8px}
+.pop .sec p{margin:0 0 8px;max-width:75ch;color:var(--ink2)}
+.pop .sec p b{color:var(--ink);font-weight:600}
+.pop .nav2{display:flex;gap:8px;padding:12px 24px;border-top:1px solid var(--line);justify-content:space-between}
+.pop .nav2 button{font:inherit;font-size:14px;color:var(--ink2);background:transparent;border:1px solid var(--line2);border-radius:999px;padding:4px 14px;cursor:pointer}
+.pop .nav2 button:hover{color:var(--ink)}
+
+/* 팝업 안 시각 블록 */
+.flow{display:flex;flex-wrap:wrap;align-items:stretch;gap:0;margin:8px 0 12px}
+.flow .st{position:relative;background:var(--s2);border:1px solid var(--line);border-radius:var(--r8);padding:10px 12px;min-width:132px;max-width:240px;flex:1 1 150px;opacity:.35;transform:translateY(4px);transition:opacity .4s var(--ease),transform .4s var(--ease),border-color .4s var(--ease)}
+.flow .st.lit{opacity:1;transform:none}
+.flow .st.cur{border-color:var(--acc)}
+.flow .st .h{font-size:14px;color:var(--ink)}
+.flow .st .d{font-size:12px;color:var(--ink2);margin-top:2px}
+.flow .ar{flex:0 0 22px;display:flex;align-items:center;justify-content:center;color:var(--ink3)}
+.bars{display:grid;grid-template-columns:minmax(120px,220px) 1fr auto;gap:6px 12px;align-items:center;margin:8px 0 12px;font-size:14px}
+.bars .l{color:var(--ink2)}
+.bars .track{height:8px;background:var(--s3);border-radius:999px;position:relative;overflow:hidden}
+.bars .fill{position:absolute;top:0;bottom:0;border-radius:999px;background:var(--ink2);transform-origin:left;transform:scaleX(0);transition:transform .7s var(--ease)}
+.bars .fill.neg{background:var(--down)}
+.bars .fill.pos{background:var(--up)}
+.bars .fill.acc{background:var(--acc)}
+.bars .v{font-variant-numeric:tabular-nums;color:var(--ink);text-align:right}
+.bars.zero .track::after{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--ink3)}
+.tl{margin:8px 0 12px}
+.tl .row{display:grid;grid-template-columns:minmax(110px,180px) 1fr;gap:12px;align-items:center;margin-bottom:8px;font-size:14px}
+.tl .row .l{color:var(--ink2)}
+.tl .bar{display:flex;height:22px;border-radius:var(--r4);overflow:hidden;background:var(--s3)}
+.tl .seg{display:flex;align-items:center;padding:0 8px;font-size:12px;color:var(--bg);white-space:nowrap;overflow:hidden}
+.tl .seg.hot{background:var(--acc)}
+.tl .seg.warm{background:var(--ink2)}
+.tl .seg.cold{background:#555;color:var(--ink)}
+.tl .seg.gone{background:transparent;color:var(--ink3);border:1px dashed var(--line2)}
+.kv{display:grid;grid-template-columns:minmax(140px,240px) 1fr auto;gap:0;margin:8px 0 12px;font-size:14px}
+.kv > div{padding:8px 0;border-bottom:1px solid var(--line)}
+.kv .k{color:var(--ink3);padding-right:12px}
+.kv .v{color:var(--ink);font-variant-numeric:tabular-nums}
+.kv .j{padding-left:12px;text-align:right}
+.formula{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 12px;font-size:15px}
+.formula .term{padding:6px 10px;border-radius:var(--r8);background:var(--s2);border:1px solid var(--line)}
+.formula .term small{display:block;color:var(--ink3);font-size:12px}
+.formula .op{color:var(--ink3)}
+.formula .term.acc{border-color:var(--acc)}
+details.raw{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}
+details.raw summary{cursor:pointer;color:var(--ink3);font-size:14px}
+details.raw ul{margin:8px 0 0;padding-left:18px;color:var(--ink3);font-family:var(--mono);font-size:12px;line-height:1.7;word-break:break-all}
+.note{color:var(--ink3);font-size:14px}
+.unk-tag{color:var(--ink3);border:1px dashed var(--ink3);border-radius:999px;padding:0 6px;font-size:12px;margin-left:4px;white-space:nowrap}
+
+/* 카드 없는 문단 묶음 */
+.cols2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:32px}
+.cols2 h3{font-size:15px;margin:0 0 8px}
+.cols2 ul{margin:0;padding-left:18px;color:var(--ink2)}
+.cols2 li{margin-bottom:6px}
+footer{color:var(--ink3);font-size:12px;padding:40px 0 48px}
+
+@media (max-width:1100px){.four{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:760px){
+  .wrap{padding:0 16px}
+  .canvas,.filters{display:none}
+  .mlist{display:block}
+  .four,.cols2{grid-template-columns:1fr}
+  .pop .body{grid-template-columns:1fr}
+  .pop .toc{display:none}
+  .pop .content{padding:8px 16px 24px}
+  .kv{grid-template-columns:1fr auto}
+  .kv .k{grid-column:1 / -1;border-bottom:0;padding-bottom:0}
+  .asof{display:none}
+  header.top .wrap{gap:12px}
+  header.top h1{font-size:15px}
+  .strip{grid-template-columns:1fr 1fr;gap:16px}
+  .strip > div{min-width:0}
+  section > .lede{overflow-wrap:anywhere}
 }
-a{color:var(--cyan);text-decoration:none}a:hover{color:var(--teal)}
-code,.mono{font-family:var(--mono);font-size:.88em}
-::selection{background:rgba(62,201,176,.28)}
-
-/* top */
-.topbar{position:sticky;top:0;z-index:50;backdrop-filter:blur(14px);background:rgba(7,11,16,.88);border-bottom:1px solid var(--line-soft)}
-.topbar-inner{max-width:var(--max);margin:0 auto;padding:10px 18px;display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:space-between}
-.brand{display:flex;gap:10px;align-items:center}
-.brand-mark{width:32px;height:32px;border-radius:8px;background:linear-gradient(145deg,var(--teal),#2a8f9a 55%,var(--violet));display:grid;place-items:center;font-family:var(--display);font-weight:700;font-size:11px;color:#061016}
-.brand h1{margin:0;font-family:var(--display);font-size:14.5px;font-weight:600}
-.brand p{margin:1px 0 0;font-size:11px;color:var(--mute)}
-.nav{display:flex;flex-wrap:wrap;gap:2px}
-.nav a{font-size:11.5px;color:var(--mute);padding:5px 9px;border-radius:6px}
-.nav a:hover,.nav a:focus{color:var(--text);background:var(--panel)}
-.pills{display:flex;flex-wrap:wrap;gap:5px}
-.pill{font-size:10.5px;font-family:var(--mono);padding:3px 8px;border-radius:999px;border:1px solid var(--line);color:var(--sub);background:var(--panel)}
-.pill.ok{border-color:#2d5a45;color:#8fdbb0;background:var(--green-dim)}
-.pill.danger{border-color:#6a3030;color:#f0a0a8;background:var(--red-dim)}
-.pill.live{border-color:#2a5a62;color:#9fd8e8;background:rgba(90,184,217,.1)}
-
-.wrap{max-width:var(--max);margin:0 auto;padding:20px 18px 110px}
-
-/* hero */
-.hero{display:grid;grid-template-columns:1.4fr .8fr;gap:14px;margin-bottom:8px}
-@media(max-width:900px){.hero{grid-template-columns:1fr}}
-.hero-main{background:linear-gradient(165deg,var(--panel),#0d1520);border:1px solid var(--line);border-radius:16px;padding:22px 24px;position:relative;overflow:hidden}
-.hero-main::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:linear-gradient(180deg,var(--teal),var(--violet))}
-.kicker{font-family:var(--mono);font-size:11px;color:var(--teal);margin:0 0 8px}
-.hero-main h2{font-family:var(--display);font-size:clamp(21px,3vw,28px);font-weight:650;margin:0 0 10px;letter-spacing:-.025em;line-height:1.22;text-wrap:balance}
-.lede{color:var(--sub);font-size:14px;max-width:68ch;margin:0 0 14px}
-.flow-line{font-family:var(--mono);font-size:11.5px;background:var(--bg);border:1px solid var(--line-soft);border-radius:10px;padding:10px 12px;overflow-x:auto;white-space:nowrap;line-height:1.7}
-.flow-line b{color:var(--teal);font-weight:600}
-.side-cards{display:flex;flex-direction:column;gap:10px}
-.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
-.stat .l{font-size:10.5px;font-family:var(--mono);color:var(--mute)}
-.stat .v{font-family:var(--display);font-size:18px;font-weight:650;margin-top:3px}
-.stat .h{font-size:12px;color:var(--sub);margin-top:3px}
-
-/* sections */
-.sec{margin-top:32px}
-.sec-head{margin-bottom:12px}
-.sec-head h3{margin:0;font-family:var(--display);font-size:18px;font-weight:600;letter-spacing:-.015em}
-.sec-head p{margin:5px 0 0;font-size:13px;color:var(--mute);max-width:72ch}
-
-.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 18px 16px}
-.card h4{margin:0 0 8px;font-family:var(--display);font-size:15px}
-.card h5,.sec-sub{margin:16px 0 6px;font-size:12px;font-weight:600;color:var(--cyan);font-family:var(--mono)}
-.card p,.prose p{font-size:13.5px;color:var(--sub);margin:0 0 10px;max-width:78ch}
-.card p:last-child{margin-bottom:0}
-.card b,.prose b{color:var(--text)}
-.prose ul{margin:0 0 12px;padding-left:18px}
-.prose li{font-size:13.5px;color:var(--sub);margin:5px 0}
-.prose li b{color:var(--text)}
-.formula{background:#0a1016;border:1px solid var(--line-soft);border-radius:10px;padding:11px 12px;margin:10px 0;font-family:var(--mono);font-size:11.5px;color:#c5d4e4;line-height:1.65;white-space:pre-wrap;overflow-x:auto}
-
-/* doctrine grid */
-.doc-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media(max-width:800px){.doc-grid{grid-template-columns:1fr}}
-.doc-item{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
-.doc-item h4{margin:0 0 6px;font-size:13.5px;display:flex;align-items:center;gap:8px}
-.doc-item p{margin:0;font-size:13px;color:var(--sub)}
-.num{font-family:var(--mono);font-size:11px;color:var(--teal);background:var(--teal-dim);padding:2px 7px;border-radius:5px}
-
-/* spine */
-.spine-wrap{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 10px 10px;overflow:hidden}
-.spine-rail{display:flex;overflow-x:auto;gap:0;padding-bottom:4px;scrollbar-width:thin}
-.spine-item{flex:0 0 auto;width:104px;cursor:pointer;border:none;background:transparent;color:inherit;text-align:center;padding:0 4px;position:relative;font:inherit}
-.spine-item::after{content:"";position:absolute;top:17px;left:calc(50% + 16px);width:calc(100% - 32px);height:2px;background:linear-gradient(90deg,rgba(62,201,176,.5),rgba(155,140,255,.3))}
-.spine-item:last-child::after{display:none}
-.spine-dot{width:34px;height:34px;border-radius:9px;margin:0 auto 6px;display:grid;place-items:center;font-family:var(--mono);font-size:10px;font-weight:600;border:1px solid var(--line);background:var(--panel2);color:var(--sub);transition:.15s}
-.spine-item:hover .spine-dot,.spine-item.active .spine-dot{border-color:var(--teal);color:var(--teal);background:var(--teal-dim)}
-.spine-item.active .spine-dot{box-shadow:0 0 0 1px rgba(62,201,176,.3)}
-.spine-item .t{font-size:11.5px;font-weight:600}
-.spine-item .s{font-size:10px;color:var(--mute);margin-top:2px;min-height:2.2em}
-.detail-grid{display:grid;grid-template-columns:1.5fr .7fr;gap:12px;margin-top:12px}
-@media(max-width:900px){.detail-grid{grid-template-columns:1fr}}
-#d-body h5{margin:14px 0 6px;font-size:12px;font-weight:600;color:var(--cyan);font-family:var(--mono)}
-#d-body p,#d-body li{font-size:13px;color:var(--sub)}
-#d-body ul{margin:4px 0 0;padding-left:18px}
-#d-body li{margin:4px 0}
-.file-list{list-style:none;padding:0;margin:6px 0 0}
-.file-list li{font-family:var(--mono);font-size:11px;color:var(--mute);padding:3px 0;border-bottom:1px dashed var(--line-soft)}
-.side-note{background:linear-gradient(180deg,#141a14,var(--panel));border:1px solid #2d4a38;border-radius:12px;padding:14px}
-.side-note h4{margin:0 0 8px;font-size:13px;color:#8fdbb0}
-.side-note li{font-size:12px;color:var(--sub);margin:5px 0}
-.side-warn{background:linear-gradient(180deg,#1a1610,var(--panel));border:1px solid #4a3a22;border-radius:12px;padding:14px;margin-top:10px}
-.side-warn h4{margin:0 0 8px;font-size:13px;color:var(--amber)}
-.side-warn li{font-size:12px;color:var(--sub);margin:5px 0}
-
-/* mutation */
-.mut{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media(max-width:800px){.mut{grid-template-columns:1fr}}
-.mut-c{border-radius:12px;padding:16px;border:1px solid var(--line);background:var(--panel)}
-.mut-c.up{border-color:#5a3a2a;background:linear-gradient(180deg,#1a1410,var(--panel))}
-.mut-c.down{border-color:#2a4a3a;background:linear-gradient(180deg,#101816,var(--panel))}
-.mut-c h4{margin:0 0 8px;font-size:14px}
-.mut-c .path{font-family:var(--mono);font-size:11.5px;background:#0a1016;border-radius:8px;padding:10px;border:1px solid var(--line-soft);margin:8px 0;line-height:1.65;color:#c5d4e4;white-space:pre-wrap}
-.mut-c p{margin:0;font-size:13px;color:var(--sub)}
-
-/* weapons */
-.filter-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px}
-.filter-btn{font-size:11.5px;font-family:var(--mono);cursor:pointer;padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);color:var(--sub)}
-.filter-btn.on{border-color:var(--teal);color:var(--teal);background:var(--teal-dim)}
-.fam-block{margin-bottom:18px}
-.fam-head h4{margin:0 0 4px;font-size:14.5px;font-family:var(--display)}
-.fam-head .cnt{font-family:var(--mono);font-size:12px;color:var(--mute);font-weight:500}
-.fam-head p{margin:0 0 8px;font-size:12.5px;color:var(--mute)}
-.w-list{display:flex;flex-direction:column;gap:6px}
-.w-detail{background:var(--panel2);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.w-detail[open]{border-color:#3a5068}
-.w-detail summary{cursor:pointer;list-style:none;padding:11px 14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;user-select:none}
-.w-detail summary::-webkit-details-marker{display:none}
-.w-detail summary::before{content:"+";font-family:var(--mono);color:var(--mute);width:14px}
-.w-detail[open] summary::before{content:"−";color:var(--teal)}
-.w-detail .sid{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--text)}
-.w-detail .ko{font-size:13px;color:var(--sub);flex:1;min-width:140px}
-.pill-s{font-size:10.5px;font-family:var(--mono);padding:2px 8px;border-radius:999px;border:1px solid var(--line)}
-.pill-s.style-swing{color:var(--swing);border-color:#4a4070;background:var(--violet-dim)}
-.pill-s.style-day{color:var(--day);border-color:#2a4a6a;background:rgba(106,168,232,.1)}
-.pill-s.style-scalp{color:var(--scalp);border-color:#6a4a30;background:rgba(224,138,79,.1)}
-.w-body{padding:0 14px 14px;border-top:1px solid var(--line-soft)}
-.w-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding-top:12px}
-@media(max-width:700px){.w-grid{grid-template-columns:1fr}}
-.w-body h6{margin:0 0 6px;font-size:11px;font-family:var(--mono);color:var(--cyan);font-weight:600}
-.w-body p{margin:0 0 8px;font-size:13px;color:var(--sub)}
-.mono-line{font-family:var(--mono);font-size:11px!important;color:var(--mute)!important;line-height:1.5}
-.mono-line b{color:var(--sub);font-weight:600}
-.meta-line{font-size:11px!important;color:var(--mute)!important;margin-top:8px!important}
-
-/* manage table */
-.life-row{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px}
-.life-chip{font-size:11px;font-family:var(--mono);padding:5px 10px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--sub)}
-.life-chip b{color:var(--text);display:block;font-size:11.5px;margin-bottom:2px}
-table.lat{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-table.lat th,table.lat td{border-bottom:1px solid var(--line-soft);padding:9px 10px;text-align:left;vertical-align:top}
-table.lat th{background:var(--panel2);font-family:var(--mono);font-size:10.5px;color:var(--mute);font-weight:600}
-table.lat td{color:var(--sub)}
-table.lat tr:last-child td{border-bottom:none}
-table.lat code{font-size:11px;color:#b8cce0}
-.band-tag{font-size:10px;font-family:var(--mono);padding:2px 6px;border-radius:4px;white-space:nowrap}
-.b-P0{color:#f0a0a8;background:var(--red-dim)}
-.b-P1{color:#f0c090;background:var(--amber-dim)}
-.b-P2{color:#e8c48a;background:rgba(212,160,84,.1)}
-.b-P3{color:#9fd0f5;background:rgba(106,168,232,.1)}
-.b-P4{color:#8fdbb0;background:var(--green-dim)}
-.b-P5{color:#c4b8ff;background:var(--violet-dim)}
-.conv{font-size:10px;font-family:var(--mono);color:var(--teal)}
-
-/* how manage steps */
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:12px 0}
-.step-c{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px}
-.step-c .n{font-family:var(--mono);font-size:10px;color:var(--teal)}
-.step-c h5{margin:4px 0 6px;font-size:13px;color:var(--text);font-family:var(--font);font-weight:600}
-.step-c p{margin:0;font-size:12px;color:var(--sub)}
-
-/* contracts */
-table.data{width:100%;border-collapse:collapse;font-size:12.5px;background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-table.data th,table.data td{border-bottom:1px solid var(--line-soft);padding:9px 11px;text-align:left;vertical-align:top}
-table.data th{background:var(--panel2);font-family:var(--mono);font-size:10.5px;color:var(--mute)}
-table.data td{color:var(--sub)}
-table.data strong{color:var(--text)}
-table.data tr:last-child td{border-bottom:none}
-
-.footer{margin-top:40px;padding-top:14px;border-top:1px solid var(--line-soft);font-size:11.5px;color:var(--mute);display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between}
-.toc-jump{position:fixed;bottom:18px;right:18px;z-index:40;display:flex;flex-direction:column;gap:4px}
-.toc-jump a{font-size:11px;font-family:var(--mono);padding:6px 10px;border-radius:8px;background:rgba(16,24,32,.92);border:1px solid var(--line);color:var(--sub);box-shadow:0 8px 24px rgba(0,0,0,.35)}
-.toc-jump a:hover{color:var(--teal);border-color:var(--teal)}
-@media(max-width:700px){.toc-jump{display:none}}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media (prefers-reduced-motion:reduce){
+  dialog.pop[open]{animation:fadeIn .2s linear}
+  @keyframes fadeIn{from{opacity:0}to{opacity:1}}
+  .flow .st,.bars .fill{transition:none}
+  .flow .st{opacity:1;transform:none}
+  .bars .fill{transform:scaleX(1)}
+}
 </style>
 </head>
 <body>
-
-<header class="topbar">
-  <div class="topbar-inner">
-    <div class="brand">
-      <div class="brand-mark">V3</div>
-      <div>
-        <h1>CRYPTO 매매 시스템 — 상세 맵</h1>
-        <p>paper-shadow @ mainnet public · 요약이 아니라 설계 이유까지</p>
-      </div>
-    </div>
-    <div class="pills">
-      <span class="pill ok">Phase 2</span>
-      <span class="pill live">SHADOW only</span>
-      <span class="pill">18 weapons</span>
-      <span class="pill danger">실발주 0</span>
-    </div>
-    <nav class="nav" aria-label="목차">
-      <a href="#why">왜 V3</a>
-      <a href="#spine">파이프라인</a>
-      <a href="#weapons">전략·신호</a>
-      <a href="#manage">포지션 관리</a>
-      <a href="#mutation">Mutation</a>
-      <a href="#contracts">계약</a>
-      <a href="#safety">안전</a>
-    </nav>
-  </div>
-</header>
-
+<header class="top"><div class="wrap">
+ <h1>크립토 파이프라인 지도</h1>
+ <nav class="tabs" aria-label="구역"><a href="#flow">전체 흐름</a><a href="#collect">수집기</a><a href="#store">저장 수명</a><a href="#decide">매매 판단</a><a href="#desk">데스크</a><a href="#report">정리</a></nav>
+ <span class="asof" id="asof"></span>
+</div></header>
 <main class="wrap">
+ <div class="strip" id="strip"></div>
 
-<!-- HERO -->
-<section class="hero">
-  <div class="hero-main">
-    <p class="kicker">00_auto_trade · 01_flow_V3 · 실코드 기준 (권위 아님 · 시각 안내)</p>
-    <h2>한 장에 안 들어가는 시스템을,<br>한 페이지에서 깊게 읽는다</h2>
-    <p class="lede">
-      V3는 “시그널이 뜨면 주문”이 아닙니다.
-      <b style="color:var(--text)">관측 → 전략 의견 → 도면 → 트리거 → 리스크 승인 → 섀도우 체결 → 관리 → 학습</b>이
-      한 줄로만 이어집니다. 아래는 각 단계가 <b style="color:var(--text)">무엇을 보고, 왜 그렇게 짜였는지</b>를
-      펼쳐 둔 맵입니다. 카드 제목만 훑어도 되고, 펼치면 디테일로 들어갑니다.
-    </p>
-    <div class="flow-line"><b>01 observe</b> → <b>02 levels</b> → <b>03 strategy</b> → <b>04 scenario</b> → <b>05 entry</b> → <b>06 risk</b> → <b>07 execute</b> ⇄ <b>08 manage</b> → <b>09 learn</b> · <span style="color:var(--mute)">00 app · 10 infra</span></div>
+ <section id="flow">
+  <h2>전체 흐름</h2>
+  <p class="lede">왼쪽 원천에서 들어온 데이터가 수집기·저장을 거쳐 매매 엔진과 데스크로 간다. 상자를 누르면 그 단계의 세부 과정이 열린다. 점선은 끊긴 경로, 움직이는 점은 지금 흐르는 경로다.</p>
+  <div class="filters" id="filters" role="group" aria-label="강조 필터"></div>
+  <div class="canvas" id="canvas">
+   <div class="legend">
+    <span><i class="dot on"></i>켜짐</span><span><i class="dot off"></i>꺼짐</span><span><i class="dot unk"></i>미확인·참고</span><span><i class="dot idle"></i>보관(동작 없음)</span>
+    <span>— 흐름 &nbsp; ┄ 끊김</span>
+   </div>
   </div>
-  <div class="side-cards">
-    <div class="stat"><div class="l">코어 심볼</div><div class="v" style="font-size:15px">BTC ETH SOL XRP BNB DOGE</div><div class="h">적은 심볼 · 큰 진입 (공격형)</div></div>
-    <div class="stat"><div class="l">Weapons</div><div class="v">18 ACTIVE</div><div class="h">폴더 1개 = 전략 전부 (fail-closed boot)</div></div>
-    <div class="stat"><div class="l">관리 결정</div><div class="v" style="font-size:15px">tick당 1 action</div><div class="h">P0→P5 lattice · 동시 fact 다수 가능</div></div>
-    <div class="stat"><div class="l">Venue</div><div class="v" style="font-size:15px">paper-shadow</div><div class="h">mainnet 공개 데이터 입력 · 주문 코드 0</div></div>
-  </div>
-</section>
+  <div class="mlist" id="mlist"></div>
+ </section>
 
-<!-- WHY V3 -->
-<section class="sec" id="why">
-  <div class="sec-head">
-    <h3>왜 이렇게 다시 지었나 (설계 철학)</h3>
-    <p>V2 실패를 “사이즈를 줄여 해결”하지 않고, 구조를 바꿨습니다. 안전은 제약이고 목표는 수익입니다.</p>
-  </div>
-  <div class="doc-grid">
-    <div class="doc-item">
-      <h4><span class="num">1</span> 엔진 ≠ 발주기</h4>
-      <p>예전엔 엔진이 각자 주문을 만들 수 있었습니다. 지금은 엔진이 <b>detector</b>로 강등됩니다. 의견만 내고, 도면·사이즈·체결은 공용 organ이 합니다. 전략 폴더를 추가해도 주문 경로가 늘지 않습니다.</p>
-    </div>
-    <div class="doc-item">
-      <h4><span class="num">2</span> 점수로는 진입 차단 금지</h4>
-      <p>strength·grade·conviction 같은 <b>연속 점수</b>로 진입을 죽이면, 그 점수가 진짜 나쁜지 검증할 데이터가 영원히 안 쌓입니다(검열). 차단 권한은 <b>이진·검증 가능 사유</b>뿐입니다 — kill·청산버퍼·heat·geometry 불가·무효화·required evidence 부재·TTL·stale.</p>
-    </div>
-    <div class="doc-item">
-      <h4><span class="num">3</span> organ × weapon</h4>
-      <p>공유 장기(00–10)와 전략 플러그인(<code>weapons/&lt;id&gt;/</code>)을 분리합니다. 무기 한 폴더 = spec + detectors + blueprint + trigger/invalidation. boot 시 불완전하면 <b>기동 실패</b>(침묵 반쪽 전략 금지).</p>
-    </div>
-    <div class="doc-item">
-      <h4><span class="num">4</span> mutation 단일 출구 = 07</h4>
-      <p>모든 포지션 변화는 execute를 통과합니다. 리스크 증가(진입·ADD)만 06 승인 필수. 리스크 감소(청산·SL 조임)는 kill에도 막히지 않는 보호 경로 — “킬 = 못 나감”이 아닙니다.</p>
-    </div>
-    <div class="doc-item">
-      <h4><span class="num">5</span> 승자는 크게, 패자는 구조로 자름</h4>
-      <p>관리의 북극성: hard safety / thesis 무효를 절대 우선하고, 추세가 살아있는 승자는 trail로 붙잡습니다. 시간 만료만으로 수익 포지션을 조금씩 깎아 없애던 사고(니블)는 trail-and-hold로 교정했습니다.</p>
-    </div>
-    <div class="doc-item">
-      <h4><span class="num">6</span> 닫힌 봉 · PIT · no-lookahead</h4>
-      <p>탐지·무효화·학습은 원칙적으로 <b>닫힌 봉 / point-in-time</b>입니다. 열린 봉 위크에 손절 나가던 실측 사고를 닫힌 봉 확정으로 고쳤습니다. 학습 lookahead = S0.</p>
-    </div>
-  </div>
-</section>
+ <section id="collect">
+  <h2>수집기 현황</h2>
+  <p class="lede">켜진 8개 중 엔진 판단에 쓰이는 건 매크로 하나뿐이고 나머지는 데스크·정비용이다. 엔진 판단에 필요한 맥락 갱신은 등록 뒤 한 번도 돌지 않았다. 행을 누르면 자세히 열린다.</p>
+  <div id="t-collect"></div>
+ </section>
 
-<!-- SPINE -->
-<section class="sec" id="spine">
-  <div class="sec-head">
-    <h3>파이프라인 스파인 — 클릭하면 상세</h3>
-    <p>각 층이 답하는 질문 · 산출 · 왜 이 층이 있는지 · 실파일.</p>
-  </div>
-  <div class="spine-wrap">
-    <div class="spine-rail" id="spine-rail" role="tablist"></div>
-  </div>
-  <div class="detail-grid">
-    <article class="card" id="detail">
-      <h4 id="d-title">단계 선택</h4>
-      <div id="d-body" class="prose"></div>
-    </article>
-    <aside>
-      <div class="side-note" id="safety">
-        <h4>안전 불변식</h4>
-        <ul>
-          <li>mainnet 주문·서명 코드 <b>0</b> (arch test + hook)</li>
-          <li><code>kill_entries</code> → 신규 진입 차단 (탈출 불차단)</li>
-          <li>SL <b>no-retreat</b> (<code>manage/stops</code>)</li>
-          <li>mutation = <b>07 only</b></li>
-          <li>점수 ≠ 진입 차단</li>
-          <li>심볼 = CORE 6</li>
-        </ul>
-      </div>
-      <div class="side-warn">
-        <h4>지금 단계</h4>
-        <ul>
-          <li>Phase 1 이론 완성 ✅</li>
-          <li>Phase 2 paper-shadow 데이터 누적</li>
-          <li>이월: M6 reverse · M7 LLM · O6 event feed</li>
-        </ul>
-      </div>
-    </aside>
-  </div>
-</section>
+ <section id="store">
+  <h2>저장 수명</h2>
+  <p class="lede">다시 만들 수 있는 것은 메모리에만 두고, 판단 사건만 원장에 영구로 남긴다. 문제는 지워져야 할 원본 테이프가 안 지워지는 것과, 정책 밖에서 쌓인 보관물이다.</p>
+  <div id="t-store"></div>
+ </section>
 
-<!-- WEAPONS -->
-<section class="sec" id="weapons">
-  <div class="sec-head">
-    <h3>전략이 보는 신호 — 18 weapons 상세</h3>
-    <p>행을 펼치면: 보는 신호 · detector id · 증거 그룹 · 캔들 TF · <b>왜 그렇게 설계했는지</b>. 필터로 style만 볼 수 있습니다.</p>
-  </div>
-  <div class="card">
-    <div class="prose">
-      <p><b>공통 규칙.</b> 모든 weapon은 닫힌 봉 증거만 씁니다. 전략은 주문을 만들지 않고 <code>StrategyOpinion</code>(방향·논지·앵커 힌트·disqualifier)만 냅니다. required evidence가 비면 의견 자체가 안 나옵니다(후단 점수 필터가 아님).</p>
-      <p><b>EvidenceGroup.</b> structure · volume_flow · trend_momentum · positioning_sentiment · execution_liquidity · cross_asset_macro — 전략마다 필수 집합이 다릅니다. RF 계열은 포지셔닝 필드 신선도 게이트를 통과해야 detector가 돕니다.</p>
-    </div>
-    <div class="filter-row" id="weapon-filters">
-      <button type="button" class="filter-btn on" data-filter="all">all</button>
-      <button type="button" class="filter-btn" data-filter="swing">swing</button>
-      <button type="button" class="filter-btn" data-filter="day">day</button>
-      <button type="button" class="filter-btn" data-filter="scalp">scalp</button>
-    </div>
-    <div id="weapon-root">
+ <section id="decide">
+  <h2>매매 판단 한 줄기</h2>
+  <p class="lede">검색식부터 청산까지. 시장 전체를 훑는 검색식과 종목 점수는 없고, 고정 4종목에서 구간 접근을 감시해 진입 후보마다 점수를 매긴다. 수치는 모두 코드 주석상 “검증 전 초기값”이다.</p>
+  <div id="t-decide"></div>
+ </section>
 
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>A · 추세 눌림 <span class="cnt">2</span></h4>
-    <p>큰 방향이 있을 때 되돌림만 산다. 역행 눌림 차단이 핵심.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="day">
-  <summary>
-    <span class="sid">A5_htf_day_pullback</span>
-    <span class="ko">HTF 정렬 15m 눌림 데이</span>
-    <span class="pill-s style-day">day</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>15m 눌림 후 재개 구조 + 1h HTF 정렬(큰 방향과 같은 편).</p>
-        <p class="mono-line"><b>detectors</b> a5_pullback_breakout_structure · a5_htf_trend_alignment</p>
-        <p class="mono-line"><b>evidence</b> structure, trend_momentum</p>
-        <p class="mono-line"><b>candles</b> 15m≥30, 1h≥50</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>데이 타임프레임은 저TF 노이즈가 많다. HTF 정렬 없이 15m만 보면 역행 눌림에 잘 물린다. A5는 ‘큰 추세 편에 서서 작은 되돌림만 산다’.</p>
-        <p class="meta-line">label: HTF-aligned 15m pullback continuation (day) · family: trend_pullback · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="swing">
-  <summary>
-    <span class="sid">A_pullback_swing</span>
-    <span class="ko">순국면 눌림목 스윙</span>
-    <span class="pill-s style-swing">swing</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>1h 추세가 살아 있는 방향에서 15m 구조 눌림(지지/되돌림) + 추세 지속 품질(모멘텀이 죽지 않았는지).</p>
-        <p class="mono-line"><b>detectors</b> pullback_structure · trend_continuation_quality</p>
-        <p class="mono-line"><b>evidence</b> structure, trend_momentum</p>
-        <p class="mono-line"><b>candles</b> 15m≥3, 1h≥50</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>추세 중 눌림은 기대값이 좋은 자리지만, 추세가 이미 꺾인 가짜 눌림이 많다. 구조(어디가 눌림인지)와 모멘텀(추세가 아직 유효한지)을 둘 다 요구해 단독 엔진 발주를 막는다.</p>
-        <p class="meta-line">label: Trend pullback swing · family: trend_pullback · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
+ <section id="desk">
+  <h2>데스크를 바로 뜨게</h2>
+  <p class="lede">표시를 위해 쌓아 두는 저장은 거의 없다. 느린 원인은 많이 받고, 다 맞춰 보고, 매분 전부 다시 그리는 방식이다.</p>
+  <div id="t-desk"></div>
+ </section>
 
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>A6 · 브레이크다운 숏 <span class="cnt">1</span></h4>
-    <p>하락 추세의 약한 반등 실패를 숏으로.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="swing">
-  <summary>
-    <span class="sid">A6_breakdown_short_swing</span>
-    <span class="ko">데드캣 브레이크다운 숏</span>
-    <span class="pill-s style-swing">swing</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>1h 하락 추세 속 15m EMA20 거부(데드캣 반등 실패) + funding 필드 신선도. 4h 캔들 요구.</p>
-        <p class="mono-line"><b>detectors</b> a6_breakdown_short_structure</p>
-        <p class="mono-line"><b>evidence</b> structure</p>
-        <p class="mono-line"><b>candles</b> 15m≥50, 1h≥50, 4h≥50</p>
-        <p class='mono-line'><b>fields</b> funding_rate</p>
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>하락 추세의 약한 반등(데드캣)을 롱으로 잡으면 물린다. 숏 전용 무기 — 구조적으로 반등이 거부되는 자리만 본다. 4h 부족 시 fail-closed(침묵 폴백 없음).</p>
-        <p class="meta-line">label: Dead-cat breakdown short (1h downtrend + 15m EMA20 rejection) · family: trend_breakdown · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
-
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>B · 돌파 수용 <span class="cnt">1</span></h4>
-    <p>가짜 돌파를 걸러 ‘수용된’ 돌파만.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="day">
-  <summary>
-    <span class="sid">B_breakout_day</span>
-    <span class="ko">돌파 수용 재테스트</span>
-    <span class="pill-s style-day">day</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>레벨 돌파가 ‘수용’됐는지(가짜 돌파 아님) + 돌파 직후 거래량/플로우 품질.</p>
-        <p class="mono-line"><b>detectors</b> breakout_acceptance · breakout_flow_quality</p>
-        <p class="mono-line"><b>evidence</b> structure, volume_flow</p>
-        <p class="mono-line"><b>candles</b> 15m≥23</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>돌파 즉시 추격은 −EV 이력이 많다. 수용(acceptance)과 플로우 품질을 같이 요구해 가짜 돌파·얇은 돌파를 거른다.</p>
-        <p class="meta-line">label: Accepted breakout retest · family: breakout · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
-
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>BM · 모멘텀 <span class="cnt">1</span></h4>
-    <p>힘+플로우가 같이 움직이는 임펄스.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="scalp">
-  <summary>
-    <span class="sid">BM1_momentum_burst_scalp</span>
-    <span class="ko">통제된 M15 모멘텀 임펄스</span>
-    <span class="pill-s style-scalp">scalp</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>15m 추세 모멘텀 버스트 + 거래량/플로우 동반. 1h 맥락 캔들.</p>
-        <p class="mono-line"><b>detectors</b> bm1_m15_trend_momentum · bm1_m15_volume_flow</p>
-        <p class="mono-line"><b>evidence</b> trend_momentum, volume_flow</p>
-        <p class="mono-line"><b>candles</b> 15m≥100, 1h≥60</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>모멘텀만 보면 끝물 추격이 된다. 플로우(누가 사는지)를 같이 묶어 ‘힘이 실리는 임펄스’만 후보로 올린다.</p>
-        <p class="meta-line">label: Controlled M15 momentum impulse · family: momentum · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
-
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>BM · 수축/전환 <span class="cnt">2</span></h4>
-    <p>스퀴즈 확장 · Supertrend 전환.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="scalp">
-  <summary>
-    <span class="sid">BM2_vol_contraction_scalp</span>
-    <span class="ko">BB 스퀴즈 → 확장 돌파</span>
-    <span class="pill-s style-scalp">scalp</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>볼린저 수축(스퀴즈) 후 돌파 구조 + 거래량 확장. 1h EMA 정렬 맥락.</p>
-        <p class="mono-line"><b>detectors</b> bm2_squeeze_breakout_structure · bm2_squeeze_volume_expansion</p>
-        <p class="mono-line"><b>evidence</b> structure, volume_flow</p>
-        <p class="mono-line"><b>candles</b> 15m≥45, 1h≥52</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>변동성 수축 뒤 확장은 고전 셋업. 구조만 보고 들어가면 가짜 돌파가 많으니 볼륨 확장을 필수 증거로 둔다.</p>
-        <p class="meta-line">label: Bollinger squeeze breakout scalp · family: momentum_burst · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="day">
-  <summary>
-    <span class="sid">BM3_day5m_transition_day</span>
-    <span class="ko">5m Supertrend 전환 데이</span>
-    <span class="pill-s style-day">day</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>5m Supertrend 플립 구조 + 플립 시 거래량 확장. 1h 맥락.</p>
-        <p class="mono-line"><b>detectors</b> bm3_supertrend_flip_structure · bm3_flip_volume_expansion</p>
-        <p class="mono-line"><b>evidence</b> structure, volume_flow</p>
-        <p class="mono-line"><b>candles</b> 5m≥40, 1h≥52</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>전환(transition) 구간은 방향이 바뀌는 순간이다. Supertrend 플립 + 볼륨으로 ‘진짜 전환’과 휩쏘를 나눈다. 5m을 1급 캔들 요구로 선언한 첫 무기.</p>
-        <p class="meta-line">label: 5m Supertrend transition (day) · family: momentum_burst · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
-
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>S · 스윕 반전 <span class="cnt">1</span></h4>
-    <p>유동성 사냥 후 리클레임.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="swing">
-  <summary>
-    <span class="sid">S_sweep_reversal_swing</span>
-    <span class="ko">레인지 유동성 스윕 반전</span>
-    <span class="pill-s style-swing">swing</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>레인지 가장자리 스톱 스윕 + 리클레임 품질(다시 안으로 회수되는지).</p>
-        <p class="mono-line"><b>detectors</b> range_edge_sweep · sweep_reclaim_quality</p>
-        <p class="mono-line"><b>evidence</b> execution_liquidity, structure</p>
-        <p class="mono-line"><b>candles</b> 15m≥22</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>스윕만 보고 들어가면 진짜 돌파에 물린다. ‘쓸고 되돌려 담는’ 리클레임 품질을 같이 요구 — 유동성 사냥 뒤 반전 가설.</p>
-        <p class="meta-line">label: Range liquidity sweep reversal · family: liquidity_reversal · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
-
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>L/RF · 레벨·밴드 <span class="cnt">5</span></h4>
-    <p>FVG/POC/추세선/밴드 등 좌표 기반.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="day">
-  <summary>
-    <span class="sid">L1_fvg_reclaim_day</span>
-    <span class="ko">FVG(공정가치갭) 리클레임</span>
-    <span class="pill-s style-day">day</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>닫힌 봉 기준 Fair Value Gap 재탈환 구조.</p>
-        <p class="mono-line"><b>detectors</b> fvg_reclaim_structure</p>
-        <p class="mono-line"><b>evidence</b> structure</p>
-        <p class="mono-line"><b>candles</b> 15m≥7</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>FVG는 비효율 구간. 갭을 되찾는 리클레임은 기관 흐름 해석에서 자주 쓰인다. 열린 봉 아닌 닫힌 봉으로만 확정(lookahead 방지).</p>
-        <p class="meta-line">label: Closed-candle FVG reclaim · family: level · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="scalp">
-  <summary>
-    <span class="sid">L2_naked_poc_magnet_scalp</span>
-    <span class="ko">미터치 세션 POC 자석</span>
-    <span class="pill-s style-scalp">scalp</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>UTC 세션 미터치 POC(거래량 노드)로 가격이 끌려가는 회귀/반전.</p>
-        <p class="mono-line"><b>detectors</b> naked_poc_magnet_reversal</p>
-        <p class="mono-line"><b>evidence</b> structure</p>
-        <p class="mono-line"><b>candles</b> 1h≥264, 15m≥15</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>POC는 가장 많은 거래가 일어난 가격 — ‘자석’. 미터치면 회귀 가설이 선다. 1h 장기 프로필 + 15m 타이밍.</p>
-        <p class="meta-line">label: Untouched UTC-session POC magnet · family: level · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="day">
-  <summary>
-    <span class="sid">L3_trendline_bounce_day</span>
-    <span class="ko">투영 추세선 터치 반등</span>
-    <span class="pill-s style-day">day</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>인과적으로 그려진 추세선 터치 후 반등·재테스트 구조.</p>
-        <p class="mono-line"><b>detectors</b> trendline_bounce_structure</p>
-        <p class="mono-line"><b>evidence</b> structure</p>
-        <p class="mono-line"><b>candles</b> 15m≥30</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>추세선은 주관적 그리기가 위험하다. 코드가 제약 로그로 선을 고정하고, 터치+반등만 사건으로 본다.</p>
-        <p class="meta-line">label: Projected trendline bounce and retest · family: level · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="scalp">
-  <summary>
-    <span class="sid">L4_scalp3m_mr_scalp</span>
-    <span class="ko">3m 밴드 닫힘 거부 평균회귀</span>
-    <span class="pill-s style-scalp">scalp</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>순수 3m 밴드 밖 이탈 후 닫힌 봉이 밴드 안으로 거부(rejection).</p>
-        <p class="mono-line"><b>detectors</b> scalp3m_closed_band_rejection</p>
-        <p class="mono-line"><b>evidence</b> structure</p>
-        <p class="mono-line"><b>candles</b> 3m≥26</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>스캘프 MR은 노이즈가 극심. 열린 봉 침범이 아니라 ‘닫힌 거부’만 사건으로 인정해 휩쏘를 줄인다.</p>
-        <p class="meta-line">label: Native 3m closed-rejection mean reversion · family: level · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="scalp">
-  <summary>
-    <span class="sid">RF1_band_fade_scalp</span>
-    <span class="ko">Keltner/RSI·VWAPσ 밴드 페이드</span>
-    <span class="pill-s style-scalp">scalp</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>Keltner+RSI 재진입 페이드 또는 VWAP 시그마 밴드 회귀 — 두 서브타입.</p>
-        <p class="mono-line"><b>detectors</b> rf1_keltner_rsi_band_reentry · rf1_vwap_sigma_band_reversion</p>
-        <p class="mono-line"><b>evidence</b> structure</p>
-        <p class="mono-line"><b>candles</b> 15m≥30</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>레인지에서 밴드 끝 추격은 −EV. 극단 후 밴드 안 복귀(페이드)를 구조 증거로 본다.</p>
-        <p class="meta-line">label: Range band-fade scalp (Keltner/RSI re-entry + VWAP sigma reversion) · family: level · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
-
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>RF · 포지셔닝 페이드 <span class="cnt">3</span></h4>
-    <p>펀딩·LSR·군중 극단 역베팅.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="scalp">
-  <summary>
-    <span class="sid">RF3_crowd_fade_scalp</span>
-    <span class="ko">군중↔스마트머니 괴리 페이드</span>
-    <span class="pill-s style-scalp">scalp</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>crowd_top_divergence z-극단 + taker buy/sell 플립(스마트머니 반대).</p>
-        <p class="mono-line"><b>detectors</b> rf3_crowd_top_divergence_fade</p>
-        <p class="mono-line"><b>evidence</b> positioning_sentiment</p>
-        <p class="mono-line"><b>candles</b> 15m≥30</p>
-        <p class='mono-line'><b>fields</b> crowd_top_divergence, crowd_top_divergence_z, taker_buy_sell_ratio</p>
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>군중이 한쪽으로 몰릴 때 반대가 유리한 구간이 있다. 포지셔닝 필드 신선도 게이트를 통과한 뒤에만 탐지 — 데이터 없으면 침묵.</p>
-        <p class="meta-line">label: Crowd&lt;-&gt;smart-money divergence fade scalp (robust-z extreme + taker flip) · family: positioning_fade · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="scalp">
-  <summary>
-    <span class="sid">RF4_funding_fade_scalp</span>
-    <span class="ko">극단 펀딩 역추세 페이드</span>
-    <span class="pill-s style-scalp">scalp</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>펀딩 극단 + 약한 1h 추세(추세 강한 날은 페이드 안 함).</p>
-        <p class="mono-line"><b>detectors</b> rf4_funding_contrarian_fade</p>
-        <p class="mono-line"><b>evidence</b> positioning_sentiment</p>
-        <p class="mono-line"><b>candles</b> 15m≥50, 1h≥52</p>
-        <p class='mono-line'><b>fields</b> funding_rate</p>
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>펀딩 극단 페이드는 강한 추세 장에서 학살당한다. ‘약한 추세’ 조건을 붙여 역추세 환경을 고른다.</p>
-        <p class="meta-line">label: Extreme-funding contrarian fade scalp (weak 1h trend) · family: positioning_fade · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="scalp">
-  <summary>
-    <span class="sid">RF6_lsr_flat_funding_scalp</span>
-    <span class="ko">LSR 극단 × 펀딩 flat 페이드</span>
-    <span class="pill-s style-scalp">scalp</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>롱숏비율 극단이지만 펀딩은 평탄(+EV 포켓으로 추출된 구간).</p>
-        <p class="mono-line"><b>detectors</b> rf6_lsr_flat_funding_fade</p>
-        <p class="mono-line"><b>evidence</b> positioning_sentiment</p>
-        <p class="mono-line"><b>candles</b> 15m≥50, 1h≥52</p>
-        <p class='mono-line'><b>fields</b> long_short_ratio, funding_rate</p>
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>LSR 극단만으로는 부족. 펀딩까지 과열이면 다른 게임. ‘군중 치우침 + 펀딩 아직 flat’ 포켓만 남긴다.</p>
-        <p class="meta-line">label: LSR crowd-extreme fade scalp (extracted funding-flat +EV pocket) · family: positioning_fade · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
-
-<div class="fam-block">
-  <div class="fam-head">
-    <h4>C · 차트 패턴 <span class="cnt">2</span></h4>
-    <p>천장 반전 / 하락 지속 분리.</p>
-  </div>
-  <div class="w-list">
-<details class="w-detail" data-style="swing">
-  <summary>
-    <span class="sid">C1_topping_reversal_swing</span>
-    <span class="ko">천장 반전 패턴 (숏 전용)</span>
-    <span class="pill-s style-swing">swing</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>더블탑 · H&amp;S · 라이징 웨지 — 닫힌 15m 구조.</p>
-        <p class="mono-line"><b>detectors</b> c1_double_top_structure · c1_head_shoulders_structure · c1_rising_wedge_structure</p>
-        <p class="mono-line"><b>evidence</b> structure</p>
-        <p class="mono-line"><b>candles</b> 15m≥60</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>천장 패턴은 숏 가설. 패턴 인식만으로 진입하지 않고 구조 증거 그룹으로 묶어 시나리오 도면으로 넘긴다.</p>
-        <p class="meta-line">label: Topping reversal chart patterns · family: chart_pattern · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details>
-<details class="w-detail" data-style="swing">
-  <summary>
-    <span class="sid">C2_bear_continuation_swing</span>
-    <span class="ko">하락 지속 패턴 (숏 전용)</span>
-    <span class="pill-s style-swing">swing</span>
-  </summary>
-  <div class="w-body">
-    <div class="w-grid">
-      <div>
-        <h6>보는 신호</h6>
-        <p>베어 플래그 · 디센딩 트라이앵글 — 닫힌 15m.</p>
-        <p class="mono-line"><b>detectors</b> c2_bear_flag_structure · c2_descending_triangle_structure</p>
-        <p class="mono-line"><b>evidence</b> structure</p>
-        <p class="mono-line"><b>candles</b> 15m≥55</p>
-        
-      </div>
-      <div>
-        <h6>왜 이렇게 설계했나</h6>
-        <p>하락 중 휴식 패턴. 반전(C1)과 지속(C2)을 분리해 시나리오·관리 가설을 섞지 않는다.</p>
-        <p class="meta-line">label: Bearish continuation chart patterns · family: chart_pattern · ACTIVE</p>
-      </div>
-    </div>
-  </div>
-</details></div>
-</div>
-    </div>
-  </div>
-</section>
-
-<!-- MANAGE -->
-<section class="sec" id="manage">
-  <div class="sec-head">
-    <h3>포지션 관리 — 어떻게, 왜</h3>
-    <p>08 manage는 브로커를 부르지 않습니다. tick마다 사실을 모으고, 우선순위로 <b>단 하나의 액션</b>을 고른 뒤 intent만 조립합니다.</p>
-  </div>
-
-  <div class="card prose" style="margin-bottom:12px">
-    <h4>한 tick 안에서 일어나는 일</h4>
-    <div class="steps">
-      <div class="step-c"><div class="n">1</div><h5>ManageFrame 조립</h5><p>포지션 · 원 시나리오 · 마크 · kill · 무효화 닫힌봉 확정 · 보호 부채 등 app이 넣음.</p></div>
-      <div class="step-c"><div class="n">2</div><h5>사실 분류</h5><p>hard(청산·무효·kill·TP1…) + soft(BE·giveback·trend alive…) + disqualifier + flow/barrier/ADD 후보 — <b>동시 다수 OK</b>.</p></div>
-      <div class="step-c"><div class="n">3</div><h5>Lifecycle</h5><p>SEED→PROOF→TREND_ALIVE / EXHAUSTION… payoff 상태. proof_r=0.5 · giveback_cap=0.5 기본.</p></div>
-      <div class="step-c"><div class="n">4</div><h5>Priority resolve</h5><p>P0&gt;P1&gt;P2&gt;P3&gt;P4&gt;P5. 같은 밴드 안에서는 위험 감소 순(FULL_EXIT &gt; PARTIAL &gt; … &gt; ADD).</p></div>
-      <div class="step-c"><div class="n">5</div><h5>Conviction seam</h5><p>일부 상황은 base 액션 + 완화된 conv 액션. 수익권 trail 등. 상위 P0/P1은 완화 불가.</p></div>
-      <div class="step-c"><div class="n">6</div><h5>Intent 조립</h5><p>청산/조임 → 07 보호경로. ADD → 06 재승인 후 07. 매 tick 저널(침묵 no-op 금지).</p></div>
-    </div>
-    <div class="formula">ManageFrame
-→ classify_hard + soft + disqualifiers + barrier/flow/adds
-→ classify_lifecycle
-→ resolve_manage_action  (exactly one ManageDecision)
-→ Flatten | Reduce | Tighten | Rearm | CancelResting | ManageIntent(ADD)
-→ journal always</div>
-  </div>
-
-  <div class="card prose" style="margin-bottom:12px">
-    <h4>Lifecycle — 승자를 어떻게 구분하나</h4>
-    <p>포지션은 R(진입 대비 위험 단위)로 추적합니다. peak 유리 이동이 <b>proof_r(0.5R)</b>을 넘으면 “증명된 러너”입니다. 그 뒤 peak 대비 되돌림이 <b>giveback_cap(0.5R)</b> 안이고 모멘텀이 정렬이면 TREND_ALIVE, 넘으면 EXHAUSTION입니다.</p>
-    <div class="life-row">
-      <div class="life-chip"><b>SEED</b>진입 직후 · 아직 증명 전</div>
-      <div class="life-chip"><b>PROOF</b>유리 이동 시작 · 추세 미확정</div>
-      <div class="life-chip"><b>TREND_ALIVE</b>증명+모멘텀 · trail 유지</div>
-      <div class="life-chip"><b>EXHAUSTION</b>giveback 과다 · 조임/축소</div>
-      <div class="life-chip"><b>EXIT_PENDING</b>청산 진행</div>
-      <div class="life-chip"><b>CLOSED</b>종료</div>
-    </div>
-    <p><b>왜 R 단위인가.</b> 코인마다 가격 스케일이 다르고, 레버리지와 혼동하면 안 됩니다. 실제 트레이드 리스크 = notional × SL 거리. 관리 임계를 R로 두면 심볼·레버와 독립적으로 “얼마나 유리한가/얼마나 토해 냈는가”를 말할 수 있습니다.</p>
-    <p><b>왜 위크 무효화를 버렸나.</b> 장중 위크가 무효화선을 스치고 봉은 위에서 마감하는 경우, 예전엔 손절 후 가격이 회복하는 실측 손실이 났습니다. 지금은 무효화 TF의 <b>닫힌 봉 확정</b>으로만 STRUCTURAL_INVALIDATION을 켭니다. (청산 가드·resting SL 같은 하드 백스톱은 여전히 인트라바 마크.)</p>
-  </div>
-
-  <div class="card" style="padding:0;overflow:hidden">
-    <div style="padding:16px 16px 8px" class="prose">
-      <h4 style="margin:0 0 6px">상황 → 액션 전체 표 (코드 _POLICY)</h4>
-      <p style="margin:0 0 10px">동시에 여러 상황이 참이어도 액션은 하나. 상위 밴드가 하위 conviction·LLM을 이깁니다. <span class="conv">conv→</span> 는 conviction 허용 시 완화 액션.</p>
-    </div>
-    <div style="overflow-x:auto">
-    <table class="lat">
-      <thead>
-        <tr><th>밴드</th><th>Situation</th><th>Base action</th><th>언제 발화</th><th>왜 이 액션인가</th></tr>
-      </thead>
-      <tbody>
-
-<tr data-band="P0">
-  <td><span class="band-tag b-P0">P0 안전</span></td>
-  <td><code>LIQUIDATION_IMMINENT</code></td>
-  <td><code>FULL_EXIT</code></td>
-  <td>마크가 청산 버퍼 가드 돌파</td>
-  <td>청산 직전 — 수익·확신 무관 즉시 전량. 상위는 어떤 소프트 사실도 못 이김.</td>
-</tr>
-
-<tr data-band="P0">
-  <td><span class="band-tag b-P0">P0 안전</span></td>
-  <td><code>EXCHANGE_DEGRADED_WITH_POSITION</code></td>
-  <td><code>PROTECT_OR_EXIT</code></td>
-  <td>오픈 포지션인데 청산 가드 자체가 None</td>
-  <td>가드 실명 = 안전 사각. 침묵 HOLD 금지 → 보호 재장착 또는 탈출.</td>
-</tr>
-
-<tr data-band="P0">
-  <td><span class="band-tag b-P0">P0 안전</span></td>
-  <td><code>PROTECTION_DEBT</code></td>
-  <td><code>REARM_PROTECTION</code></td>
-  <td>오픈 수량 &gt; 보호주문 커버 수량</td>
-  <td>보호 부채 — 노출이 방패보다 큼. 먼저 방패를 다시 깐다.</td>
-</tr>
-
-<tr data-band="P1">
-  <td><span class="band-tag b-P1">P1 하드 무효</span></td>
-  <td><code>KILL_EXIT_REQUIRED</code></td>
-  <td><code>FULL_EXIT</code></td>
-  <td>kill authority가 탈출 요구(manual: 등)</td>
-  <td>킬은 진입 차단 + 특정 탈출. 수동 full-exit 채널.</td>
-</tr>
-
-<tr data-band="P1">
-  <td><span class="band-tag b-P1">P1 하드 무효</span></td>
-  <td><code>STRUCTURAL_INVALIDATION</code></td>
-  <td><code>FULL_EXIT</code></td>
-  <td>무효화 TF의 닫힌 봉이 경계 이탈(확정)</td>
-  <td>위크만 스친 손절 사고 방지(2026-07-23). 닫힌 봉 확정 + marginal 이탈 게이트.</td>
-</tr>
-
-<tr data-band="P1">
-  <td><span class="band-tag b-P1">P1 하드 무효</span></td>
-  <td><code>THESIS_DISQUALIFIER_FIRED</code></td>
-  <td><code>FULL_EXIT</code></td>
-  <td>전략이 선언한 disqualifier 발화</td>
-  <td>진입 가설이 깨짐. 점수 하락이 아니라 이진 결격.</td>
-</tr>
-
-<tr data-band="P2">
-  <td><span class="band-tag b-P2">P2 강제 축소</span></td>
-  <td><code>SCENARIO_EXPIRED</code></td>
-  <td><code>FULL_EXIT</code><br><span class='conv'>conv→TIGHTEN_STOP</span></td>
-  <td>시나리오 TTL 만료</td>
-  <td>기본은 청산. 수익권+conviction 살아 있으면 트레일만(니블 청산 사고 교정).</td>
-</tr>
-
-<tr data-band="P2">
-  <td><span class="band-tag b-P2">P2 강제 축소</span></td>
-  <td><code>ADVERSE_LIQUIDITY_SHIFT</code></td>
-  <td><code>PARTIAL_EXIT</code></td>
-  <td>유동성 악화 증거</td>
-  <td>전량 전 부분 축소로 노출 줄임.</td>
-</tr>
-
-<tr data-band="P2">
-  <td><span class="band-tag b-P2">P2 강제 축소</span></td>
-  <td><code>REVERSAL_EVIDENCE</code></td>
-  <td><code>EXIT_ONLY</code></td>
-  <td>반전 증거 축적</td>
-  <td>청산만 — REVERSE는 원자 액션 아님. 반대 진입은 03→07 재통과.</td>
-</tr>
-
-<tr data-band="P2">
-  <td><span class="band-tag b-P2">P2 강제 축소</span></td>
-  <td><code>SCALE_IN_INVALIDATED</code></td>
-  <td><code>CANCEL_RESTING</code></td>
-  <td>계획 ADD 레그 무효 + 논지 손상</td>
-  <td>메인 액션은 보통 상위 청산. CANCEL은 companion lane.</td>
-</tr>
-
-<tr data-band="P3">
-  <td><span class="band-tag b-P3">P3 이익 보호</span></td>
-  <td><code>TP1_REACHED</code></td>
-  <td><code>PARTIAL_EXIT</code></td>
-  <td>마크가 TP1 도달</td>
-  <td>고전 부분익절. ExitPolicy 시나리오는 SIGNAL_DECAY 경로로 대체.</td>
-</tr>
-
-<tr data-band="P3">
-  <td><span class="band-tag b-P3">P3 이익 보호</span></td>
-  <td><code>SIGNAL_DECAY</code></td>
-  <td><code>PARTIAL_EXIT</code></td>
-  <td>승자인데 선언 신호가 죽음</td>
-  <td>가격 목표가 아니라 ‘신호가 죽어서’ 스케일아웃.</td>
-</tr>
-
-<tr data-band="P3">
-  <td><span class="band-tag b-P3">P3 이익 보호</span></td>
-  <td><code>PROFIT_BARRIER_REJECTION</code></td>
-  <td><code>PARTIAL_EXIT</code></td>
-  <td>반대 구조 장벽에서 거부(스톨)</td>
-  <td>구조에서 이익 확보 — 무효화까지 돌려주지 않음.</td>
-</tr>
-
-<tr data-band="P3">
-  <td><span class="band-tag b-P3">P3 이익 보호</span></td>
-  <td><code>BREAKEVEN_EARNED</code></td>
-  <td><code>TIGHTEN_STOP</code></td>
-  <td>유리 방향 충분한 이동 + 아직 BE 미도달</td>
-  <td>본전 방패 — 승자를 패자로 되돌리지 않기.</td>
-</tr>
-
-<tr data-band="P3">
-  <td><span class="band-tag b-P3">P3 이익 보호</span></td>
-  <td><code>EXHAUSTION_GIVEBACK</code></td>
-  <td><code>TIGHTEN_STOP</code></td>
-  <td>증명 러너가 peak 대비 giveback_cap 초과</td>
-  <td>끝물 되돌림 잠금. proof_r/giveback 기본 0.5R.</td>
-</tr>
-
-<tr data-band="P3">
-  <td><span class="band-tag b-P3">P3 이익 보호</span></td>
-  <td><code>TIME_BUDGET_EXHAUSTED</code></td>
-  <td><code>FULL_EXIT</code><br><span class='conv'>conv→TIGHTEN_STOP</span></td>
-  <td>시간 예산 소진</td>
-  <td>시간 축 만료. 수익권 trail 가능.</td>
-</tr>
-
-<tr data-band="P3">
-  <td><span class="band-tag b-P3">P3 이익 보호</span></td>
-  <td><code>EVENT_WINDOW_APPROACHING</code></td>
-  <td><code>PARTIAL_EXIT</code><br><span class='conv'>conv→TIGHTEN_STOP</span></td>
-  <td>고임팩트 이벤트 창 접근</td>
-  <td>이벤트 전 노출 축소(피드 연결 시).</td>
-</tr>
-
-<tr data-band="P3">
-  <td><span class="band-tag b-P3">P3 이익 보호</span></td>
-  <td><code>REGIME_TRANSITION</code></td>
-  <td><code>PARTIAL_EXIT</code><br><span class='conv'>conv→TIGHTEN_STOP</span></td>
-  <td>진입 시 레짐 ≠ 현재 레짐</td>
-  <td>태어날 때와 시장 성격이 바뀜 — 축소 우선.</td>
-</tr>
-
-<tr data-band="P4">
-  <td><span class="band-tag b-P4">P4 홀드</span></td>
-  <td><code>TREND_ALIVE</code></td>
-  <td><code>TIGHTEN_STOP</code></td>
-  <td>수익+모멘텀 정렬+비고갈</td>
-  <td>승자 추세 유지 — trail만, 조기 전량 금지.</td>
-</tr>
-
-<tr data-band="P4">
-  <td><span class="band-tag b-P4">P4 홀드</span></td>
-  <td><code>HEALTHY_PULLBACK</code></td>
-  <td><code>TIGHTEN_STOP</code></td>
-  <td>수익 중 모멘텀 약화 but 구조 유지</td>
-  <td>눌림 ≠ 붕괴. 청산 대신 조임.</td>
-</tr>
-
-<tr data-band="P4">
-  <td><span class="band-tag b-P4">P4 홀드</span></td>
-  <td><code>MACRO_FAVORABLE_HOLD</code></td>
-  <td><code>HOLD</code></td>
-  <td>수익권 + 미장 매크로 동방향</td>
-  <td>관측 사실 — trail-and-hold 시임에 입력. 하드 액션 아님.</td>
-</tr>
-
-<tr data-band="P4">
-  <td><span class="band-tag b-P4">P4 홀드</span></td>
-  <td><code>NO_MATERIAL_CHANGE</code></td>
-  <td><code>HOLD</code></td>
-  <td>하드/소프트 사실 없음</td>
-  <td>빈 튜플 금지용 폴백 — 저널만.</td>
-</tr>
-
-<tr data-band="P5">
-  <td><span class="band-tag b-P5">P5 ADD</span></td>
-  <td><code>PLANNED_LADDER_READY</code></td>
-  <td><code>ADD_PARTIAL</code></td>
-  <td>시나리오 계획 사다리 레그 조건 충족</td>
-  <td>qty-free intent → 06 재승인 → 07. 자동 불타기 아님.</td>
-</tr>
-
-<tr data-band="P5">
-  <td><span class="band-tag b-P5">P5 ADD</span></td>
-  <td><code>PYRAMID_PROOF_READY</code></td>
-  <td><code>ADD_PARTIAL</code></td>
-  <td>러너 증명 후 피라미딩 밴드</td>
-  <td>증명 전에 불타기 금지.</td>
-</tr>
-
-<tr data-band="P5">
-  <td><span class="band-tag b-P5">P5 ADD</span></td>
-  <td><code>SECONDARY_SIGNAL_SUPPORTS</code></td>
-  <td><code>HOLD</code><br><span class='conv'>conv→ADD_PARTIAL</span></td>
-  <td>2차 신호 지지(M6 이월)</td>
-  <td>기본 HOLD — conviction 시 ADD 후보.</td>
-</tr>
-      </tbody>
-    </table>
-    </div>
-  </div>
-
-  <div class="card prose" style="margin-top:12px">
-    <h4>손절·익절·ADD를 다루는 방식</h4>
-    <ul>
-      <li><b>SL no-retreat</b> — 롱 손절은 올라만 가고, 숏 손절은 내려만 갑니다. “숨 쉴 공간” 명목으로 리스크를 키우지 않습니다.</li>
-      <li><b>BE / structure trail</b> — BREAKEVEN_EARNED·TREND_ALIVE·HEALTHY_PULLBACK 등이 payoff 모듈로 스탑 좌표를 제안하고, no-retreat 클램프를 통과해야 반영됩니다.</li>
-      <li><b>부분 익절의 두 축</b> — 가격 목표(TP1) 또는 신호 소멸(SIGNAL_DECAY)·구조 장벽 거부(PROFIT_BARRIER_REJECTION). ExitPolicy 시나리오는 TP1 대신 신호 축을 씁니다.</li>
-      <li><b>ADD</b> — 계획 사다리/피라미드만. qty-free ManageIntent → <b>06 재승인</b> → 07. “수익 났으니 물타기/불타기” 자율 경로 없음. 증명 전 피라미딩 금지.</li>
-      <li><b>REVERSE 금지(원자)</b> — EXIT_ONLY 후 반대 진입은 새 사이클 전체(03→07)를 다시 탑니다.</li>
-      <li><b>LLM</b> — 제안만 가능(클램프·게이트 아래). 미배선(M7)이어도 결정론 경로가 동작합니다.</li>
-    </ul>
-  </div>
-</section>
-
-<!-- MUTATION -->
-<section class="sec" id="mutation">
-  <div class="sec-head">
-    <h3>Mutation 이중 레인</h3>
-    <p>모든 효과는 07. 방향에 따라 06 개입 여부가 갈립니다.</p>
-  </div>
-  <div class="mut">
-    <div class="mut-c up">
-      <h4>리스크 증가 — 진입 · ADD</h4>
-      <div class="path">(05 EntryIntent | 08 ADD ManageIntent)
-        ↓
-06 risk  min(edge, depth, margin, trade_risk, liq)
-        + kill_entries + heat
-        ↓ DENY(reason→09) | Approval
-07 shadow fill + protection 원자 배치</div>
-      <p>점수로 DENY하지 않습니다. 구조 결격·하드 상한·kill만. DENY 사유는 학습 원장에 남겨 검열 루프를 끊습니다.</p>
-    </div>
-    <div class="mut-c down">
-      <h4>리스크 감소 — 청산 · SL 조임 · 재보호</h4>
-      <div class="path">08 ManageDecision
-        ↓
-07 보호 경로  (kill 불차단)
-  FULL_EXIT / PARTIAL / TIGHTEN / REARM</div>
-      <p>킬이 켜져 있어도 탈출·타이트닝은 가능해야 합니다. 수동 전량: <code>python3 -m auto_trade.app kill-manual --reason "…"</code></p>
-    </div>
-  </div>
-</section>
-
-<!-- CONTRACTS -->
-<section class="sec" id="contracts">
-  <div class="sec-head">
-    <h3>계층 계약 — 무엇이 다음으로 넘어가나</h3>
-    <p>문서 의도가 아니라 코드 타입 기준.</p>
-  </div>
-  <table class="data">
-    <thead><tr><th>층</th><th>산출</th><th>하는 일 / 안 하는 일</th><th>다음</th></tr></thead>
-    <tbody>
-      <tr><td><strong>00 app</strong></td><td>runtime · ticks</td><td>루프만. 알파·사이징 소유 안 함</td><td>전 층 호출</td></tr>
-      <tr><td><strong>01</strong></td><td><code>SymbolSnapshot</code> · conditions</td><td>사실+품질. 진입 결정 안 함</td><td>02·03·08</td></tr>
-      <tr><td><strong>02</strong></td><td><code>LevelBook</code> VPVR</td><td>major S/R SSOT. 전략별 S/R 금지</td><td>04 geometry</td></tr>
-      <tr><td><strong>03</strong></td><td><code>StrategyOpinion</code></td><td>의견만. 주문·수량 금지</td><td>04 materializer</td></tr>
-      <tr><td><strong>04</strong></td><td>Scenario 도면</td><td>enter/SL/TP/무효/edge. 발주 안 함</td><td>05 watcher</td></tr>
-      <tr><td><strong>05</strong></td><td><code>EntryIntent</code> qty-free</td><td>지금 쏠 때? 좌표 재발명 금지</td><td>06</td></tr>
-      <tr><td><strong>06</strong></td><td>Approval / DENY</td><td>risk↑ 유일 승인자</td><td>07</td></tr>
-      <tr><td><strong>07</strong></td><td>shadow fill · protection</td><td>유일 효과층. 실발주 0</td><td>08·09</td></tr>
-      <tr><td><strong>08</strong></td><td><code>ManageTickPlan</code></td><td>tick 1 결정. broker 직접 호출 금지</td><td>06 또는 07</td></tr>
-      <tr><td><strong>09</strong></td><td>PIT ledger · attribution</td><td>학습. 실시간 주문 권한 0</td><td>사이징 prior</td></tr>
-      <tr><td><strong>10</strong></td><td>config · kill · stores</td><td>횡단 인프라</td><td>전 층</td></tr>
-    </tbody>
-  </table>
-</section>
-
-<!-- OPS -->
-<section class="sec" id="ops">
-  <div class="sec-head"><h3>운영</h3><p>결정은 organ. UI/알림은 read-only.</p></div>
-  <div class="card">
-    <div class="formula">python3 -m auto_trade.app run | scan-once | kill-manual | kill-clear
-./ctl all status | bot restart | dash restart
-
-검증: PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade
-계획 SSOT: PHASE.md · 01_flow_V3/PLAN.md · 계층 Goal.md</div>
-  </div>
-</section>
-
-<footer class="footer">
-  <div>갱신 <b style="color:var(--sub)">2026-07-25</b> · weapon/manage 표 = 실코드 composition·_POLICY 추출 · 권위 아님</div>
-  <div><code>docs/architecture/trading_pipeline_diagram.html</code></div>
-</footer>
+ <section id="report">
+  <h2>현황 · 지울 것 · 추가할 것 · 최종 목표</h2>
+  <p class="lede">삭제·의존성 설치·커맨더 설정·봇 기동은 모두 승인 뒤에만 한다.</p>
+  <div class="four" id="four"></div>
+ </section>
+ <footer>근거: 수집·저장·엔진·데스크 감사(10-25) 실측과 코드 재확인. 경로·코드 위치는 각 팝업의 “원자료”에 접어 두었다. 엔진 수치 기준 = 본 트리 v63, v64 차이는 팝업에 따로 표시.</footer>
 </main>
 
-<nav class="toc-jump" aria-label="빠른 이동">
-  <a href="#weapons">전략</a>
-  <a href="#manage">관리</a>
-  <a href="#why">철학</a>
-  <a href="#spine">파이프</a>
-</nav>
+<dialog class="pop" id="pop" aria-labelledby="pop-title">
+ <div class="head"><div><h2 id="pop-title"></h2><div class="sub" id="pop-sub"></div><div class="badges" id="pop-badges"></div></div><button type="button" class="x" id="pop-x" aria-label="닫기">×</button></div>
+ <div class="body"><nav class="toc" id="pop-toc" aria-label="이 단계 목차"></nav><div class="content" id="pop-content"></div></div>
+ <div class="nav2"><button type="button" id="pop-prev">← 이전</button><button type="button" id="pop-next">다음 →</button></div>
+</dialog>
 
 <script>
-const STAGES = [
-{id:"00",t:"App",s:"오케스트레이터",title:"00 · app — 런타임 심장",
-body:`<h5>질문</h5><p>어떤 루프를 어떤 순서로 돌릴까? 시장 해석·사이징·발주 정책은 소유하지 않는다.</p>
-<h5>왜 이 층이 있나</h5><p>전략·리스크·브로커가 각자 while True를 돌리면 재시작·감시·스케줄이 파편화된다. app은 <b>단일 심장</b>만 맡는다.</p>
-<h5>하는 일</h5><ul>
-<li>weapon discovery → fail-closed StrategyRegistry</li>
-<li>scan / watch / manage tick 오케스트레이션</li>
-<li>entry_execution · manage_execution · exit_execution 레인 배선</li>
-</ul>
-<div class="formula">build_runtime → discover_weapon_manifests()
-scan tick · watch tick · manage tick</div>
-<h5>파일</h5><ul class="file-list"><li>app/__main__.py · composition.py · runtime.py</li><li>app/scan.py · watch.py · ticks.py</li><li>app/entry_execution.py · manage_execution.py · exit_execution.py</li></ul>`},
-{id:"01",t:"Observe",s:"사실·품질",title:"01 · observe — 시점·출처·품질이 있는 사실",
-body:`<h5>질문</h5><p>지금 시장·심볼의 <b>사실</b>은? (방향 강제·진입 금지)</p>
-<h5>세 갈래</h5><ul>
-<li><b>MarketContext</b> — 지수·캘린더·뉴스·세션 (장 전체 soft prior)</li>
-<li><b>SymbolSnapshot</b> — OHLCV·마크·펀딩·OI·호가 (코어 6)</li>
-<li><b>Health / MarketConditionSet</b> — 신선도·레짐·overlay</li>
-</ul>
-<h5>왜</h5><p>탐지기·시나리오가 제각각 REST를 치면 시점 불일치·중복·stale이 난다. 관측을 한 층에 모아 “이 스냅샷 기준”으로 전 하류를 맞춘다. 공개 mainnet GET/WS만 — 서명 없음.</p>
-<div class="formula">public REST/WS → capture/builder → SymbolSnapshot
-→ conditions · quality · orderbook</div>
-<ul class="file-list"><li>observe/capture.py · builder.py · models.py</li><li>observe/conditions.py · health.py · quality.py</li><li>observe/market_context.py · macro_* · news_severity.py</li></ul>`},
-{id:"02",t:"Levels",s:"VPVR SSOT",title:"02 · levels — 큰 지지·저항 좌표",
-body:`<h5>질문</h5><p>SL 무효 / TP 다음 구조 / 1·2차 앵커를 어디에 붙일까?</p>
-<h5>왜 VPVR major only</h5><p>전략마다 스윙고저를 제각각 그리면 같은 시장에 다른 뼈대가 생긴다. 거래량 프로필의 <b>major 노드</b>만 남겨 전 시나리오가 같은 LevelBook을 보게 한다. 잔가지 수십 개는 노이즈다.</p>
-<div class="formula">profile → LevelBook (immutable)
-query nearest support/resistance → 04 geometry</div>
-<ul class="file-list"><li>levels/profile.py · book.py · query.py</li><li>levels/naked_poc.py · models.py</li></ul>`},
-{id:"03",t:"Strategy",s:"의견 플러그인",title:"03 · strategy — detector → StrategyOpinion",
-body:`<h5>질문</h5><p>어떤 가설이 지금 유효한가? 엔진은 탐지기일 뿐 발주 권한 0.</p>
-<h5>흐름</h5><div class="formula">detectors → SignalDetection[]
-→ evaluator/confluence → StrategyOpinion | abstain
-required_evidence 미충족 → 의견 없음 (점수 필터 아님)</div>
-<h5>왜 플러그인 폴더</h5><p>예전에 전략 정보가 families·blueprints·trigger·watcher에 흩어져 절반만 살아있는 전략이 생겼다. 지금은 한 폴더에 모아 boot 완전성 검사.</p>
-<p>아래 <a href="#weapons">전략·신호</a> 섹션에서 18개 각각의 신호와 설계 이유를 펼쳐 볼 수 있다.</p>
-<ul class="file-list"><li>strategy/registry.py · evaluator.py · models.py</li><li>weapons/*/manifest.py · detectors.py · blueprint.py</li><li>app/composition.py</li></ul>`},
-{id:"04",t:"Scenario",s:"매매 도면",title:"04 · scenario — 어떻게 싸울지 1장",
-body:`<h5>질문</h5><p>의견을 어디·언제·무효·목표의 <b>도면</b>으로 바꿀까?</p>
-<h5>도면에 반드시 들어가는 것</h5><ul>
-<li>논지 · 무효화 · 1·2차 진입 사건</li>
-<li>SL = 구조 무효 ± noise · TP = 다음 구조 (VPVR)</li>
-<li>edge 기록 · feasibility · cluster arbiter</li>
-</ul>
-<h5>왜 전략별 SL 공식 금지</h5><p>전략마다 SL을 복제하면 같은 시장에 다른 리스크 정의가 생긴다. 기하·게이트는 organ 한곳, 전략은 앵커 힌트만.</p>
-<ul class="file-list"><li>scenario/materializer.py · geometry.py · edge.py</li><li>scenario/feasibility.py · arbiter.py · blueprint.py</li><li>infra/scenario_store.py</li></ul>`},
-{id:"05",t:"Entry",s:"트리거",title:"05 · entry — 지금 쏠 때인가",
-body:`<h5>질문</h5><p>도면 leg의 사건·확증이 왔는가? 좌표를 다시 발명하지 않는다.</p>
-<h5>산출</h5><p><code>EntryIntent</code> — quantity-free, 멱등 키. 수량·레버는 06 전용.</p>
-<div class="formula">scenario_store + mark → trigger/invalidation
-→ EntryIntent → 06</div>
-<ul class="file-list"><li>entry/watcher.py · trigger.py · invalidation.py</li><li>entry/models.py · idempotency.py</li></ul>`},
-{id:"06",t:"Risk",s:"유일 승인자",title:"06 · risk — risk↑ 유일 게이트",
-body:`<h5>질문</h5><p>이 진입/ADD를 하드 상한 안에서 얼마나 허용할까?</p>
-<div class="formula">size = min(edge_budget, depth_capacity, margin_cap,
-           trade_risk_cap, liquidation_cap)
-+ kill + heat/concurrent</div>
-<h5>왜 min-combine</h5><p>Kelly나 grade가 상한을 뚫게 두면 공격성이 안전선을 무시한다. 배수는 상한 <b>안</b>에서만. edge 게이트는 셀 n_eff 졸업 후 arm(콜드스타트 매매0 순환 방지).</p>
-<ul class="file-list"><li>risk/engine.py · sizing.py · edge_policy.py</li><li>risk/liquidation.py · heat.py · portfolio_reducer.py</li><li>infra/kill.py</li></ul>`},
-{id:"07",t:"Execute",s:"paper-shadow",title:"07 · execute — 유일 효과층",
-body:`<h5>질문</h5><p>승인 payload를 정확히 한 번 소비해 섀도우 체결·보호를 남긴다.</p>
-<ul>
-<li>venue = paper-shadow @ mainnet public only</li>
-<li>주문/서명 클라이언트 부재</li>
-<li>보호주문 체결과 원자 배치 → 08 tighten-only</li>
-</ul>
-<ul class="file-list"><li>execute/shadow.py · models.py · protection.py</li><li>execute/lifecycle.py · approval.py</li><li>infra/effect_store.py</li></ul>`},
-{id:"08",t:"Manage",s:"1 tick 1 결정",title:"08 · manage — 포지션 재평가",
-body:`<h5>질문</h5><p>열린 포지션을 원 시나리오와 함께 재평가해, 이번 tick의 단 하나의 결정은?</p>
-<p>상세 표·lifecycle·설계 이유는 아래 <a href="#manage">포지션 관리</a> 섹션.</p>
-<div class="formula">facts → lifecycle → priority lattice → ManageDecision
-ADD→06→07 · reduce/SL→07 보호</div>
-<ul class="file-list"><li>manage/service.py · classifier.py · priority.py</li><li>manage/soft_facts.py · stops.py · payoff.py · adds.py</li></ul>`},
-{id:"09",t:"Learn",s:"PIT 원장",title:"09 · learn — 시점 정직한 학습",
-body:`<h5>질문</h5><p>무엇을 기록하고, 어떤 통계로만 prior를 바꿀까? 실시간 주문 권한 0.</p>
-<ul>
-<li>Evidence plane: append-only · PIT · attribution</li>
-<li>Experiment: AcceptanceSpec · trials · 셀 졸업</li>
-<li>lookahead = S0</li>
-</ul>
-<ul class="file-list"><li>learn/ledger.py · point_in_time.py · attribution.py</li><li>learn/calibration.py · acceptance.py · trials.py</li></ul>`},
-{id:"10",t:"Infra",s:"kill·복구",title:"10 · infra — 횡단 인프라",
-body:`<h5>질문</h5><p>crash·stale 후에도 한 소유자·일관 상태로 복구 가능한가?</p>
-<ul>
-<li>RuntimeMode.SHADOW only · typed numeric_tuning</li>
-<li>kill authority durable · Telegram 4종 관측</li>
-<li>public data plane ≠ effect plane 분리</li>
-</ul>
-<ul class="file-list"><li>infra/config.py · kill.py · market_data.py</li><li>infra/effect_store.py · scenario_store.py · notify.py</li><li>infra/recovery.py · ownership.py · process_lock.py</li></ul>`}
+/* 원천(0)·수집기(1)·저장(2) 레인 — 근거: 수집·저장 감사 에이전트 실측(10-25 02:50) + lead 재확인
+   (runs.jsonl 36,006,736B · sklearn 미설치 100/100 · C: 여유 105GB · cold manifest 17/17 일치). */
+const SRC_NODES = [
+{id:'x-ws',lane:0,row:0,t:'바이낸스 실시간(WS)',s:'이 호스트는 호가만 도착',tier:'외부',tags:['source'],st:'on',
+ what:'공개 WebSocket. 마크·봉·체결 스트림은 이 호스트에서 한 프레임도 오지 않아 REST로 대신 받는다.',
+ secs:[{h:'무엇이 오나',b:[{t:'kv',rows:[['호가 최우선·깊이','도착','엔진 지정가·체결 판정, 데스크 오더북'],['마크·봉·체결','0프레임','REST로 대체']]}]}],
+ raw:['rust/crypto-runtime/src/live/endpoint.rs:93-116','메모리 reference-binance-ws-host-constraint']},
+{id:'x-rest',lane:0,row:1,t:'바이낸스 공개 REST',s:'봉·마크·펀딩·미결제·군중',tier:'외부',tags:['source'],st:'on',
+ what:'읽기 전용 공개 시세. 주문·계좌·서명 엔드포인트는 코드에 아예 없다.',
+ secs:[{h:'받는 것',b:[{t:'kv',rows:[['1분봉·마크 1분봉','엔진·데스크',''],['프리미엄 지수(5초)','엔진 마크 대체',''],['펀딩·미결제 5분·롱숏 2종','엔진·데스크',''],['체결 집계','엔진','']]}]}],
+ raw:['rust/crypto-runtime/src/live/endpoint.rs:167-214','AGENTS.md §2 허용 목록']},
+{id:'x-vision',lane:0,row:2,t:'바이낸스 과거 파일',s:'일·월 단위 압축 파일',tier:'외부',tags:['source'],st:'off',
+ what:'레이크(과거 이력)를 채우는 원천. 맥락 갱신 작업만 가져오는데 그 작업이 돌지 않는다.',
+ secs:[{h:'상태',b:[{t:'p',v:'펀딩 월 파일은 월말 뒤에 나온다. 이번 달은 공개 REST로 같은 펀딩 스트림에 채운다(10-25부터 맥락 갱신 1b 단계).'}]}],
+ raw:['data.binance.vision','data/lake/_manifests/binance_um.json']},
+{id:'x-deriv',lane:0,row:3,t:'옵션·타 거래소',s:'DVOL · Bybit·OKX · OKX 청산',tier:'외부',tags:['source'],st:'on',
+ what:'Deribit 변동성 지수와 옵션 요약, Bybit·OKX 미결제·펀딩, OKX 청산 체결.',
+ secs:[{h:'쓰임',b:[{t:'kv',rows:[['DVOL','엔진 국면(고변동) · 데스크',''],['옵션 감마·거래소 간 프리미엄','엔진 입력인데 1행뿐','사실상 빈 값'],['타 거래소 미결제·펀딩','엔진 합산 미결제 · 연구',''],['OKX 청산 체결','데스크 청산 띠','']]}]}],
+ raw:['lake/options/dvol_*.v1.json','lake/cross_venue/*','scripts/ops/crypto_liq_relay.py']},
+{id:'x-macro',lane:0,row:4,t:'거시·심리',s:'FRED · 일정 · 공포탐욕 · CFTC',tier:'외부',tags:['source'],st:'on',
+ what:'미국 지표·경제 일정·예측시장·공포탐욕·스테이블코인 공급·CFTC 포지션.',
+ secs:[{h:'쓰임',b:[{t:'kv',rows:[['경제 일정','엔진 이벤트 창(진입 금지 시간)','판단에 씀'],['그 외','근거 기록 · 데스크','결과 안 바꿈']]}]}],
+ raw:['lake/macro/*.v1.json','lake/sentiment/fear_greed.v1.json','lake/liquidity/*','lake/positioning/cftc_*']},
+{id:'x-misc',lane:0,row:5,t:'기타 공개 원천',s:'Hyperliquid · CoinGecko · 뉴스',tier:'외부',tags:['source'],st:'on',
+ what:'데스크 전용. 엔진 판단에는 들어가지 않는다.',
+ secs:[{h:'쓰임',b:[{t:'kv',rows:[['Hyperliquid 고래','데스크',''],['CoinGecko 시총·점유율','데스크',''],['뉴스 RSS·Finnhub','데스크(분류 0/60건)','']]}]}],
+ raw:['scripts/ops/crypto_hl_whales.py','scripts/ops/crypto_news_feed.py']}
 ];
 
-const rail = document.getElementById("spine-rail");
-const titleEl = document.getElementById("d-title");
-const bodyEl = document.getElementById("d-body");
-let active = "03";
+const COL_NODES = [
+{id:'c-engine',lane:1,row:0,t:'엔진 자체 수집',s:'WS + REST → 테이프',tier:'봇 켜질 때',tags:['collector','engine'],st:'off',
+ what:'상주 엔진이 직접 시세를 받아 판단하고, 받은 그대로 테이프에 기록한다. 봇이 꺼져 있어 지금은 멈춤.',
+ badges:[['필수(봇 켤 때)','acc']],
+ secs:[
+  {h:'상태',b:[{t:'kv',rows:[['마지막 기록','10-13 22:38','봇 꺼짐 — 운영 의사 OFF'],['쓰는 양','하루 약 1.5GB(실측 35시간 2.2GB)','정책 가정 300MB의 5배'],['필요','봇을 켜면 반드시','']]}]},
+  {h:'봇 켜기 전에 고칠 것',b:[{t:'p',v:'원본 테이프가 지워지지 않는다(자동 퇴역 기능 미구현). 이대로 켜면 약 6일 뒤 9GB 상한에 닿고 그 순간부터 <b>신규 진입 0</b>이 된다. “저장: 원본 테이프” 참고.'}]}],
+ raw:['rust/crypto-runtime/src/live/*','data/runtime_v3/logs/native_resident.log (10-13 22:38)']},
+{id:'c-ctx',lane:1,row:1,t:'맥락 갱신 (6시간)',s:'레이크·DVOL·심리·CFTC',tier:'예약 작업',tags:['collector','broken'],st:'off',
+ what:'과거 이력(레이크)과 맥락 JSON을 채우는 유일한 작업. 등록 뒤 예약 실행이 한 번도 없었다(10-22~25 예약 12회 모두 건너뜀).',
+ badges:[['고장','warn'],['필수','acc']],
+ secs:[
+  {h:'안 도는 이유',b:[
+   {t:'flow',steps:[['01:41 실행 예정'],['같은 분 01:41에 생존 확인 작업 시작'],['“프로젝트당 하나만” 규칙'],['맥락 갱신 건너뜀','12회 중 12회']]},
+   {t:'p',v:'매분 도는 백테스트 실행기와 5분마다 도는 keepalive가 같은 프로젝트 잠금을 잡는다. 그래서 레이크 자료는 <b>10-20</b>까지다(10-22 수동 1회 뒤 갱신 없음). , 데스크는 공개 봉으로 빈 곳을 메워 이 정지를 가린다.'}]},
+  {h:'고치는 방법',b:[{t:'kv',rows:[['실행 시각','41분 → 겹치지 않는 분','커맨더 설정(승인)'],['동시 실행','짧은 작업은 배타 잠금에서 제외',''],['감시','연속 건너뜀 2회면 경보','']]}]}],
+ raw:['C:/Users/ddolm/orca/control/registry/jobs.json crypto-context-refresh "41 1,7,13,19 * * *"','orchestrator/runs.jsonl skipped 12/12','scripts/ops/crypto_desk_feed.py:88-98 (빈 구간 메움)']},
+{id:'c-macro',lane:1,row:2,t:'매크로 갱신 (매시)',s:'FRED·Kalshi·일정',tier:'예약 작업',tags:['collector'],st:'on',
+ what:'매시 27분. 정상 동작(02:27).',secs:[{h:'필요',b:[{t:'p',v:'경제 일정은 엔진 이벤트 창에 쓰인다. <b>필수.</b>'}]}],raw:['scripts/ops/crypto_macro_refresh.py']},
+{id:'c-maint',lane:1,row:3,t:'정비 (매일 05:07)',s:'봉인·압축·상한 감시',tier:'예약 작업',tags:['collector'],st:'on',
+ what:'테이프 봉인, 보존 기간 지난 것 정리, 용량 워터마크 판정. 성공으로 끝나지만 원본 56건을 매일 “거부”한다.',
+ secs:[{h:'숨은 실패',b:[{t:'kv',rows:[['결과 코드','0(성공)',''],['거부','56건','원본 테이프 퇴역 증명 없음'],['실제 삭제','0','']]},{t:'p',v:'거부가 1건이라도 있으면 경보로 올려야 한다.'}]}],
+ raw:['data/runtime_v3/logs/maintain-once.log','rust/crypto-store/src/retention/removal.rs:19-37']},
+{id:'c-feed',lane:1,row:4,t:'데스크 피드 (5분)',s:'시장·심볼·TERDIEN',tier:'예약 작업',tags:['collector','desk'],st:'on',
+ what:'데스크 화면용 파일을 만든다. 5분마다 약 6.2MB를 덮어쓴다(폴더 전체 8MB, 쌓이지 않음).',
+ badges:[['TERDIEN 실패','warn']],
+ secs:[
+  {h:'만드는 것',b:[{t:'kv',rows:[['시장 요약','123KB',''],['심볼 5개','각 1.2MB','1분봉 9일치'],['TERDIEN','10-22부터 실패','연구 계산 라이브러리(sklearn) 미설치']]}]},
+  {h:'숨은 실패',b:[{t:'p',v:'최근 실행 기록 100회에서 TERDIEN 단계가 모두 실패했는데 피드 전체는 성공(0)으로 끝난다. 그래서 데스크가 3일 지난 값을 계속 보여준다. sklearn 설치는 의존성 변경이라 승인이 필요하다.'}]}],
+ raw:['scripts/ops/crypto_desk_feed.py:138-180, 320-480','scripts/research/score_wf.py:10 (from sklearn.linear_model import RidgeCV)']},
+{id:'c-book',lane:1,row:5,t:'호가 릴레이 (0.45초)',s:'데스크 오더북',tier:'상주 프로세스',tags:['collector','desk'],st:'on',
+ what:'브라우저가 바이낸스에 직접 닿지 못하는 경우를 위한 중계. 파일 5개(각 700B)를 계속 덮어쓴다.',
+ secs:[{h:'필요 여부',b:[{t:'p',v:'파일은 필요 없다. 조회 창구가 서버에서 WS를 중계하면 이 프로세스와 파일이 사라진다. 10-23 04:56 디스크가 꽉 찼을 때 이 로그에 쓰기 실패가 남았다.'}]}],
+ raw:['scripts/ops/crypto_book_relay.py','data/runtime_v3/deskfeed/book_relay.pid','logs/crypto_book_relay.log ENOSPC 10-23 04:56']},
+{id:'c-liq',lane:1,row:6,t:'청산 릴레이 (5초)',s:'OKX 청산 체결',tier:'상주 프로세스',tags:['collector','desk'],st:'on',
+ what:'OKX는 최근 100건만 주므로 24시간 링에 모아 둔다.',
+ secs:[{h:'필요 여부',b:[{t:'p',v:'24시간 링은 저장이 필요하다. 심볼별 파일은 필요 없다.'}]}],raw:['scripts/ops/crypto_liq_relay.py:47-50']},
+{id:'c-side',lane:1,row:7,t:'데스크 곁가지 (15·60분)',s:'신호·예측·고래·뉴스·청산 지도',tier:'예약 작업',tags:['collector','desk'],st:'on',
+ what:'계산이 무거운 데스크 칸을 미리 만든다.',
+ badges:[['뉴스 분류 0건','warn']],
+ secs:[{h:'필요 여부',b:[{t:'kv',rows:[['예측 이력','유일하게 진짜 저장 필요','채점용 · 하루 약 180KB'],['청산 지도·신호·고래','캐시 필요','계산 수십 초'],['뉴스','원문 즉시 조회 가능','분류 0/60 — 분류기 상태 미확인']]}]}],
+ raw:['scripts/ops/crypto_forecast.py','crypto_signal_marks.py','crypto_hl_whales.py','crypto_liq_heatmap.py']},
+{id:'c-bt',lane:1,row:8,t:'백테스트 실행기 (매분)',s:'요청 없어도 하루 1,440회',tier:'예약 작업',tags:['collector','waste'],st:'on',
+ what:'데스크에서 백테스트 요청을 받는 큐 감시. 큐가 비어 있어도 매분 돈다.',
+ badges:[['불필요한 주기','warn']],
+ secs:[{h:'문제',b:[{t:'kv',rows:[['실행 기록','32,383줄','커맨더 실행 기록 36MB의 최대 원인'],['잠금','매분 프로젝트 잠금을 잡음','맥락 갱신이 밀리는 원인 중 하나']]},{t:'p',v:'요청이 들어올 때만 실행하도록 바꾼다.'}]}],
+ raw:['jobs.json crypto-backtest-runner "* * * * *"','scripts/ops/crypto_backtest.py']},
+{id:'c-keep',lane:1,row:9,t:'생존 확인 2종 (5분)',s:'엔진·데스크 살아 있나',tier:'예약 작업',tags:['collector'],st:'on',
+ what:'엔진은 “운영 의사 OFF”라 띄우지 않고 확인만 한다. 0.2초짜리라 부담은 없다. 실행 시각이 맥락 갱신과 겹치는 것만 고친다.',
+ secs:[{h:'상태',b:[{t:'kv',rows:[['엔진 keepalive',':01·:06 … :41·:46','“엔진 운영 의사 꺼짐”'],['데스크 keepalive','5분','']]}]}],
+ raw:['jobs.json crypto-native-keepalive, crypto-desk-keepalive']}
+];
 
-function renderRail(){
-  rail.innerHTML = STAGES.map(s=>`
-    <button type="button" class="spine-item${s.id===active?" active":""}" data-id="${s.id}" role="tab" aria-selected="${s.id===active}">
-      <div class="spine-dot">${s.id}</div>
-      <div class="t">${s.t}</div>
-      <div class="s">${s.s}</div>
-    </button>`).join("");
-  rail.querySelectorAll(".spine-item").forEach(b=>b.addEventListener("click",()=>select(b.dataset.id)));
-}
-function select(id){
-  const s = STAGES.find(x=>x.id===id); if(!s) return;
-  active=id; renderRail();
-  titleEl.textContent=s.title;
-  bodyEl.innerHTML=s.body;
-}
-renderRail(); select(active);
+const STORE_NODES = [
+{id:'s-mem',lane:2,row:0,t:'메모리',s:'상위 봉·지도·카드 — 디스크 0',tier:'메모리',tags:['store','temp'],st:'on',
+ what:'1분봉에서 다시 묶은 상위 봉, 구간 지도, 카드 상태는 메모리에만 있다. 재기동하면 원장·체크포인트에서 다시 만든다.',
+ secs:[{h:'원칙',b:[{t:'p',v:'다시 만들 수 있는 것은 저장하지 않는다. 판단 결과(사건)만 원장에 남긴다.'}]}],raw:['ARCHITECTURE.md:313-314']},
+{id:'s-tape',lane:2,row:1,t:'원본 테이프',s:'받은 시세 그대로 · 시간 단위 파일',tier:'일시 → 안 지워짐',tags:['store','temp','broken'],st:'off',
+ what:'엔진이 받은 시세 원문. 원래는 봉인되면 지워져야 하는 임시 저장인데, 지우는 기능이 없다.',
+ badges:[['자동 퇴역 미구현','warn']],
+ secs:[
+  {h:'설계상 수명',b:[{t:'tl',rows:[['설계',[['기록 중',1,'hot'],['봉인 확인 + 1일 유예',1,'warm'],['삭제',1,'gone']]],['지금',[['기록 중',1,'hot'],['봉인돼도 남음 — 계속 쌓임',5,'warm']]]]}]},
+  {h:'얼마나 빨리 차나',b:[
+   {t:'bars',items:[['정책 가정(하루)',0.3,'0.3GB'],['실측(하루)',1.5,'약 1.5GB','acc'],['상한',9,'9GB']],max:9},
+   {t:'p',v:'봇을 켜면 약 6일에 상한 → 쓰기 실패 → <b>신규 위험 0</b>(보호는 유지). 정비가 매일 56건을 거부하는 이유가 이것이다.'}]},
+  {h:'고칠 것',b:[{t:'p',v:'봉인본 존재·해시 확인 + 1일 유예 + 콜드 증명 뒤 원본을 퇴역시키는 전용 경로. 거래 증거(체결 구간 조각)는 영구 보존 그대로.'}]}],
+ raw:['data/runtime_v3/tape/<yyyymmdd>/<HH>-<seg>.arrows','storage_policy.toml h: RAW_ROLLING, Z2, on_cap = CapabilityDegraded(TAPE)','rust/crypto-store/src/retention/removal.rs:19-37 NATIVE_TAPE_RETIREMENT_PROOF_REQUIRED','DEFAULT_SOURCE_REMOVAL_GRACE_MS = 1일']},
+{id:'s-seal',lane:2,row:2,t:'봉인 테이프',s:'parquet 압축 · 30일',tier:'일시(30일)',tags:['store','temp'],st:'on',
+ what:'원본 테이프를 시간별 parquet로 압축한 것. 35시간 치 원본 2.2GB → 132MB.',
+ secs:[{h:'수명',b:[{t:'tl',rows:[['봉인 테이프',[['30일 보관',3,'hot'],['오래된 시간부터 정리',1,'gone']]],['평가 창',[['판정 + 90일',4,'hot']]],['체결 구간 조각',[['영구',4,'hot']]],['미체결 조각',[['1년',4,'warm']]]]}]}],
+ raw:['data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet','storage_policy.toml i(30d)·Z3(판정+90일)·Z4(체결 영구·비체결 1년)']},
+{id:'s-ledger',lane:2,row:3,t:'원장',s:'판단·주문·체결 사건 · 해시 사슬',tier:'영구',tags:['store','perm'],st:'on',
+ what:'모든 판단 사건을 덧붙이기만 하는 장부. 고치거나 지우지 않는다.',
+ secs:[{h:'무엇이 기록되나',b:[{t:'flow',steps:[['지도 개정·레벨 사건'],['카드 생성·개정·무효·만료'],['발화·진입 의도(점수 포함)'],['자금 예약·펀딩 정산'],['주문·체결'],['보호선 이동'],['캠페인 열림·닫힘']]},{t:'kv',rows:[['크기','4.7MB(10-13 기준)',''],['상한','1GB에서 경보, 삭제 0','']]}]}],
+ raw:['data/runtime_v3/ledger.sqlite3','storage_policy.toml a: SOR_PERMANENT']},
+{id:'s-ckpt',lane:2,row:4,t:'체크포인트',s:'재기동용 상태 사진',tier:'최신 2개',tags:['store','temp'],st:'on',
+ what:'시간마다 엔진 상태를 찍어 둔다. 최신 2개와 기준본만 남긴다(37MB×2 + 112MB).',secs:[{h:'수명',b:[{t:'tl',rows:[['체크포인트',[['최신 2개 + 기준본',3,'hot'],['그 이전은 교체',1,'gone']]]]}]}],
+ raw:['data/runtime_v3/checkpoints/<sha256>.arrow.zst']},
+{id:'s-read',lane:2,row:5,t:'읽기 모델',s:'데스크용 투영 · 2세대 덮어씀',tier:'일시(2세대)',tags:['store','temp','desk'],st:'on',
+ what:'원장을 데스크가 읽기 좋게 펼친 것. 최신 2세대만 두고 덮어쓴다(5.6MB, 상한 50MB).',
+ secs:[{h:'데스크와의 관계',b:[{t:'p',v:'데스크 표시에 쌓아 두는 저장은 이것뿐이고, 쌓이지 않는다. 다만 엔진이 꺼져도 10-13 값을 “준비됨”으로 내보낸다 → 나이 기준 “오래됨” 표시가 필요하다.'}]}],
+ raw:['data/runtime_v3/readmodel/<axis>/gen-<n>.arrow','/api/v1/health 전 축 READY, as_of 10-13 22:38']},
+{id:'s-lake',lane:2,row:6,t:'레이크',s:'과거 봉·마크·펀딩·미결제',tier:'영구',tags:['store','perm'],st:'off',
+ what:'몇 년 치 과거 이력(parquet). 엔진 시작 이력, 연구, 데스크 차트가 읽는다. 10-20에서 멈춤.',
+ secs:[{h:'내용',b:[{t:'table',cols:['자료','기간','크기','상태'],rows:[{cells:['1분봉·마크 1분봉','2021-08~','약 1.2GB','10-23까지(10-25 복구)']},{cells:['미결제 5분·군중','2021-07~','약 85MB','10-23까지(10-25 복구)']},{cells:['펀딩','2019-12~','2MB','이번 달은 REST 보충']},{cells:['체결 1분 집계','2026-08~09','14MB','갱신 경로 없음']},{cells:['크라켄','과거','374MB','연구용']}]}]}],
+ raw:['data/lake/<venue>/<symbol>/<stream>/year=/month=/part-*.parquet','storage_policy.toml f: ROLLUP_PERMANENT, Z1 10GB']},
+{id:'s-ctx',lane:2,row:7,t:'맥락 JSON',s:'DVOL·심리·CFTC·거시·타 거래소',tier:'영구',tags:['store','perm'],st:'on',
+ what:'작은 시계열 JSON. 엔진은 시작할 때 한 번 읽는다(가동 중 갱신은 반영되지 않는 것으로 보임 — 추론).',
+ badges:[['일부 형식 부적합','warn']],
+ secs:[{h:'문제',b:[{t:'kv',rows:[['합산 미결제 JSON 4개','약 64MB, 갱신마다 통째로 다시 씀','열 지향 파일로'],['레이크 목록 JSON','18MB 통째 재기록','열 지향 파일로'],['옛 교차 거래소 v1','36MB, v2로 대체됨','삭제 후보'],['감마·프리미엄','1행뿐','엔진 입력인데 사실상 빈 값']]}]}],
+ raw:['lake/options · sentiment · liquidity · positioning · macro · cross_venue','rust/crypto-runtime/src/kernel/*_ctx.rs']},
+{id:'s-feed',lane:2,row:8,t:'데스크 피드 파일',s:'덮어씀 8MB + 예측 이력',tier:'일시(덮어씀)',tags:['store','temp','desk'],st:'on',
+ what:'데스크 화면용 캐시. 덮어쓰기라 쌓이지 않는다. 예측 이력만 채점용으로 쌓인다(하루 약 180KB, 상한 안).',
+ secs:[{h:'저장이 꼭 필요한가',b:[{t:'table',cols:['칸','판정','바로 조회하면'],rows:[{cells:['오더북','파일 불필요','WS 0.3~1초 뒤 실시간']},{cells:['시장 요약','서버 메모리 캐시로 충분','1~3초(외부 한도 때문에 캐시는 필요)']},{cells:['심볼 차트','레이크에서 재생성 가능한 캐시','1~3초']},{cells:['청산 띠','24시간 링만 저장','—']},{cells:['청산 지도·신호·고래','캐시 필요','수십 초']},{cells:['예측 이력',{pill:'저장 필요',cls:'acc'},'채점용']}]}]}],
+ raw:['data/runtime_v3/deskfeed/ (8.0MB)','storage_policy.toml z·ac·ab']},
+{id:'s-legacy',lane:2,row:9,t:'퇴역 보관물',s:'옛 엔진 16개 + 옛 파이썬 봇',tier:'로컬 63.6GB',tags:['store','waste'],st:'idle',
+ what:'옛 엔진 버전별 시작본 16개(약 9.9GB)와 옛 파이썬 봇 저장소(약 53.8GB). 지금 아무것도 읽지 않는다.',
+ badges:[['삭제 승인 대기','warn']],
+ secs:[{h:'오늘 한 일',b:[
+   {t:'bars',items:[['로컬 원본',63.62,'63.6GB'],['Drive 압축 사본',6.34,'6.3GB','acc']],max:63.62},
+   {t:'kv',rows:[['사본 위치','Google Drive crypto_cold/runtime_cleanup_20261025',''],['검증','17개 전부 쓰기 해시 = 되읽기 해시','파일별 sha256 목록 동봉'],['로컬 삭제','안 함','Drive 업로드 완료 확인 뒤 정민님 승인']]}]},
+  {h:'다시 안 생기게',b:[{t:'p',v:'엔진 버전을 올릴 때마다 새 시작본을 만드는 방식을 멈추고, 같은 원장에서 이어서 재개한다. 남는 시작본도 정책 행(보존 기간·상한)에 넣는다.'}]}],
+ raw:['data/runtime_v3_archive/* (16개)','data/auto_trade_runtime (Arm A, 9-23 이후 정지)','scratchpad/cold_manifest.tsv']},
+{id:'s-runs',lane:2,row:10,t:'커맨더 실행 기록',s:'36MB · 회전 없음',tier:'계속 증가',tags:['store','waste'],st:'on',
+ what:'예약 작업 실행 기록. 09-02부터 하루 약 0.7MB씩 늘고 정리 규칙이 없다. 가장 많이 쓰는 건 매분 도는 백테스트 실행기.',
+ secs:[{h:'고칠 것',b:[{t:'p',v:'월 단위 회전 + 압축 보관. 백테스트 실행기를 요청 시 실행으로 바꾸면 증가량 대부분이 사라진다. orca 제어면 소관이라 승인 필요.'}]}],
+ raw:['C:/Users/ddolm/orca/control/orchestrator/runs.jsonl (36,006,736B)']}
+];
 
-// weapon filter
-document.getElementById("weapon-filters").addEventListener("click", e=>{
-  const btn=e.target.closest(".filter-btn"); if(!btn) return;
-  document.querySelectorAll(".filter-btn").forEach(b=>b.classList.remove("on"));
-  btn.classList.add("on");
-  const f=btn.dataset.filter;
-  document.querySelectorAll(".w-detail").forEach(el=>{
-    el.style.display = (f==="all"||el.dataset.style===f) ? "" : "none";
+const FLOW_EDGES = [
+ ['x-ws','c-engine',''],['x-ws','c-book','hot'],
+ ['x-rest','c-engine',''],['x-rest','c-feed','hot'],
+ ['x-vision','c-ctx','dead'],['x-deriv','c-ctx','dead'],['x-deriv','c-liq','hot'],['x-deriv','c-feed','hot'],
+ ['x-macro','c-macro','hot'],['x-macro','c-ctx','dead'],['x-misc','c-side','hot'],
+ ['c-engine','s-tape',''],['c-maint','s-seal','hot'],['c-ctx','s-lake','dead'],['c-ctx','s-ctx','dead'],['c-macro','s-ctx','hot'],
+ ['c-feed','s-feed','hot'],['c-book','s-feed','hot'],['c-liq','s-feed','hot'],['c-side','s-feed','hot'],['c-bt','s-runs','hot'],
+ ['s-tape','s-seal',''],
+ ['c-engine','e-bar',''],['s-lake','e-bar',''],['s-ctx','e-bar',''],
+ ['e-fill','s-ledger',''],['e-bar','s-ckpt',''],
+ ['s-read','d-api','hot'],['e-bar','d-api',''],['s-feed','d-first','hot'],['s-lake','c-feed','hot']
+];
+
+/* 매매 엔진 레인(3) — 기준: 본 트리 엔진 v63 코드(다음 배포 대상). v64 차이는 각 팝업 끝에 따로 적었다. */
+const ENGINE_NODES = [
+{id:'e-bar',lane:3,row:0,t:'1분 마감 처리',s:'매 1분 한 번, 정해진 순서',tier:'메모리',st:'off',tags:['engine'],
+ what:'1분봉이 닫힐 때마다 엔진이 한 바퀴 돈다. 보호·체결 평가가 신규 진입보다 항상 먼저다.',
+ secs:[
+  {h:'한 바퀴의 순서',b:[
+   {t:'flow',steps:[['사건 정렬','펀딩 관측 포함'],['권한 확인','킬·데이터 결손'],['시장 입력','봉·마크·호가'],['보호·체결 평가','신규보다 먼저'],['지도·추세 갱신','BTC 먼저'],['시나리오 카드','생성·개정·장전'],['캠페인','진입·점수·비중·관리'],['원장 기록','해시 사슬']]},
+   {t:'p',v:'<b>BTC를 먼저 처리한다.</b> 알트 카드는 같은 분의 BTC 상태를 읽고 판단한다(알트 롱은 BTC가 하락이면 중립 이하로 깎인다).'},
+   {t:'p',v:'<b>늦게 도착한 봉이 있는 분은 따라잡기만 하고 진입은 0이다.</b> 과거 데이터로 미래를 보는 일을 막는 장치다.'}]},
+  {h:'상위 봉은 저장하지 않는다',b:[
+   {t:'p',v:'원천은 1분 확정봉 하나다. 5분·15분·1시간·4시간·일·주·월봉은 메모리에서 다시 묶어 만들고 디스크에 따로 쓰지 않는다. 판단은 닫힌 봉만 쓴다.'},
+   {t:'kv',rows:[['필요 최소 이력','1시간 720봉 · 4시간 540봉 · 일 365봉 · 주 52봉 · 월 24봉',''],['이력이 모자라면','그 시간대는 준비 안 됨 → 카드 0','']]}]}
+ ],
+ raw:['rust/crypto-runtime/src/kernel/mod.rs step_with_current_quotes','rust/crypto-map/src/policy.rs:412-420 (최소 이력)','ARCHITECTURE.md:313-314 (상위 TF 메모리 파생)']},
+
+{id:'e-map',lane:3,row:1,t:'지도: 지지·저항 구간',s:'선이 아니라 띠, 시간대별 폭',tier:'메모리',st:'off',tags:['engine'],
+ what:'과거 봉에서 반응했던 가격대를 모아 “구간(띠)”을 만든다. 모든 시나리오의 출발점이다.',
+ secs:[
+  {h:'구간을 만드는 재료',b:[
+   {t:'flow',steps:[['스윙 고점·저점 군집','확정 k: 주2 · 일5 · 4시간4 · 1시간4 · 15분3'],['거래량 매물대','많이 거래된 가격·빈 가격·최다 거래가'],['기간 고저','전일·전주·전월'],['라운드 넘버','강도 보정만'],['지표 보조선','EMA20·50, VWAP, 앵커드 VWAP']]},
+   {t:'p',v:'청산 압력 지도는 구간을 만들지 않고 근거 목록에만 붙는다.'}]},
+  {h:'얼마나 넓은 띠인가',b:[
+   {t:'f',parts:[['멤버 띠 폭','',true],'=','0.5 ×','min(',['그 시간대 ATR'],',',['카드 시간대 ATR'],')']},
+   {t:'p',v:'하나의 구간은 카드 시간대 ATR 1배를 넘지 않게 자른다. 15분 카드는 좁은 띠, 4시간 카드는 넓은 띠가 된다.'},
+   {t:'kv',rows:[['1시간 카드가 보는 범위','1시간 7일 · 4시간 28일 · 일봉 180일 · 주봉 365일',''],['4시간 카드가 보는 범위','4시간 28일 · 일봉 180일 · 주봉 365일 · 월봉 36개월',''],['15분 카드가 보는 범위','15분 2일 + 1시간 카드와 같음','']]}]},
+  {h:'막는 구간과 참고선',b:[
+   {t:'p',v:'<b>가격을 막는 구간(목표가로 쓰는 것)</b>은 자기 안에 일봉 이상 스윙이 2개 이상이거나 주봉 스윙이 1개 있어야 한다. 10-12 연구에서 “점수로 강약을 매긴 위계는 무작위와 다르지 않다”는 결과가 나와 이 규칙으로 바꿨다.'},
+   {t:'p',v:'기간 고저·매물대·지표 보조선은 참고선이다. 진입 앵커는 될 수 있지만 목표가를 막지는 않는다.'}]}
+ ],
+ raw:['rust/crypto-map/src/policy.rs:291-292,403-447','rust/crypto-map/src/blocking.rs:442-452 (D-45)','D-48 구간 폭 · D-70 지표 보조 구간 · D-85 CorePart']},
+
+{id:'e-trend',lane:3,row:2,t:'추세·정렬·국면',s:'일봉 방향 + 4시간 흐름 + BTC',tier:'메모리',st:'off',tags:['engine'],
+ what:'이 방향으로 들어가는 것이 큰 흐름과 같은 편인지(정렬), 지금 장이 추세·박스·고변동 중 어디인지(국면)를 정한다.',
+ secs:[
+  {h:'방향을 인정하는 조건',b:[
+   {t:'flow',steps:[['EMA20·50 순서','위·아래'],['기울기','ATR로 나눈 값'],['고점·저점 구조','고점↑저점↑ 또는 반대'],['셋 다 같으면','상승 / 하락 인정'],['어긋나면','박스·전환·모름']]},
+   {t:'kv',rows:[['큰 방향','일봉(없으면 주봉, 그것도 없으면 중립)',''],['흐름','4시간',''],['BTC 맥락','알트 롱은 BTC가 하락이면 중립 이하','']]}]},
+  {h:'정렬이 바꾸는 것',b:[
+   {t:'p',v:'같은 카드라도 정렬에 따라 요구 여지·비중·러너가 달라진다.'},
+   {t:'table',cols:['정렬','요구 여지(R)','비중 배수','러너 비율'],num:[1,2,3],rows:[{cells:['같은 편',  '0.8','×1.0','60%']},{cells:['중립','1.0','×0.7','40%']},{cells:['반대 편','1.2','×0.5','0%']}]}]},
+  {h:'국면 3가지',b:[
+   {t:'p',v:'고변동 → 추세 → 박스 순으로 판정하고, 점수 가중치에 아래 배수를 곱한다. 적히지 않은 특성은 ×1이다.'},
+   {t:'table',cols:['국면','언제','가중치 배수'],rows:[
+     {cells:['고변동','실현 변동성 1.5배 이상, 또는 BTC·ETH DVOL 24시간 +10% 이상','라운드 넘버 ×0.5 · 역추세 구조 전환 ×1.25 · 돌파 거래량·미결제·CVD ×1.25']},
+     {cells:['추세','일봉 방향과 4시간 흐름이 같은 쪽','추세 ×1.5 · 과열 ×0.5 · 군중 ×0.5']},
+     {cells:['박스','그 외(모름 포함)','추세 ×0.5 · 과열 ×1.5 · 라운드 ×1.5 · 스윕 ×1.25 · 돌파 거래량·미결제 ×0.75']}]},
+   {t:'p',v:'엔진은 DVOL을 1시간봉이 닫힌 뒤에만 읽는다(6시간 넘게 묵으면 안 씀). 연구 스크립트의 DVOL 선행 문제와 다르다.'}]}
+ ],
+ raw:['rust/crypto-map/src/trend/mod.rs','rust/crypto-map/src/alignment.rs','rust/crypto-scenario/src/score/regime.rs:105-140 (국면 배수), DvolPolicy::INITIAL','rust/crypto-scenario/src/cards/policy.rs:392-435','STRATEGY.md D-64 (국면 배수)']},
+
+{id:'e-scan',lane:3,row:3,t:'검색식: 접근 감시',s:'고정 4종목 × 구간 근접',tier:'메모리',st:'off',tags:['engine','search'],
+ what:'v3는 시장 전체를 훑는 검색식이 없다. 정해진 4종목에서 “가격이 구간에 다가왔나”를 매분 감시하는 것이 검색식이다.',
+ badges:[['종목 점수 없음','warn']],
+ secs:[
+  {h:'무엇을 찾는가',b:[
+   {t:'kv',rows:[['매매 종목','BTC · ETH · SOL · XRP','BNB는 결정으로 제외'],['다가옴','1분 종가가 구간에서 ATR 1.5배 안','장전 시작'],['멀어짐','카드 시간대 종가가 ATR 2배 밖','감시 해제'],['닿음','구간 안 진입','카드 즉시 생성']]},
+   {t:'p',v:'<b>분 단위 장전.</b> 정시 마감을 기다리지 않고 닿은 그 분에 카드를 만든다. 맥락은 직전에 닫힌 봉까지만 쓴다.'}]},
+  {h:'1차 필터 — 카드 생성 조건 8개',b:[
+   {t:'flow',steps:[['살아 있는 구간'],['다음 목표 구간 존재'],['여지 충분','목표까지 비용 빼고'],['진입·무효화 순서 맞음'],['데이터 준비됨'],['같은 카드 없음','종목·구간·방향·갈래'],['순위 통과'],['매매 종목']]},
+   {t:'p',v:'하나라도 걸리면 카드가 생기지 않는다. 걸린 이유는 “진입 안 한 이유” 기록으로 남는다.'}]},
+  {h:'“종목 점수”에 대해',b:[
+   {t:'p',v:'v3에는 종목 자체에 매기는 점수가 없다. 종목은 고정이고, <b>점수는 진입 후보(카드) 하나하나에 매긴다</b>. 그 계산은 “점수·등급” 단계에 있다.'},
+   {t:'p',v:'데스크의 TERDIEN·신호 점수는 연구용 표시이며 엔진 판단에 쓰이지 않는다.'}]}
+ ],
+ raw:['config/v3/strategy_registry.major_draft.v1.toml:25-60','rust/crypto-map/src/policy.rs:482-484,517-518','rust/crypto-scenario/src/book/create.rs (조건 ①~⑧)']},
+
+{id:'e-card',lane:3,row:4,t:'시나리오 카드',s:'지지반등·지지이탈·저항거부·저항돌파',tier:'메모리 + 원장',st:'off',tags:['engine','search'],
+ what:'닿은 구간마다 “이렇게 되면 이렇게 들어간다”는 짝 시나리오 2장을 세운다.',
+ secs:[
+  {h:'4가지 시나리오',b:[
+   {t:'table',cols:['가격 위치','시나리오','방향','성격'],rows:[{cells:['지지 위','지지 반등',{pill:'롱',cls:'warn'},'거부형']},{cells:['지지 위','지지 이탈',{pill:'숏'},'돌파형']},{cells:['저항 아래','저항 거부',{pill:'숏'},'거부형']},{cells:['저항 아래','저항 돌파',{pill:'롱',cls:'warn'},'돌파형']}]},
+   {t:'p',v:'짝 중 한쪽이 발화했는데 체결이 안 됐으면 다른 쪽은 무효가 된다.'}]},
+  {h:'카드에 적히는 선',b:[
+   {t:'p',v:'<b>선은 두 개뿐이다.</b> 논지선 = 시나리오가 틀렸다고 보는 무효화선(종가로 판정, 관리 단계의 “종가 손절”). 비상선 = 실시간 손절선(마크 가격으로 판정, “비상 손절”). 수량은 비상선까지 거리로 계산한다.'},
+   {t:'kv',rows:[['논지선(무효화선)','롱: 구간 하단 − 여유 · 숏: 상단 + 여유','여유 = max(틱, ATR×0.25)'],['비상선(실시간 손절)','min(논지선, 닿은 뒤 스윕 저점) − ATR×0.1','실시간 마크로 감시'],['목표 1','앵커 너머 다음 막는 구간','붙은 조각은 건너뜀'],['목표 2','그다음 막는 구간','없으면 직전 파동 높이만큼']]}]},
+  {h:'어느 전략 패키지가 받나',b:[
+   {t:'table',cols:['패키지','받는 구간','시간대','최소 여지','조건'],rows:[{cells:['메이저 거부·돌파','MAJOR 등급','1시간·4시간','1.2R','항상']},{cells:['단기 거부','구조 구간','15분·1시간','1.2R','항상']},{cells:['단기 돌파','구조 구간','15분·1시간','1.2R','같은 편만']},{cells:['지표 눌림','지표 보조','15분~4시간','1.5R','같은 편만']}]},
+   {t:'p',v:'우선순위(메이저 5 > 단기 3 > 지표 2)대로 조건이 맞는 첫 패키지가 카드를 맡는다.'}]},
+  {h:'수명',b:[
+   {t:'flow',steps:[['생성'],['장전'],['발화'],['종료','완료·무효·만료']]},
+   {t:'kv',rows:[['유효 기간','15분 24봉 · 1시간 24봉 · 4시간 30봉','패키지 값과 작은 쪽'],['단기 패키지','12봉 = 15분 레인에서 3시간','']]},
+   {t:'p',v:'<b>v64 차이:</b> 유효 기간 단위를 시간으로 바꿈(단기 12시간).'}]}
+ ],
+ raw:['rust/crypto-scenario/src/book/create.rs:164-236','rust/crypto-scenario/src/cards/policy.rs:400-449','strategies/packages/*/bundle.toml:34-50','STRATEGY.md:904-906']},
+
+{id:'e-trig',lane:3,row:5,t:'발화: 진입 신호',s:'하위 시간대로 즉시',tier:'메모리',st:'off',tags:['engine'],
+ what:'카드가 장전된 뒤 5분·1분봉에서 실제 반응이 나오면 지정가를 건다. 3단계로 나눠 들어간다.',
+ secs:[
+  {h:'3단계 진입',b:[
+   {t:'flow',steps:[['정찰(SCOUT)','비중 40% · 반응 즉시'],['확인(CONFIRMATION)','35% · 카드 시간대 봉 확인 뒤'],['확신(CONVICTION)','25% · 새 스윙이 논지선 너머']]},
+   {t:'bars',items:[['정찰',40,'40%','acc'],['확인',35,'35%'],['확신',25,'25%']],max:40}]},
+  {h:'정찰 발화 조건',b:[
+   {t:'kv',rows:[['거부형','카드 시간대 “시험 중” + 5분 꼬리 0.6 이상 또는 1분 스윕 뒤 5봉 안 되찾기','시간 상자 5분 3봉'],['돌파형','15분 종가가 상단 + 0.25×ATR15 위 → 1분 3봉이 띠 밖 → 되돌림 띠에 지정가','15분 종가가 중간 아래면 취소']]}]},
+  {h:'정찰 사다리 — 계획된 물타기',b:[
+   {t:'bars',items:[['다리 1 (구간 경계)',30,'30%'],['다리 2 (구간 안)',30,'30%'],['다리 3 (무효화 쪽)',40,'40%','acc']],max:40},
+   {t:'p',v:'반대 편 카드는 다리 1개만 건다. 카드가 발화(확정)되면 남은 다리는 취소한다. 구간 밖 추가 매수는 하지 않는다.'},
+   {t:'p',v:'<b>v64 차이:</b> 사다리 50/25/25. 하위 2봉 확인·되돌림 지정가는 명세에만 있고 코드 기본값은 꺼져 있다.'}]}
+ ],
+ raw:['rust/crypto-scenario/src/trigger/policy.rs:104-117','rust/crypto-scenario/src/cards/policy.rs:145-170 (ScoutLadder)','rust/crypto-campaign/src/reservation/mod.rs:104-109']},
+
+{id:'e-score',lane:3,row:6,t:'점수·등급',s:'가중치 합 → 기대 R → 비중 배수',tier:'원장에 기록',st:'off',tags:['engine','search'],
+ what:'AND 조건이 아니라 가중치 합으로 판단한다. 이 진입의 승률을 추정하고, 기대 R이 0 미만이면 거부, 높으면 크게 싣는다.',
+ secs:[
+  {h:'셋업 4종 분류',b:[
+   {t:'kv',rows:[['스프링형','실패한 돌파 뒤 되돌림','먼저 판정'],['돌파형','저항 돌파 · 지지 이탈',''],['역추세','큰 방향 반대, 또는 큰 방향은 같은데 4시간 흐름 반대',''],['추세 눌림','그 외 전부','']]}]},
+  {h:'셋업별 가중치 (로그오즈 ×0.01)',b:[
+   {t:'p',v:'막대 길이 = 그 특성이 승률을 얼마나 움직이는지. 특성 값은 맞는 쪽 +1, 반대 −1, 해당 없음 0이다.'},
+   {t:'p',v:'<b>추세 눌림</b>'},
+   {t:'bars',items:[['일봉 추세',20,'20'],['과열',20,'20'],['스윕 되찾기',20,'20'],['미결제약정 변화',15,'15'],['누적 체결 방향(CVD)',15,'15'],['BTC 대비 강도',15,'15'],['펀딩',10,'10'],['군중 쏠림',10,'10'],['거래량 배수',10,'10'],['5분 구조 전환',10,'10'],['구간 강도',10,'10']],max:40},
+   {t:'p',v:'<b>역추세</b> — 구조 전환과 스윕이 가장 크다'},
+   {t:'bars',items:[['5분 구조 전환',40,'40','acc'],['스윕 되찾기',30,'30'],['일봉 추세',20,'20'],['과열',20,'20'],['펀딩',20,'20'],['CVD',20,'20'],['군중 쏠림',20,'20'],['미결제약정',15,'15'],['고변동',-10,'−10','neg']],max:40},
+   {t:'p',v:'<b>돌파</b> — 거래량이 가장 크다(정민님 “돌파는 거래량이 매우 중요”)'},
+   {t:'bars',items:[['거래량 배수',40,'40','acc'],['일봉 추세',30,'30'],['미결제약정',30,'30'],['CVD',30,'30'],['구간 강도',15,'15'],['돈치안 돌파',12,'12'],['과열',-20,'−20','neg']],max:40},
+   {t:'p',v:'<b>스프링형</b>'},
+   {t:'bars',items:[['스윕 되찾기',30,'30'],['과열',20,'20'],['CVD',20,'20'],['펀딩',15,'15'],['군중 쏠림',15,'15'],['미결제약정',10,'10']],max:40},
+   {t:'p',v:'모든 셋업에 “15분 정각 직후 1분 체결 불균형” 8이 더해진다. VWAP·EMA·볼린저·RSI·슈퍼트렌드는 가중치 0으로 기록만 한다. 가중치는 문헌·실무 사전값이며 섀도우에서 셋업별 50건이 쌓이면 부호를 다시 본다.'}]},
+  {h:'승률 → 기대 R 계산',b:[
+   {t:'f',parts:[['기본 승률','1 ÷ (1 + 목표1까지 R)'],'→',['로그오즈 + 가중치 합',''],'→',['추정 승률 p','',true],'→',['기대 R','p × (순 R + 1) − 1',true]]},
+   {t:'p',v:'<b>예시.</b> 목표1까지 2R이면 기본 승률 33%. 추세 눌림에서 일봉 추세·CVD·미결제약정이 모두 맞으면 +0.50 → 추정 승률 45%. 순 R 1.9면 기대 R = 0.45×2.9 − 1 = <b>+0.31R</b> → 상 등급.'}]},
+  {h:'등급과 비중 배수',b:[
+   {t:'table',cols:['등급','기대 R','비중 배수'],num:[2],rows:[{cells:['거부','0 미만','진입 안 함']},{cells:['하','0 ~ 0.10','×0.5']},{cells:['중','0.10 ~ 0.30','×1']},{cells:['상','0.30 이상',{pill:'×2',cls:'acc'}]},{cells:['최상','0.60 이상',{pill:'×3',cls:'acc'}]}]},
+   {t:'p',v:'<b>v64 차이:</b> 저항 숏 특성(5/5/0)·4시간 흐름 특성(10) 추가.'}]}
+ ],
+ raw:['rust/crypto-scenario/src/score.rs:180-190 (등급 문턱), 290-372 (V61 가중치), 595-617 (분류)','D-54 · D-64 · D-66 · D-72 · D-76 · D-78 · D-79']},
+
+{id:'e-gate',lane:3,row:7,t:'관문',s:'여지·중복·금지 레벨·이벤트·킬',tier:'메모리',st:'off',tags:['engine'],
+ what:'점수를 통과해도 아래 관문 중 하나에 걸리면 증가 주문을 내지 않는다. 관문은 줄이는 쪽(청산·손절 조이기)은 절대 막지 않는다.',
+ secs:[
+  {h:'관문 목록',b:[
+   {t:'kv',rows:[['여지','(목표 − 비용) ÷ 위험 ≥ 0.8 / 1.0 / 1.2R','정렬별 · 패키지 바닥 1.2~1.5R과 큰 쪽'],['비용','목표 거리 ≥ 왕복 비용 3배',''],['같은 종목·방향','열린 캠페인 1개만','v64: 미체결 3개·합 4R까지'],['깨진 레벨','손절된 레벨 같은 방향 재진입 금지','최대 512개 기억'],['반대 포지션','반대 재고가 있으면 대기 주문 체결 안 함',''],['역추세','확인 진입만',''],['이벤트 창','CPI·고용·PCE −5/+15분, FOMC −15/+30분','증가 0'],['킬','킬 상태면 신규 0, 줄이기는 허용','해제는 정민님만']]}]}
+ ],
+ raw:['rust/crypto-scenario/src/cards/policy.rs:394-399','rust/crypto-runtime/src/kernel/level_ban.rs:230-253','rust/crypto-runtime/src/kernel/campaign/entry/arbitration.rs:76-81','approval/gate.rs:140-148','D-58 · D-60 · D-61 · D-73 · D-30']},
+
+{id:'e-size',lane:3,row:8,t:'비중·레버리지',s:'위험 1% 기준, 무효화선에서 역산',tier:'원장에 기록',st:'off',tags:['engine'],
+ what:'얼마를 잃을지(R)를 먼저 정하고, 비상선(실시간 손절선)까지 거리로 수량을 역산한다. 레버리지는 수익 배수가 아니라 증거금을 줄이는 수단이다.',
+ secs:[
+  {h:'계획 위험(R0) 공식',b:[
+   {t:'f',parts:[['계획 위험','R0',true],'=',['1%','거래당 위험'],'×',['평가금',''],'×',['정렬 배수','1.0 / 0.7 / 0.5'],'×',['점수 등급 배수','0.5 ~ 3']]},
+   {t:'p',v:'캠페인이 열린 동안 R0은 바뀌지 않는다. 그래서 거래당 위험은 평가금의 0.25%(반대 편·하 등급) ~ 3%(같은 편·최상 등급)다.'}]},
+  {h:'수량 역산',b:[
+   {t:'f',parts:[['수량','',true],'=','내림(',['단계 몫 R'],'÷',['한 개당 위험','|진입 − 비상선| + 슬리피지 + 수수료'],')']},
+   {t:'p',v:'<b>예시(평가금 10,000 USDT).</b> 같은 편 · 상 등급 → R0 = 10,000 × 1% × 1.0 × 2 = <b>200 USDT</b>. 정찰 40% = 80, 사다리 30/30/40 = 24 · 24 · 32 USDT. BTC 100,000 진입, 비상선 99,200이면 한 개당 위험 약 870 → 다리 1 수량 ≈ 0.027 BTC.'},
+   {t:'bars',items:[['정찰 다리 1',24,'24'],['정찰 다리 2',24,'24'],['정찰 다리 3',32,'32'],['확인',70,'70'],['확신',50,'50']],max:70}]},
+  {h:'레버리지·증거금',b:[
+   {t:'kv',rows:[['레버리지','min(10, 청산가가 비상선 + 슬리피지 + ATR×0.5 바깥에 남는 최고 정수)','v64: BTC 20배'],['마진','격리 고정',''],['총 증거금','합계 + 수수료 ≤ 평가금','넘치면 기대 R 높은 순'],['수수료','메이커 0.02% · 테이커 0.05%',''],['시작 평가금','10,000 USDT(섀도우)','']]}]},
+  {h:'근거',b:[
+   {t:'p',v:'1% 위험·10배 상한은 옛 파이썬 봇 값 승계, 사다리 1:2:2 계열은 실무 관행, 등급 배수는 정민님 지시. 코드 주석상 모두 “검증 전 초기값”이다.'}]}
+ ],
+ raw:['rust/crypto-campaign/src/policy.rs:80-92 (r_fraction 1%, max_leverage 10, Isolated, 10,000 USDT)','rust/crypto-campaign/src/sizing/mod.rs','rust/crypto-campaign/src/reservation/mod.rs:104-114']},
+
+{id:'e-fill',lane:3,row:9,t:'주문·체결 (섀도우)',s:'지정가만, 실주문 경로 없음',tier:'원장에 기록',st:'off',tags:['engine'],
+ what:'실제 거래소에 주문을 보내지 않는다. 공개 호가로 “걸었다면 체결됐을지”를 판정해 섀도우 원장에만 쓴다.',
+ secs:[
+  {h:'주문 가격',b:[
+   {t:'kv',rows:[['정찰','롱: min(최우선 매수호가, 구간 경계 + ATR×0.15, 계획가)','메이커 전용'],['확인','최우선 호가에 메이커 전용, 매분 다시 걸기',''],['시장가 진입','0','']]}]},
+  {h:'체결 판정 3가지',b:[
+   {t:'flow',steps:[['최우선 호가 닿음'],['가격이 관통'],['대기열 모형','체결 데이터 있을 때']]},
+   {t:'p',v:'보호선 체결가는 관통한 다음 1분 시가에 불리한 슬리피지를 더해 테이커로 계산한다.'}]}
+ ],
+ raw:['rust/crypto-runtime/src/kernel/protection.rs','rust/crypto-shadow/src/fills.rs','AGENTS.md §1~§3 (실주문 금지)']},
+
+{id:'e-manage',lane:3,row:10,t:'포지션 관리',s:'매 1분 + 카드 봉 마감',tier:'원장에 기록',st:'off',tags:['engine','manage'],
+ what:'들어간 뒤에는 매 1분마다 20개 규칙을 위에서부터 보고 첫 번째로 맞는 행동을 한다. 손절선은 절대 뒤로 물리지 않는다.',
+ badges:[['집중관리 모드 없음','warn']],
+ secs:[
+  {h:'보호선 두 줄',b:[
+   {t:'tl',rows:[['종가 손절',[['카드 시간대 종가로 판단',3,'warm'],['새 스윙 − ε로 따라 올림',2,'hot']]],['비상 손절',[['실시간 마크로 판단',3,'warm'],['종가 손절 − ATR×0.1 (이익 구간은 0.25)',2,'hot']]]]},
+   {t:'p',v:'둘 다 이익 쪽으로만 움직인다. 시간 손절은 없다(정민님 “시간손절은 빼자”).'}]},
+  {h:'익절과 러너',b:[
+   {t:'kv',rows:[['1차 익절','목표 1 근처(+ATR×0.1)에 비러너 몫 지정가','같은 편 40% · 중립 60% · 반대 100%'],['러너','직전 저점 − ε ≥ 평단 + 왕복비용이면 유지','같은 편 60% · 중립 40%'],['목표에서 돌파 실패','같은 편은 러너 절반, 그 외 전부 실현',''],['본절 자동 이동','없음','v64: 1.5R에서 50% 익절 → 본절 → 1R 계단 잠금']]}]},
+  {h:'불타기',b:[
+   {t:'kv',rows:[['조건','(같은 편 또는 승격) + 이익 중 + 보호됨',''],['횟수','최대 2회',''],['층 위험','0.5 × 체결 R × 0.5^(n−1)','1층 0.5R, 2층 0.25R']]}]},
+  {h:'“집중관리”는 언제?',b:[
+   {t:'p',v:'<b>확인한 범위에서 따로 켜지는 집중관리 모드는 없다.</b> 모든 캠페인을 매분 같은 규칙으로 본다.'},
+   {t:'p',v:'가장 가까운 것은 두 가지다. ① 목표까지 ATR 1.5배 안으로 오면 카드 봉 마감마다 “근접 거부” 익절을 판정한다. ② 러너를 15분 스윙으로 따라가는 실험 설정이 있지만 기본은 꺼져 있다.'},
+   {t:'p',v:'추가 제안은 아래 “추가할 것”에 있다.'}]},
+  {h:'증가 차단',b:[
+   {t:'p',v:'군중 쏠림·펀딩 극단·흐름 충돌, 정렬 악화, 여지 재검 실패 → 더 사지 않고 보유만 한다. 상위 시간대 반대 구조가 확정되면 증가 취소·러너 0.'}]}
+ ],
+ raw:['rust/crypto-campaign/src/manage/policy.rs:100-118','rust/crypto-campaign/src/manage/rows.rs (R0~R19)','rust/crypto-campaign/src/reservation/mod.rs:110-113','rust/crypto-runtime/src/kernel/campaign/manage/mod.rs:5-8']},
+
+{id:'e-exit',lane:3,row:11,t:'청산·무효화',s:'비상 · 논지 붕괴 · 익절',tier:'원장에 기록',st:'off',tags:['engine','manage'],
+ what:'카드 시간대 종가가 논지선을 넘으면 논지 붕괴(무효화), 실시간 가격이 비상선을 넘으면 비상 청산이다. 둘 다 전량이다.',
+ secs:[
+  {h:'청산 종류',b:[
+   {t:'table',cols:['종류','언제','얼마나'],rows:[{cells:['비상','비상선 관통 · 청산가 근접 · 보호 미확인 5분','전량']},{cells:['논지 붕괴','짝 시나리오 발화 · 종가 손절 · 정찰 미확인 · 킬 청산','전량']},{cells:['익절','1차 목표 · 러너 손절선','몫만큼']},{cells:['15분 이탈만','—','청산 안 함(1시간·4시간 카드)']}]}]},
+  {h:'순서',b:[
+   {t:'flow',steps:[['증가 주문 취소'],['줄이기 전용 청산'],['보호선 다시 걸기']]}]}
+ ],
+ raw:['rust/crypto-campaign/src/manage/rows.rs:171-282','rust/crypto-runtime/src/kernel/effects/orders.rs:478-531']}
+];
+const ENGINE_EDGES = [
+ ['e-bar','e-map',''],['e-map','e-trend',''],['e-trend','e-scan',''],['e-scan','e-card',''],['e-card','e-trig',''],
+ ['e-trig','e-score',''],['e-score','e-gate',''],['e-gate','e-size',''],['e-size','e-fill',''],['e-fill','e-manage',''],['e-manage','e-exit','']
+];
+
+/* 데스크 레인(4) — 근거: 데스크 감사 에이전트 실측(curl 25회) + lead 재확인(:9113 index 770B, control 223B). */
+const DESK_NODES = [
+{id:'d-api',lane:4,row:0,t:'엔진 조회 창구',s:'축 11개를 200행씩 페이지로',tier:'일시(2세대)',tags:['desk'],st:'on',
+ what:'엔진이 쓴 읽기 모델을 데스크에 넘기는 창구(:9113). 느린 원인 중 두 가지(순차 페이지·일치 검사)가 여기 있다.',
+ secs:[
+  {h:'지금 하는 일',b:[
+   {t:'flow',steps:[['축 11개 요청','자산·파생·해석·지도·상태 …'],['한 축 안은 순서대로','앞 페이지가 끝나야 다음'],['일치 검사','11축 시각·해시가 모두 같아야 통과'],['어긋나면 통째로 재요청','최대 3번'],['그다음 화면 그리기','']]},
+   {t:'table',cols:['축','전체 행','페이지','첫 페이지 크기'],num:[1,2,3],rows:[{cells:['자산','6,003','31','73KB']},{cells:['파생','3,186','16','196KB']},{cells:['해석','850','5','201KB']},{cells:['지도','246','2','117KB']},{cells:['상태','25','1','50KB']}]},
+   {t:'p',v:'<b>“한 틱 한 틱 맞춰 보는 검사”가 바로 이 일치 검사다.</b> 엔진이 정지 중이어도 매분 61회 요청·약 6.7MB를 받아 같은 검사를 한다.'}]},
+  {h:'서버 쪽 낭비',b:[
+   {t:'kv',rows:[['압축','없음','JSON 원문 그대로'],['빈 칸','모든 행이 null 열까지 전송','상태 한 행 약 2KB'],['반복 메타','페이지마다 원장 해시·정책 지문·경로',''],['폴더 확인','요청마다 경로 확인·목록 읽기',''],['정적 파일','캐시 없음 → JS 454KB 매번',''],['변경분 전달(WS)','<b>이미 구현됨, 데스크가 안 씀</b>','250ms 주기']]}]},
+  {h:'저장이 있어야 표시되나?',b:[
+   {t:'p',v:'<b>아니다.</b> 이 창구가 읽는 읽기 모델은 최신 2세대만 두고 덮어쓴다(상한 50MB). 데스크 표시를 위해 쌓아 두는 저장은 없다. 느린 이유는 저장이 아니라 “많이 받고, 다 맞춰 보고, 다 다시 그리는” 방식이다.'}]}
+ ],
+ raw:['ui/desk/src/data.js:43-73 (페이지·일치 검사·재시도)','rust/crypto-surface/src/readmodel_reader.rs:91-178','rust/crypto-surface/src/routes.rs:163,312-316,436','rust/crypto-surface/src/ws.rs:61-134','config/v3/storage_policy.toml readmodel: EPHEMERAL, 2세대, 50MB']},
+
+{id:'d-first',lane:4,row:1,t:'첫 화면 로딩',s:'약 70회 요청 · 약 13MB',tier:'',tags:['desk'],st:'on',
+ what:'데스크를 열면 그림이 나오기까지 최소 3~4초(추정)가 걸린다.',
+ secs:[
+  {h:'막히는 순서',b:[
+   {t:'flow',steps:[['피드 6개 전부','심볼 파일 1.2MB × 5'],['엔진 11축','페이지 순차'],['일치 검사',''],['시작 애니메이션','항상 2초'],['첫 차트','']]},
+   {t:'bars',items:[['심볼 피드 5개',6.1,'6.1MB'],['엔진 축 61회',6.7,'6.7MB'],['시장 피드',0.12,'0.12MB'],['JS',0.45,'0.45MB']],max:6.7},
+   {t:'p',v:'심볼 파일 1.2MB의 대부분은 1분봉 9일치(12,960봉)로 추정된다. 첫 화면에 필요한 건 그중 일부다.'}]},
+  {h:'1분마다 다시',b:[
+   {t:'p',v:'화면 전체를 다시 그린다. 관찰 화면이면 차트를 지우고 새로 만들며 이동평균 7개·EMA·VWAP·볼린저·시간대별 지지저항·패턴을 전부 다시 계산한다. 시간대별 지지저항은 이중 반복이라 데이터가 길수록 느려진다.'}]}
+ ],
+ raw:['ui/desk/src/data.js:188 (피드 대기)','ui/desk/src/desk.js:11, 1774 (2초), 1785 (전체 재그리기), 651 (mtfZones)','scripts/ops/crypto_desk_feed.py:146 (1분봉 9일)']},
+
+{id:'d-chart',lane:4,row:2,t:'관찰 차트·지표',s:'데스크가 직접 계산',tier:'',tags:['desk'],st:'on',
+ what:'차트 위 지표 약 20종을 브라우저에서 직접 계산한다. 엔진이 이미 만든 구간과 계산이 다르다.',
+ secs:[
+  {h:'문제',b:[
+   {t:'p',v:'엔진 지도와 데스크 지지저항이 다른 계산이라 서로 다른 선이 그려질 수 있다. 화면은 엔진의 읽기 전용 투영이어야 한다(정민님 10-12 “데스크=엔진”).'},
+   {t:'kv',rows:[['EMA 추세·시간대별 지지저항','데스크 계산 → 엔진 15분·1시간·4시간 구간으로 대체',''],['매물대·패턴·피벗·가격×OI 사분면','피드가 미리 계산',''],['갱신','차트 전체 재생성 → 마지막 봉만 갱신','']]}]}
+ ],
+ raw:['ui/desk/src/desk.js:640-651 (mtfZones), 1200 (EMA 추세)']},
+
+{id:'d-raw',lane:4,row:3,t:'자동매매·기록 탭',s:'코드 이름·해시가 그대로',tier:'',tags:['desk'],st:'on',
+ what:'번역표에 없는 값은 영문 코드가 그대로 화면에 나온다. 정민님이 말한 “컴퓨터 언어가 다 쳐 나오는” 곳이다.',
+ secs:[
+  {h:'그대로 나오는 것 (예)',b:[
+   {t:'kv',rows:[['기록 타임라인','“RUNTIME · engine v59 새 genesis…”','종류·사유·상태 원문'],['카드 상세','64자 해시 2개','카드 키·원장 참조'],['가격 기준','LAST_1M_CLOSE',''],['전략 화면','JSON 원문·조건 id',''],['해석 규칙 팝업','IC +0.029 · CI · 1σ당 8bps','연구 수식'],['시스템','킬 세대·원장 WAL·heartbeat N초 전','']]}]},
+  {h:'고치는 방법',b:[
+   {t:'flow',steps:[['코드→한국어 번역표 하나','전 화면 공용'],['번역 없으면 “기타”','원문 숨김'],['원문은 접어서','필요할 때만']]}]}
+ ],
+ raw:['ui/desk/src/desk.js:1651-1653, 1335, 1340, 1366-1392, 1432, 1472-1488, 1509, 1583-1588, 1175-1189','ui/desk/src/panels.js:90-93, 207, 226, 296']},
+
+{id:'d-research',lane:4,row:4,t:'연구 신호 표시',s:'TERDIEN·검증 신호 — 판단엔 안 씀',tier:'',tags:['desk','research'],st:'unk',
+ what:'연구 점수(TERDIEN)와 희소 신호 표식. 엔진 판단 경로와 연결되어 있지 않은 참고 표시다.',
+ secs:[
+  {h:'상태',b:[
+   {t:'kv',rows:[['TERDIEN 피드','10-22 03:51에서 멈춤','맥락 갱신 작업이 한 번도 안 돎'],['연구 점수 수치','폐기(10-25 검수)','DVOL 1시간 선행·체결 불가 거래'],['엔진 사용','없음','']]},
+   {t:'p',v:'표시를 유지하려면 “참고” 묶음으로 분리하고 엔진 카드와 섞지 않는다.'}]}
+ ],
+ raw:['scripts/ops/crypto_terdien.py → data/runtime_v3/deskfeed/terdien/','scripts/ops/crypto_signal_marks.py → deskfeed/signals/','pipeline/results/session_20261025_crypto_review.md §2']},
+
+{id:'d-fast',lane:4,row:5,t:'바로 뜨는 데스크',s:'제안 — 첫 화면 0.3MB 이하',tier:'',tags:['desk','plan'],st:'off',
+ badges:[['제안','acc']],
+ what:'첫 화면은 미리 만든 요약 묶음 하나만 받고, 이후는 바뀐 것만 받는다.',
+ secs:[
+  {h:'바꾸는 흐름',b:[
+   {t:'flow',steps:[['요약 묶음 1개','심볼당 20~40KB'],['바로 그리기','애니메이션 대기 0'],['WS로 변경분만','이미 있는 창구'],['무거운 칸은 열 때','옵션·청산·고래·백테스트']]},
+   {t:'bars',items:[['지금',13,'약 13MB'],['제안',0.25,'약 0.15~0.25MB','acc']],max:13}]},
+  {h:'요약 묶음에 담을 것',b:[
+   {t:'kv',rows:[['가격','현재가·변화율·4시간 180봉 스파크',''],['엔진 구간','위·아래 가까운 3개씩',''],['카드','열린 카드와 상태',''],['파생','펀딩·미결제·군중 현재값',''],['추세','엔진 추세 한 줄','']]},
+   {t:'p',v:'일치 검사는 서버가 세대를 고를 때 한 번만 한다. 화면은 계산하지 않고 그리기만 한다. 차트 봉은 관찰 화면에서 보는 시간대만 따로 받는다(1분봉은 최근 600봉).'}]},
+  {h:'지울 것 · 합칠 것',b:[
+   {t:'kv',rows:[['지움','해석 규칙 팝업, “판단에 안 씀” 칸, 사건·평가 원본, 해시 줄, 백테스트 원본 표, 빈 포지션 차트, 시스템 행 수·킬 세대, 실패 문자열 경고',''],['합침','추세 4곳 → 1곳 · 옵션·뉴스·일정·청산 각 2곳 → 1곳',''],['나눔','신호 칸: “봇이 쓰는 것” / “참고”','']]}]}
+ ],
+ raw:['감사 보고 §4·§5 (ac908bf6)']}
+];
+const DESK_EDGES = [['d-api','d-first','hot'],['d-first','d-chart','hot'],['d-chart','d-raw',''],['d-raw','d-research',''],['d-research','d-fast','dead']];
+
+/* 화면 골격 데이터 — 상태 띠·필터·표·4단 보고. */
+const MAP = {
+ asof:'실측 2026-10-25 03:00 KST · 엔진 코드 v63 기준',
+ lanes:['원천 (외부 API)','수집기','저장','매매 엔진','데스크'],
+ nodes:[...SRC_NODES,...COL_NODES,...STORE_NODES,...ENGINE_NODES,...DESK_NODES],
+ edges:[...FLOW_EDGES,...ENGINE_EDGES,...DESK_EDGES],
+ strip:[
+  {k:'자동매매 엔진',v:'꺼짐',n:'마지막 판단 10-13 22:38 · 배포본 v59'},
+  {k:'수집기',v:'켜짐 8 · 꺼짐 2',n:'맥락 갱신 고장 · 엔진 수집 정지'},
+  {k:'숨은 실패',v:'3건',n:'TERDIEN · 뉴스 분류 · 정비 거부 56'},
+  {k:'C: 여유',v:'105GB',n:'정책 시작 관문값 115GB 미만 · 실제 차단 여부 미확인'},
+  {k:'정리 대기',v:'63.6GB',acc:true,n:'Drive 6.3GB 사본 검증 완료'},
+  {k:'데스크 첫 화면',v:'약 13MB',n:'요청 약 70회 · 3~4초 추정'}
+ ],
+ filters:[
+  {tag:'broken',label:'고장·숨은 실패'},{tag:'waste',label:'쓸모없이 쌓임'},{tag:'temp',label:'일시 저장'},{tag:'perm',label:'영구 저장'},
+  {tag:'search',label:'검색식·점수'},{tag:'manage',label:'포지션 관리'},{tag:'desk',label:'데스크'}
+ ],
+ tables:{
+  't-collect':{cols:['수집기','상태','주기','어디에 쓰나','필요한가','문제'],rows:[
+   {node:'c-engine',cells:[{text:'엔진 자체 수집',dot:'off'},'꺼짐','연속','엔진 판단 · 테이프','필수(봇 켤 때)','원본 테이프가 안 지워짐']},
+   {node:'c-ctx',cells:[{text:'맥락 갱신',dot:'off'},{pill:'고장',cls:'warn'},'6시간','레이크 · DVOL · 심리 · CFTC','필수','12회 모두 건너뜀 → 레이크 10-20 정지']},
+   {node:'c-macro',cells:[{text:'매크로 갱신',dot:'on'},'켜짐','매시','엔진 이벤트 창 · 데스크','필수','—']},
+   {node:'c-maint',cells:[{text:'정비',dot:'on'},'켜짐','매일 05:07','봉인 · 정리 · 워터마크','필수','거부 56건이 성공으로 묻힘']},
+   {node:'c-feed',cells:[{text:'데스크 피드',dot:'on'},'켜짐','5분','데스크','데스크 쓸 때만','TERDIEN 100회 연속 실패 숨김']},
+   {node:'c-book',cells:[{text:'호가 릴레이',dot:'on'},'켜짐','0.45초','데스크 오더북','파일 불필요','서버 WS 중계로 대체 가능']},
+   {node:'c-liq',cells:[{text:'청산 릴레이',dot:'on'},'켜짐','5초','데스크 청산 띠','24시간 링만','—']},
+   {node:'c-side',cells:[{text:'데스크 곁가지',dot:'on'},'켜짐','15 · 60분','신호 · 예측 · 고래 · 뉴스','캐시 필요','뉴스 분류 0/60']},
+   {node:'c-bt',cells:[{text:'백테스트 실행기',dot:'on'},'켜짐','매분','데스크 백테스트 요청','요청 시에만','하루 1,440회 · 실행 기록 비대']},
+   {node:'c-keep',cells:[{text:'생존 확인 2종',dot:'on'},'켜짐','5분','엔진 · 데스크 생존 확인','필요','시각이 맥락 갱신과 겹침']}
+  ]},
+  't-store':{cols:['저장소','성격','크기','언제 지워지나','상한','문제'],num:[2],rows:[
+   {node:'s-mem',cells:['메모리 (상위 봉 · 지도 · 카드)','메모리','디스크 0','재기동 때 다시 만듦','—','—']},
+   {node:'s-tape',cells:['원본 테이프','일시',  '하루 약 1.5GB','설계: 봉인 + 1일 → 실제: 안 지워짐','9GB','봇 켜면 약 6일에 신규 진입 0']},
+   {node:'s-seal',cells:['봉인 테이프','일시','132MB / 35시간','30일','9GB(원본과 공유)','—']},
+   {node:'s-ledger',cells:['원장','영구','4.7MB','지우지 않음','1GB 경보','—']},
+   {node:'s-ckpt',cells:['체크포인트','일시','37MB × 2 + 112MB','최신 2개만 유지','—','—']},
+   {node:'s-read',cells:['읽기 모델','일시','5.6MB','2세대 덮어씀','50MB','엔진 꺼져도 “준비됨”으로 표시']},
+   {node:'s-lake',cells:['레이크','영구','약 1.7GB','지우지 않음','10GB','10-20 정지']},
+   {node:'s-ctx',cells:['맥락 JSON','영구','약 130MB(합산 추정)','지우지 않음','10GB(레이크와 공유)','통째 재기록 JSON 82MB']},
+   {node:'s-feed',cells:['데스크 피드 파일','일시','8MB','덮어씀','—','—']},
+   {node:'s-legacy',cells:['퇴역 보관물','보관','63.6GB','Drive 사본 후 승인 시 삭제','정책 행 없음','아무도 안 읽음']},
+   {node:'s-runs',cells:['커맨더 실행 기록','기록','36MB','지우지 않음','없음','하루 0.7MB 무한 증가']}
+  ]},
+  't-decide':{cols:['단계','무엇을 보나','결정','핵심 수치'],rows:[
+   {node:'e-scan',cells:['검색식','고정 4종목 × 구간까지 거리','장전 / 해제','ATR 1.5배 안 = 장전']},
+   {node:'e-card',cells:['1차 필터 · 카드','생성 조건 8개','카드 2장(짝) 생성','여지 0.8 / 1.0 / 1.2R']},
+   {node:'e-trig',cells:['발화','5분 꼬리 · 1분 스윕 · 15분 돌파','정찰 지정가','사다리 30 / 30 / 40']},
+   {node:'e-score',cells:['점수 · 등급','특성 15종 + 지표 2종','거부 / 하 / 중 / 상 / 최상','×0.5 · ×1 · ×2 · ×3']},
+   {node:'e-gate',cells:['관문','중복 · 금지 레벨 · 이벤트 · 킬','통과 / 차단','같은 종목·방향 1개']},
+   {node:'e-size',cells:['비중','평가금 · 정렬 · 등급 · 무효화 거리','수량 · 레버리지','위험 1% · 최대 10배']},
+   {node:'e-manage',cells:['관리','종가 손절 · 비상 손절 · 목표','익절 · 러너 · 불타기','러너 60 / 40 / 0%']},
+   {node:'e-exit',cells:['청산','비상 · 논지 붕괴 · 익절','전량 / 몫만큼','15분 이탈만으론 청산 안 함']}
+  ]}
+ },
+ report:[
+  {h:'현황',items:[
+   '<b>엔진 꺼짐.</b> 마지막 판단 10-13 22:38. 배포본 v59, 다음 배포 대상 v63(관문 통과·미배포), v64는 작업 중.',
+   '<b>켜진 수집기 8개 중 엔진 판단에 쓰이는 건 매크로(경제 일정) 하나</b>, 나머지는 데스크·정비용이다. 엔진에 필요한 맥락 갱신은 한 번도 안 돌았다.',
+   '<b>숨은 실패 3건</b>: TERDIEN(sklearn 없음) · 뉴스 분류 0/60 · 정비 거부 56. 셋 다 “성공”으로 끝나 아무 경보가 없었다.',
+   '<b>디스크</b> C: 여유 105GB로 정책의 시작 관문값(115GB)보다 적다(코드가 실제로 막는지는 미확인). 10-23에 한 번 꽉 찼다.',
+   '<b>데스크</b>는 첫 화면에 약 70회·13MB를 받고 11축 일치 검사 뒤에야 그린다.']},
+  {h:'지울 것',items:[
+   '<b>퇴역 보관물 63.6GB</b> — Drive 사본(6.3GB) 해시 검증 끝. Drive 업로드 확인 뒤 승인하면 로컬 삭제.',
+   '<b>백테스트 실행기 매분 실행</b> → 요청 시 실행.',
+   '<b>데스크 원문 노출</b>: 해시 · 코드 이름 · 연구 수식 · “판단에 안 씀” 칸 · 빈 칸 · 2초 시작 연출.',
+   '<b>데스크 11축 일치 검사</b>와 1분 전체 재요청 → 서버가 한 번만.',
+   '<b>데스크 자체 지표 계산</b>(지지저항·EMA 추세) → 엔진 구간 그대로.',
+   '옛 교차 거래소 v1 36MB · 퇴역 sqlite 122MB · 옛 로그 330MB(확인 후).']},
+  {h:'추가할 것',items:[
+   '<b>원본 테이프 자동 퇴역</b>: 봉인 확인 + 1일 유예 + 콜드 증명. 봇 켜기 전 필수.',
+   '<b>맥락 갱신 시각 충돌 해소</b> + 잡 상태판(마지막 성공 · 지연 · 연속 건너뜀) + 하위 단계 실패 집계.',
+   '<b>정책에 없는 저장 경로 등록</b>(보관물 · 수명 기록 · 텍스트 · 로그) + 실행 기록 회전.',
+   '<b>바로 뜨는 데스크</b>: 요약 묶음 · WS 변경분 · 압축 · 무거운 칸은 열 때.',
+   '<b>읽기 모델 나이 판정</b>(오래됨 표시) · 합산 미결제 JSON → parquet.',
+   '<b>집중관리 정의</b>는 지금 코드에 없다 — 기준을 문헌 조사로 제안할지 정민님 결정.']},
+  {h:'최종 목표',items:[
+   '<b>수집</b>: 봇 OFF면 맥락·매크로·정비 3개만 상시, 데스크용은 데스크를 열 때만. 봇 ON이면 엔진 자체 수집. 전부 한 화면에 켜짐 / 꺼짐 / 마지막 성공.',
+   '<b>저장</b>: 모든 경로에 소유자 · 기간 · 상한. 원본은 봉인 확인 뒤 자동 퇴역, 거래 증거만 영구.',
+   '<b>엔진</b>: 관문 통과한 최신판 하나로 배포. 버전마다 새 시작본을 만들지 않고 이어서 재개.',
+   '<b>데스크</b>: 첫 화면 1초 안(목표). 엔진의 읽기 전용 투영, 해석된 한국어만, 원자료는 접기.']}
+ ]
+};
+MAP.tables['t-desk']={cols:['항목','지금','바꾸면'],rows:[
+ {node:'d-first',cells:['첫 화면 받는 양','요청 약 70회 · 약 13MB','요약 묶음 1개 · 약 0.15~0.25MB']},
+ {node:'d-api',cells:['그리기 전 대기','11축 일치 검사 + 최대 3회 재요청','서버가 세대를 고를 때 한 번']},
+ {node:'d-first',cells:['시작 연출','항상 2초','데이터가 늦을 때만']},
+ {node:'d-api',cells:['갱신','1분마다 전부 다시 받기','WS로 바뀐 것만(이미 구현됨)']},
+ {node:'d-chart',cells:['지표 계산','브라우저가 약 20종 직접','엔진 구간 그대로 · 피드가 미리 계산']},
+ {node:'d-chart',cells:['차트 갱신','지우고 새로 만들기','마지막 봉만 갱신']},
+ {node:'d-raw',cells:['문구','코드 이름 · 해시 · 연구 수식','한국어 번역표 하나 · 원문은 접기']},
+ {node:'d-api',cells:['서버 응답','압축 없음 · 빈 칸까지 전송','압축 · 빈 칸 제거 · 정적 파일 캐시']}
+]};
+MAP.strip[0].n+=' · 엔진 칸은 꺼진 상태로 표시';
+
+</script>
+<script>
+/* ── 렌더러 ── 데이터는 위 MAP 블록 하나가 소유한다 ── */
+(function(){
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $ = (s,r=document)=>r.querySelector(s);
+const el = (tag,attrs={},kids=[])=>{const e=document.createElement(tag);for(const[k,v]of Object.entries(attrs)){if(k==='html')e.innerHTML=v;else if(k==='text')e.textContent=v;else e.setAttribute(k,v);}for(const c of [].concat(kids))if(c!=null)e.append(c);return e;};
+const NS='http://www.w3.org/2000/svg';
+const sv=(tag,attrs={})=>{const e=document.createElementNS(NS,tag);for(const[k,v]of Object.entries(attrs))e.setAttribute(k,v);return e;};
+const ST_LABEL={on:'켜짐',off:'꺼짐',unk:'미확인',idle:'평소 꺼짐(정상)'};
+const byId=Object.fromEntries(MAP.nodes.map(n=>[n.id,n]));
+
+/* 상태 띠 */
+const strip=$('#strip');
+for(const s of MAP.strip){strip.append(el('div',{},[el('div',{class:'k',text:s.k}),el('div',{class:'v'+(s.acc?' acc':''),text:s.v}),s.n?el('div',{class:'n',text:s.n}):null]));}
+$('#asof').textContent=MAP.asof;
+
+/* 캔버스 */
+const W=1600, laneW=W/MAP.lanes.length, NW=laneW-48, NH=56, TOP=64, GAP=16;
+const rows=Math.max(...MAP.nodes.map(n=>n.row))+1;
+const H=TOP+rows*(NH+GAP)+24;
+const svg=sv('svg',{viewBox:`0 0 ${W} ${H}`,role:'img','aria-label':'파이프라인 전체 흐름'});
+MAP.lanes.forEach((l,i)=>{
+  const x=i*laneW;
+  if(i>0)svg.append(sv('line',{x1:x,y1:16,x2:x,y2:H-16,class:'lane-sep'}));
+  const t=sv('text',{x:x+24,y:38,class:'lane-h'});t.textContent=l;svg.append(t);
+});
+const pos=n=>({x:n.lane*laneW+24,y:TOP+n.row*(NH+GAP)});
+const edgeLayer=sv('g'),pulseLayer=sv('g'),nodeLayer=sv('g');
+svg.append(edgeLayer,pulseLayer,nodeLayer);
+MAP.edges.forEach(([a,b,kind],i)=>{
+  const A=byId[a],B=byId[b];if(!A||!B)return;
+  const pa=pos(A),pb=pos(B);
+  let d;
+  if(A.lane===B.lane&&Math.abs(B.row-A.row)===1){const x=pa.x+NW/2,y1=B.row>A.row?pa.y+NH:pa.y,y2=B.row>A.row?pb.y:pb.y+NH;d=`M${x},${y1} L${x},${y2}`;}
+  else if(A.lane===B.lane){const x=pa.x+NW,y1=pa.y+NH/2,y2=pb.y+NH/2;d=`M${x},${y1} C${x+28},${y1} ${x+28},${y2} ${x},${y2}`;}
+  else if(B.lane>A.lane){const x1=pa.x+NW,y1=pa.y+NH/2,x2=pb.x,y2=pb.y+NH/2,mx=(x1+x2)/2;d=`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;}
+  else{const x1=pa.x,y1=pa.y+NH/2,x2=pb.x+NW,y2=pb.y+NH/2,mx=(x1+x2)/2;d=`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;}
+  const skip=Math.abs(B.lane-A.lane)>1;
+  const p=sv('path',{d,class:'edge'+(kind==='hot'?' hot':kind==='dead'?' dead':'')+(skip?' skip':''),id:'e'+i,'data-a':a,'data-b':b});
+  edgeLayer.append(p);
+  if(kind==='hot'&&!skip&&!REDUCED){
+    const c=sv('circle',{r:3,class:'pulse'});
+    const m=sv('animateMotion',{dur:(7+(i%5))+'s',repeatCount:'indefinite',begin:(i%7)*0.9+'s',keyPoints:'0;1',keyTimes:'0;1',calcMode:'spline',keySplines:'.25 1 .5 1'});
+    const mp=sv('mpath');mp.setAttributeNS('http://www.w3.org/1999/xlink','href','#e'+i);mp.setAttribute('href','#e'+i);
+    m.append(mp);c.append(m);pulseLayer.append(c);
+  }
+});
+MAP.nodes.forEach(n=>{
+  const {x,y}=pos(n);
+  const g=sv('g',{class:'node',tabindex:'0',role:'button','aria-label':n.t+' — 자세히','data-id':n.id,'data-tags':(n.tags||[]).join(' ')});
+  g.append(sv('rect',{x,y,width:NW,height:NH,rx:8,class:'box'}));
+  const st=n.st||'on';
+  g.append(sv('circle',{cx:x+16,cy:y+20,r:4,class:'st-'+st}));
+  const t=sv('text',{x:x+30,y:y+25,class:'t'});t.textContent=n.t;g.append(t);
+  if(n.s){const s=sv('text',{x:x+16,y:y+45,class:'s'});s.textContent=n.s;g.append(s);}
+  if(n.tier){const tr=sv('text',{x:x+NW-12,y:y+25,class:'tier','text-anchor':'end'});tr.textContent=n.tier;g.append(tr);}
+  g.addEventListener('click',()=>openPop(n.id));
+  g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openPop(n.id);}});
+  g.addEventListener('mouseenter',()=>focusNode(n.id));
+  g.addEventListener('mouseleave',()=>focusNode(null));
+  nodeLayer.append(g);
+});
+$('#canvas').prepend(svg);
+function focusNode(id){
+  const keep=new Set(id?[id]:[]);
+  if(id)MAP.edges.forEach(([a,b])=>{if(a===id)keep.add(b);if(b===id)keep.add(a);});
+  nodeLayer.querySelectorAll('g.node').forEach(g=>g.classList.toggle('dim',!!id&&!keep.has(g.dataset.id)&&!activeFilter));
+  edgeLayer.querySelectorAll('path.edge').forEach(p=>p.classList.toggle('show',!!id&&(p.dataset.a===id||p.dataset.b===id)));
+}
+/* 필터 */
+let activeFilter=null;
+const fbar=$('#filters');
+MAP.filters.forEach(f=>{
+  const b=el('button',{type:'button','aria-pressed':'false',text:f.label});
+  b.addEventListener('click',()=>{
+    activeFilter=activeFilter===f.tag?null:f.tag;
+    fbar.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b&&!!activeFilter)));
+    nodeLayer.querySelectorAll('g.node').forEach(g=>g.classList.toggle('dim',!!activeFilter&&!g.dataset.tags.split(' ').includes(activeFilter)));
   });
-  document.querySelectorAll(".fam-block").forEach(block=>{
-    const any=[...block.querySelectorAll(".w-detail")].some(el=>el.style.display!=="none");
-    block.style.display = any ? "" : "none";
+  fbar.append(b);
+});
+/* 모바일 목록 */
+const ml=$('#mlist');
+MAP.lanes.forEach((l,i)=>{
+  ml.append(el('h3',{text:l}));
+  MAP.nodes.filter(n=>n.lane===i).sort((a,b)=>a.row-b.row).forEach(n=>{
+    const b=el('button',{type:'button'},[el('span',{class:'dot '+(n.st||'on')}),el('span',{text:n.t}),el('small',{text:n.tier||''})]);
+    b.addEventListener('click',()=>openPop(n.id));ml.append(b);
   });
 });
+
+/* 표 */
+function renderTable(host,spec){
+  const t=el('table',{class:'tbl'});
+  t.append(el('thead',{},el('tr',{},spec.cols.map(c=>el('th',{text:c})))));
+  const tb=el('tbody');
+  spec.rows.forEach(r=>{
+    const tr=el('tr',{class:r.node?'click':''});
+    r.cells.forEach((c,i)=>{
+      const td=el('td',{class:(spec.num||[]).includes(i)?'num':''});
+      if(typeof c==='object'&&c!==null){
+        if(c.dot)td.append(el('span',{class:'dot '+c.dot,style:'margin-right:8px'}));
+        if(c.pill)td.append(el('span',{class:'pill '+(c.cls||''),text:c.pill}));
+        if(c.text)td.append(document.createTextNode((c.pill||c.dot?' ':'')+c.text));
+      }else td.textContent=c;
+      tr.append(td);
+    });
+    if(r.node){tr.tabIndex=0;tr.addEventListener('click',()=>openPop(r.node));tr.addEventListener('keydown',e=>{if(e.key==='Enter')openPop(r.node);});}
+    tb.append(tr);
+  });
+  t.append(tb);host.append(el('div',{class:'tblwrap'},t));
+}
+for(const [hostId,spec] of Object.entries(MAP.tables))renderTable($('#'+hostId),spec);
+
+/* 4단 보고 */
+const four=$('#four');
+MAP.report.forEach(col=>{
+  const ol=el('ol');
+  col.items.forEach(it=>ol.append(el('li',{html:it})));
+  four.append(el('div',{},[el('h3',{text:col.h}),ol]));
+});
+
+/* 팝업 */
+const dlg=$('#pop');
+const order=MAP.nodes.map(n=>n.id);
+let curId=null;
+function block(b){
+  switch(b.t){
+    case 'p': return el('p',{html:b.v});
+    case 'flow':{
+      const f=el('div',{class:'flow'});
+      b.steps.forEach((s,i)=>{
+        if(i)f.append(el('div',{class:'ar','aria-hidden':'true',text:'→'}));
+        f.append(el('div',{class:'st'},[el('div',{class:'h',text:s[0]}),s[1]?el('div',{class:'d',text:s[1]}):null]));
+      });
+      return f;}
+    case 'bars':{
+      const g=el('div',{class:'bars'+(b.zero?' zero':'')});
+      const mx=b.max||Math.max(...b.items.map(i=>Math.abs(i[1])));
+      b.items.forEach(([l,v,txt,cls])=>{
+        const fill=el('div',{class:'fill '+(cls||(b.zero?(v<0?'neg':'pos'):''))});
+        const frac=Math.abs(v)/mx;
+        if(b.zero){fill.style.width=(frac*50)+'%';if(v<0){fill.style.right='50%';fill.style.transformOrigin='right';}else fill.style.left='50%';}
+        else{fill.style.left='0';fill.style.width=(frac*100)+'%';}
+        g.append(el('div',{class:'l',text:l}),el('div',{class:'track'},fill),el('div',{class:'v',text:txt??String(v)}));
+      });
+      return g;}
+    case 'tl':{
+      const w=el('div',{class:'tl'});
+      b.rows.forEach(([l,segs])=>{
+        const bar=el('div',{class:'bar'});
+        segs.forEach(([txt,flex,cls])=>bar.append(el('div',{class:'seg '+cls,style:`flex:${flex}`,title:txt,text:txt})));
+        w.append(el('div',{class:'row'},[el('div',{class:'l',text:l}),bar]));
+      });
+      return w;}
+    case 'kv':{
+      const g=el('div',{class:'kv'});
+      b.rows.forEach(([k,v,j])=>g.append(el('div',{class:'k',text:k}),el('div',{class:'v',html:v}),el('div',{class:'j',html:j||''})));
+      return g;}
+    case 'f':{
+      const g=el('div',{class:'formula'});
+      b.parts.forEach(p=>{
+        if(typeof p==='string')g.append(el('span',{class:'op',text:p}));
+        else g.append(el('span',{class:'term'+(p[2]?' acc':'')},[document.createTextNode(p[0]),p[1]?el('small',{text:p[1]}):null]));
+      });
+      return g;}
+    case 'table':{const h=el('div');renderTable(h,b);return h;}
+  }
+  return null;
+}
+function openPop(id){
+  const n=byId[id];if(!n)return;curId=id;
+  $('#pop-title').textContent=n.t;
+  $('#pop-sub').textContent=n.what||n.s||'';
+  const badges=$('#pop-badges');badges.innerHTML='';
+  badges.append(el('span',{class:'pill '+((n.st||'on')==='on'?'acc':''),text:ST_LABEL[n.st||'on']}));
+  if(n.tier)badges.append(el('span',{class:'pill',text:n.tier}));
+  (n.badges||[]).forEach(b=>badges.append(el('span',{class:'pill '+(b[1]||''),text:b[0]})));
+  const toc=$('#pop-toc'),ct=$('#pop-content');toc.innerHTML='';ct.innerHTML='';
+  (n.secs||[]).forEach((s,i)=>{
+    const sid='ps'+i;
+    const a=el('a',{href:'#'+sid,text:s.h});a.addEventListener('click',e=>{e.preventDefault();$('#'+sid).scrollIntoView({behavior:REDUCED?'auto':'smooth',block:'start'});});
+    toc.append(a);
+    const sec=el('div',{class:'sec',id:sid},[el('h3',{text:s.h})]);
+    s.b.forEach(b=>{const x=block(b);if(x)sec.append(x);});
+    ct.append(sec);
+  });
+  if(n.raw&&n.raw.length){
+    const d=el('details',{class:'raw'},[el('summary',{text:'원자료 — 파일·코드 위치'}),el('ul',{},n.raw.map(r=>el('li',{text:r})))]);
+    ct.append(d);
+  }
+  if(!dlg.open)dlg.showModal();
+  ct.scrollTop=0;
+  history.replaceState(null,'','#'+id);
+  animateIn(ct);
+  const secs=[...ct.querySelectorAll('.sec')],links=[...toc.querySelectorAll('a')];
+  ct.onscroll=()=>{let k=0;secs.forEach((s,i)=>{if(s.offsetTop-ct.offsetTop<=ct.scrollTop+40)k=i;});links.forEach((l,i)=>l.classList.toggle('on',i===k));};
+  ct.onscroll();
+}
+function animateIn(ct){
+  ct.querySelectorAll('.bars .fill').forEach(f=>{if(REDUCED){f.style.transform='scaleX(1)';return;}f.style.transform='scaleX(0)';requestAnimationFrame(()=>requestAnimationFrame(()=>f.style.transform='scaleX(1)'));});
+  ct.querySelectorAll('.flow').forEach(f=>{
+    const st=[...f.querySelectorAll('.st')];
+    if(REDUCED){st.forEach(s=>s.classList.add('lit'));return;}
+    st.forEach((s,i)=>setTimeout(()=>{st.forEach(x=>x.classList.remove('cur'));s.classList.add('lit','cur');if(i===st.length-1)setTimeout(()=>s.classList.remove('cur'),900);},180+i*260));
+  });
+}
+$('#pop-x').addEventListener('click',()=>dlg.close());
+dlg.addEventListener('click',e=>{if(e.target===dlg)dlg.close();});
+dlg.addEventListener('close',()=>history.replaceState(null,'',location.pathname));
+$('#pop-prev').addEventListener('click',()=>{const i=order.indexOf(curId);openPop(order[(i-1+order.length)%order.length]);});
+$('#pop-next').addEventListener('click',()=>{const i=order.indexOf(curId);openPop(order[(i+1)%order.length]);});
+if(location.hash&&byId[location.hash.slice(1)])openPop(location.hash.slice(1));
+})();
 </script>
 </body>
 </html>

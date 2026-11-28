@@ -5,7 +5,7 @@ import path from 'node:path'
 const schemaRoot = fileURLToPath(new URL('../../../rust/crypto-domain/schemas/readmodel/', import.meta.url))
 const target = fileURLToPath(new URL('../src/lib/readmodel.generated.ts', import.meta.url))
 const files = (await readdir(schemaRoot)).filter(name => name.endsWith('.v1.json')).sort()
-if (files.length !== 12) throw new Error('readmodel contract must contain 12 axis schemas')
+if (files.length !== 13) throw new Error('readmodel contract must contain 13 axis schemas')
 const output = ['// Generated from crypto-domain schemas; edit the schema and regenerate.', '']
 const names = []
 for (const filename of files) {

@@ -124,7 +124,7 @@ def _duck(sym, kind):
                 from read_parquet('{root}/{sym}/funding_1m/year=202[1-6]/*/*.parquet')
                 qualify row_number() over (partition by funding_time order by revision desc)=1 order by 1"""
     else:
-        q = f"""select epoch_us(available_at)::BIGINT a, sum_open_interest_e8/1e8 v
+        q = f"""select epoch_us(available_at)::BIGINT a, {E.real_sql("sum_open_interest_e8")} v
                 from read_parquet('{root}/{sym}/open_interest_hist_1m/year=202[1-6]/*/*.parquet')
                 qualify row_number() over (partition by open_time order by revision desc)=1 order by 1"""
     return duckdb.connect().execute(q).fetchnumpy()
@@ -340,21 +340,28 @@ def half_year_table(rows_base, rows_smr, rows26_base, rows26_smr):
 
 def block_bootstrap(rows_base, rows_smr, variants, n=BOOT_N, seed=SEED):
     """분기 블록 재표본 — 같은 블록 뽑기로 모든 구성(기준·SMR 변형)을 짝지어 비교.
-    variants: [(이름, rows, k)]"""
+    variants: [(이름, rows, k)]
+    j번째로 뽑힌 블록은 j번째 자리(q0 + j·91일)로 시각을 옮겨 이어 붙인다 — 원래 시각에 되돌려 넣으면 두 번 뽑힌 블록이
+    동시 포지션이 된다(2026-10-25 검수 S1-5, portfolio_eval.block_bootstrap 과 같은 수정)."""
     rng = np.random.default_rng(seed)
     idx = np.array([r["t"] for r in rows_base])
     q0 = US("2023-02-01")
+    span = 91 * DAY
     blocks = []
     for k in range(8):
-        a = q0 + k * 91 * DAY
-        blocks.append(np.nonzero((idx >= a) & (idx < a + 91 * DAY))[0])
-    blocks = [b for b in blocks if len(b)]
+        a = q0 + k * span
+        sel = np.nonzero((idx >= a) & (idx < a + span))[0]
+        if len(sel):
+            blocks.append((a, sel))
     res = {name: [] for name, _, _ in variants}
     for _ in range(n):
         pick = rng.integers(0, len(blocks), len(blocks))
-        sel = np.concatenate([blocks[p] for p in pick])
         for name, rows, k in variants:
-            r = [rows[i] for i in sel]
+            r = []
+            for j, p in enumerate(pick):
+                a, sel = blocks[p]
+                dt = q0 + j * span - a
+                r += [dict(rows[i], t=rows[i]["t"] + dt, t_exit=rows[i]["t_exit"] + dt) for i in sel]
             e, _, _, _ = sim_rows(r, {a: b * k for a, b in RISK_BASE.items()})
             res[name].append((e - 1) * 100)
     out = {}

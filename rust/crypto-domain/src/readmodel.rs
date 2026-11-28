@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub const AXES: [&str; 12] = [
+pub const AXES: [&str; 13] = [
     "assets",
     "map",
     "derivs",
@@ -15,6 +15,7 @@ pub const AXES: [&str; 12] = [
     "replay",
     "capability",
     "health",
+    "breakout",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +72,7 @@ pub fn columns(axis: &str) -> Option<&'static [Column]> {
         "replay" => REPLAY,
         "capability" => CAPABILITY,
         "health" => HEALTH,
+        "breakout" => BREAKOUT,
         _ => return None,
     })
 }
@@ -398,6 +400,50 @@ const CAPITAL: &[Column] = &[
     text("short_exposure_e16"),
     text("net_exposure_e16"),
     text("gross_exposure_e16"),
+];
+/// TERDIEN V3 breakout lane (session 20261026 §40): `kind` = ORDER (waiting stop-buy) | OPEN |
+/// CLOSED (the last closed trades the decision state keeps) | SUMMARY (closed trades since the
+/// lane started). Prices e8, money e16, R and rates e8, all decimal strings; `path` and
+/// `add_points` are JSON `[[minute_us, px_e8], …]` text.
+const BREAKOUT: &[Column] = &[
+    text("key"),
+    text("kind"),
+    text("symbol"),
+    text("id"),
+    text("status"),
+    integer("t_box_us"),
+    integer("box_t0_us"),
+    text("box_hi_e8"),
+    text("box_lo_e8"),
+    text("trigger_e8"),
+    text("cancel_e8"),
+    text("stop_e8"),
+    text("line_e8"),
+    text("entry_e8"),
+    text("exit_e8"),
+    text("mark_e8"),
+    text("why"),
+    unsigned("adds"),
+    text("qty_e8"),
+    text("realized_e16"),
+    text("fees_e16"),
+    text("risk_money_e16"),
+    text("r_e8"),
+    text("research_r_e8"),
+    text("risk_e8"),
+    integer("btc_t1"),
+    integer("t_fill_us"),
+    integer("t_exit_us"),
+    integer("t_expire_us"),
+    boolean("breakeven"),
+    text("path"),
+    text("add_points"),
+    integer("started_at_us"),
+    unsigned("trades"),
+    unsigned("wins"),
+    text("avg_r_e8"),
+    text("t_stat_e8"),
+    text("equity_e16"),
 ];
 const ORDERS: &[Column] = &[
     text("key"),

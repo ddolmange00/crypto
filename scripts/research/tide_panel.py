@@ -93,7 +93,7 @@ def _duck(sym, kind):
                 from read_parquet('{root}/{sym}/funding_1m/year=202[1-6]/*/*.parquet')
                 qualify row_number() over (partition by funding_time order by revision desc)=1 order by 1"""
     else:
-        q = f"""select epoch_us(available_at)::BIGINT a, sum_open_interest_e8/1e8 v
+        q = f"""select epoch_us(available_at)::BIGINT a, {E.real_sql("sum_open_interest_e8")} v
                 from read_parquet('{root}/{sym}/open_interest_hist_1m/year=202[1-6]/*/*.parquet')
                 qualify row_number() over (partition by open_time order by revision desc)=1 order by 1"""
     return duckdb.connect().execute(q).fetchnumpy()
@@ -101,7 +101,7 @@ def _duck(sym, kind):
 
 def dvol_series():
     dv = F.load_json_rows(os.path.join(LAKE, "options", "dvol_btc.v1.json"))
-    return F.series(dv, "at_us", "close_e8")
+    return F.dvol_series(dv)
 
 
 def cftc_series(sym):

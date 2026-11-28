@@ -51,6 +51,8 @@ pub enum DurableTransitionKind {
     ManageIntent,
     CampaignOpened,
     CampaignClosed,
+    /// TERDIEN V3 breakout lane event (session 20261026 §40; `crypto-runtime` kernel::breakout).
+    BreakoutLane,
     CapabilityDegraded,
     CapabilityRecovered,
     AuthorityChanged,

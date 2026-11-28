@@ -309,6 +309,8 @@ pub struct DecisionState {
     pub arbitration_refused: BTreeMap<CardId, Ts>,
     /// D-58 ② broken-level bans (`super::level_ban`; empty while `entry.broken_level_ban` is off).
     pub level_bans: super::level_ban::LevelBanBook,
+    /// TERDIEN V3 breakout lane (`super::breakout`); `None` until its first step primes it.
+    pub breakout: Option<super::breakout::BreakoutBook>,
     pub(crate) funding_releases:
         BTreeMap<CampaignId, super::funding::release::VerifiedFundingInterval>,
     pub last_decision_at: Option<Ts>,
@@ -343,6 +345,7 @@ impl DecisionState {
             pending_carry: BTreeMap::new(),
             arbitration_refused: BTreeMap::new(),
             level_bans: super::level_ban::LevelBanBook::default(),
+            breakout: None,
             funding_releases: BTreeMap::new(),
             last_decision_at: None,
         }
@@ -513,6 +516,7 @@ impl DecisionState {
             pending_carry: self.pending_carry.clone(),
             arbitration_refused: self.arbitration_refused.clone(),
             level_bans: self.level_bans.capture_snapshot(),
+            breakout_digest: self.breakout.as_ref().map(debug_digest),
             funding_releases_digest: (!self.funding_releases.is_empty())
                 .then(|| debug_digest(&self.funding_releases)),
         }
@@ -614,6 +618,9 @@ pub struct DecisionSummary {
     pub level_bans: Vec<(super::level_ban::LevelBanKey, super::level_ban::LevelBan)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub funding_releases_digest: Option<String>,
+    /// Breakout lane state (`Debug` digest); absent before the lane primes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakout_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

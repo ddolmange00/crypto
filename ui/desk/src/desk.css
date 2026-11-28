@@ -119,7 +119,9 @@ table.t { border-collapse: collapse; width: 100%; font-size: 13.5px; }
 .seg { display: inline-flex; gap: 2px; border: 1px solid var(--line2); border-radius: 6px; padding: 2px; flex-wrap: wrap; }
 .seg button { border: 0; background: transparent; border-radius: 4px; padding: 3px 10px; font-size: 12.5px; color: var(--ink2); transition: background 160ms var(--ease), color 160ms var(--ease); }
 .seg button[aria-pressed="true"] { background: var(--s3); color: var(--ink); }
-.gate { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; align-items: baseline; }
+.gate { display: grid; grid-template-columns: 22px max-content minmax(0, 1fr); gap: 8px 16px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; align-items: baseline; }
+.gate > :last-child { text-align: right; }
+#perfBox { min-width: 0; }  /* 안의 표가 좁은 화면에서 칸 폭을 밀어내지 않게(표는 .tbl-wrap 안에서 가로 스크롤) */  /* 값이 길면 값 칸에서 줄바꿈 — 이름 칸이 한 글자 폭으로 눌리지 않게 */
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 13px; } .kv dt { color: var(--ink3); } .kv dd { margin: 0; text-align: right; }
 
 .symtabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
@@ -439,3 +441,33 @@ html:not([data-ov-open]) .pp .ovs .ov[aria-pressed="false"] { display: flex; }
 .iconbtn.eye[aria-pressed="true"] { color: var(--ink); }
 .sigrow .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 2px; }
 .btn.ghost:disabled { opacity: 0.3; cursor: default; }
+/* 2026-10-26 모바일(≤700px, 정민님 "사이드바를 상단으로 · 차트 잘 보이게 · 정보 접근 쉽게"): 메뉴 = 상단 가로 탭(이름 표시) ·
+   상태 줄·심볼·봉·겹쳐 보기 = 각 한 줄 가로 스크롤 · 차트 = 화면 높이 기준 · 도구 = 차트 아래 가로 탭 + 전폭 패널 (Hyperliquid·TradingView 모바일 배치) */
+@media (max-width: 700px) {
+  .top { height: 44px; padding: 0 10px; gap: 8px; } .top .mtape { height: 44px; } .top .tr { gap: 2px; } .top .badge { padding: 0 6px; }
+  .gbar { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; min-height: 30px; padding: 4px 10px; gap: 16px; font-size: 12.5px; }
+  .shell { flex-direction: column; min-height: 0; }
+  .rail { position: sticky; top: 44px; flex: none; height: auto; width: 100%; flex-direction: row; gap: 2px; padding: 4px 6px; border-right: 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; align-self: stretch; }
+  .rail::-webkit-scrollbar { display: none; }
+  .rail .mi { flex: none; width: auto; height: 34px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; }
+  .rail .mi svg { width: 16px; height: 16px; }
+  .rail .tip { display: inline; position: static; opacity: 1; transform: none; height: auto; padding: 0; background: none; box-shadow: none; font-size: 13px; color: inherit; transition: none; }
+  .rail .tip .k { display: none; }
+  .page { padding: 8px 8px 48px; }
+  #pg-obs .symbar { position: relative; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 12px; padding-bottom: 6px; white-space: nowrap; }  /* 숨김 글자(.sr, absolute)가 스크롤 상자 밖으로 새어 페이지 폭을 넓히지 않게 */
+  #pg-obs .symbar::-webkit-scrollbar, #pg-obs .tool::-webkit-scrollbar, .trail::-webkit-scrollbar { display: none; }
+  #pg-obs .symbar > *, #pg-obs .tool > * { flex: none; }
+  #pg-obs .symbar .chips { flex-wrap: nowrap; }
+  .pxbox .big { font-size: 20px; }
+  #pg-obs .tool { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: 10px; padding: 6px 0; white-space: nowrap; }
+  #pg-obs .ovleg { flex-wrap: nowrap; }
+  .work { flex-direction: column; flex-wrap: nowrap; }
+  .chartcol { display: contents; }  /* 차트 → 도구 탭 → 도구 패널 → 요약 순으로 다시 놓는다 */
+  .chartcol > .chartbox { order: 0; } .chartcol > #dataNote { order: 1; } .chartcol > #synth { order: 4; }
+  .chartcol .chartbox { height: max(420px, calc(100svh - 230px)); }
+  .trail { order: 2; flex: none; flex-direction: row; flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 4px 0; border-left: 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); position: sticky; top: 87px; z-index: 20; background: var(--bg); }
+  .tb2 { flex: none; width: auto; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; height: 32px; font-size: 13px; }
+  .tb2 svg { width: 15px; height: 15px; }
+  .panel { order: 3; flex: none; width: 100%; border: 0; }
+  .pin { position: static; overflow: visible; padding: 10px 2px 16px; }
+}

@@ -11,6 +11,9 @@ Verbs (state model, 대표님 2026-10-07):
                                keep their protection and management)
   kill-on / kill-off           KILL_FLATTEN (block + flatten) / release back to KILL_ENTRIES —
                                the release never re-enables entries by itself
+  shadow-on / shadow-off       all shadow engines together — TERDIEN V3 breakout + ZONE3-SP v1 support + BTC 20-day-low short
+                               pullback, one mixed account (정민님 2026-10-28 "둘 섞어라"); the desk
+                               feed job runs it every 5 min only while on — virtual ledger, no orders
 
 This script never edits the ledger or inbox directly; ctl is the only writer.
 """
@@ -28,6 +31,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON = ROOT / ".venv-win/Scripts/python.exe"
 CTL = ROOT / "scripts/ops/crypto_ctl.py"
+ENGINE_PY = ROOT / "python/.venv/Scripts/python.exe"  # 엔진은 numba·polars 가 있는 분석 venv(데스크 피드 job 과 같은 인터프리터)
+SHADOW_ENGINES = (ROOT / "scripts/ops/crypto_breakout_v3.py", ROOT / "scripts/ops/crypto_zone3_sp.py",
+                  ROOT / "scripts/ops/crypto_turtle_short.py")  # 10-28 둘 섞음 → 10-29 BTC 묶음(+ 20일 신저가 숏) — 켜기·끄기는 세 엔진 같이
 CONTROL_URL = "http://127.0.0.1:9113/api/v1/control"
 APPLY_WAIT_S = 150.0  # one cut (60 s) + projection publish + margin
 POLL_S = 3.0
@@ -143,8 +149,24 @@ def kill_off() -> int:
     return 0 if wait_for("kill_flatten", False) else 1
 
 
+def shadow_set(on: bool) -> int:
+    rc = 0
+    for engine in SHADOW_ENGINES:
+        if DRY_RUN:
+            print(f"[dry-run] {engine.name} {'--enable' if on else '--disable'}"); continue
+        completed = subprocess.run([str(ENGINE_PY), str(engine), "--enable" if on else "--disable",
+                                    "--reason", f"커맨더센터 — 섀도우 엔진 {'켜기' if on else '끄기'}"],
+                                   cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        for line in (completed.stdout + completed.stderr).splitlines():
+            if line.strip():
+                print(line)
+        rc = rc or completed.returncode
+    return rc
+
+
 VERBS = {"bot-on": bot_on, "bot-off": bot_off, "autotrade-on": autotrade_on,
-         "autotrade-off": autotrade_off, "kill-on": kill_on, "kill-off": kill_off}
+         "autotrade-off": autotrade_off, "kill-on": kill_on, "kill-off": kill_off,
+         "shadow-on": lambda: shadow_set(True), "shadow-off": lambda: shadow_set(False)}
 
 
 def main() -> int:

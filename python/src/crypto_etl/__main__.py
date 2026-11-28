@@ -16,6 +16,7 @@ from crypto_etl import (
     cot_cli,
     cross_venue_cli,
     fixture_manifest,
+    funding_rest,
     holdout,
     kraken_ohlcvt,
     lake_cli,
@@ -40,6 +41,7 @@ _SUBCOMMAND_MODULES = (
     cross_venue_cli,
     slow_context_cli,
     cot_cli,
+    funding_rest,
 )
 
 

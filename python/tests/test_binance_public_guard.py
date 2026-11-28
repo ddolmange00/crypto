@@ -11,6 +11,8 @@ from crypto_etl.sources import binance_public as bp
 def test_allowed_paths_are_not_refused_before_the_network_call():
     bp._check_allowed(bp.SPOT_HOST, "/api/v3/ticker/price")
     bp._check_allowed(bp.FUTURES_HOST, "/fapi/v1/premiumIndex")
+    bp._check_allowed(bp.FUTURES_HOST, "/fapi/v1/fundingRate")
+    bp._check_allowed(bp.FUTURES_HOST, "/fapi/v1/fundingInfo")
 
 
 @pytest.mark.parametrize(

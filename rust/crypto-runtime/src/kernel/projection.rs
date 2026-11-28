@@ -6,6 +6,7 @@ use crypto_scenario::trigger::TriggerBar;
 use crypto_store::readmodel::ReadModelError;
 use serde_json::{Map, Value, json};
 
+mod breakout;
 mod briefing;
 mod campaigns;
 mod cards;
@@ -137,6 +138,7 @@ impl Kernel<'_> {
         self.append_campaign_projection(&mut rows, &ledger_ref)?;
         self.append_performance_projection(&mut rows, &ledger_ref)?;
         self.append_order_projection(&mut rows, &ledger_ref)?;
+        self.append_breakout_projection(&mut rows)?;
         self.append_runtime_projection(&mut rows, at)?;
         AXES.into_iter()
             .map(|axis| {

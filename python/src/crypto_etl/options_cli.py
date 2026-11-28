@@ -38,12 +38,16 @@ def _artifact_name(kind: str, currency: str) -> str:
 
 def run_dvol(args: argparse.Namespace) -> int:
     start_ms = _parse_day(args.start)
-    end_ms = _parse_day(args.end)
+    now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+    end_ms = min(_parse_day(args.end), now_ms)
     try:
         rows = options_fetch.fetch_dvol_history(args.currency, start_ms, end_ms, resolution=args.resolution)
     except deribit.DeribitError as error:
         sys.stderr.write(f"options dvol: {error}\n")
         return 2
+    # keep closed candles only: a still-forming candle (open + resolution > now) carries a mid-bar close that a later
+    # run would overwrite, so the lake would hold two different values for one `at_us` over time
+    rows = [r for r in rows if int(r[0]) + args.resolution * 1000 <= now_ms]
     incoming = options.build_dvol_document(args.currency, rows)
     name = _artifact_name("dvol", args.currency)
     existing = options.read_document(Path(args.lake_root), Path("options") / name)

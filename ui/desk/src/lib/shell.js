@@ -47,7 +47,7 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
     </div>
   </div>
   <div class="row3 botrow" id="briefBot">
-    <div class="pn"><div class="pn-h"><h2>열린 포지션</h2></div><div class="tbl-wrap"><table class="t" id="posMini"><thead><tr><th>심볼</th><th>평단 → 현재</th><th>ROE</th><th>RR</th></tr></thead><tbody></tbody></table></div></div>
+    <div class="pn"><div class="pn-h"><h2>열린 포지션</h2></div><div class="tbl-wrap"><table class="t" id="posMini"><thead><tr><th>심볼</th><th>평단 → 현재</th><th>손익</th><th>R</th></tr></thead><tbody></tbody></table></div></div>
     <div class="pn"><div class="pn-h"><h2>최근 주문·체결</h2></div><div class="reasons" id="fillsMini"></div></div>
     <div class="pn"><div class="pn-h"><h2>뉴스</h2><span class="meta">가중치 낮음 · 최근 6건</span></div><div id="briefNews"></div></div>
   </div>
@@ -74,7 +74,6 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
     <aside class="panel" id="obsPanel" aria-label="관찰 도구"><div class="pin">
       <section class="pp" data-pp="trend" hidden><div class="ph2"><h3>추세</h3><span class="meta">태그 = 엔진 지금 상태 · 화살표·확률 = 예측</span></div><div id="trendBox"></div>
         <p class="cap">예측 = 수집 신호 전부 × 문헌 사전 가중치(과거 데이터로 맞추지 않음). 10-12 조사에서 개별 신호 예측력이 약했으므로 적중 기록으로 판정합니다 · <button class="linkbtn" id="rulesBtn" type="button">해석 규칙</button></p></section>
-      <section class="pp" data-pp="setup"><div class="ph2"><h3>셋업 <small style="font-weight:400;font-size:12px;color:var(--ink3)">엔진 카드 · 봇이 실제로 매매에 쓰는 시나리오</small></h3><div class="seg" id="setSeg" role="group" aria-label="셋업 범위"><button data-setf="0" aria-pressed="true">가까운 4</button><button data-setf="1">전체</button></div></div><div id="scenGrid"></div></section>
       <section class="pp" data-pp="book" hidden><div class="ph2"><h3>호가</h3><span class="meta" id="obMeta"></span></div><div class="ob" id="ob"></div>
         <div style="margin-top:8px"><div class="pn-h" style="font-size:12px;border:0;padding:0"><span class="faint">매수 잔량 비중 (20단)</span><span class="num" id="imbTxt"></span></div><div class="imb"><i id="imb"></i></div></div>
         <svg class="svgbox" id="depth" viewBox="0 0 320 110" style="margin-top:8px"></svg></section>
@@ -92,29 +91,18 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
 
 <section class="page" id="pg-trade" hidden>
   <div class="regime" style="margin-bottom:12px" id="tradeChips"></div>
-  <div class="itabs" id="tTabs" role="group"><button class="it" data-t="ovw" aria-pressed="true">개요</button><button class="it" data-t="pos">포지션</button><button class="it" data-t="why">진입 미사유</button><button class="it" data-t="ord">주문·체결</button><button class="it" data-t="closed">청산 내역</button><button class="it" data-t="risk">위험</button></div>
+  <div class="itabs" id="tTabs" role="group"><button class="it" data-t="ovw" aria-pressed="true">개요</button><button class="it" data-t="pos">포지션</button><button class="it" data-t="ord">대기 주문</button><button class="it" data-t="closed">청산 내역</button><button class="it" data-t="risk">위험</button></div>
   <div class="ipanel" data-p="ovw" style="padding-top:14px">
     <div class="row2">
-      <div class="pn"><div class="pn-h"><h2>성과</h2></div><div id="perfBox"></div></div>
-      <div class="pn"><div class="pn-h"><h2>신호 퍼널</h2></div><div class="funnel" id="funnel"></div></div>
-    </div>
-    <div class="pn" style="margin-top:36px"><div class="pn-h"><h2>하루 진입</h2><span class="meta" id="dayMeta"></span></div><div class="funnel" id="dayBox"></div></div>
-  </div>
-  <div class="ipanel" data-p="pos" hidden style="padding-top:14px"><div class="grid" style="gap:16px">
-    <div class="tbl-wrap"><table class="t" id="posFull"><thead><tr><th>심볼</th><th>현재가 · 평단</th><th>수량 · 명목</th><th>증거금</th><th>손익 · ROE</th><th>RR (현재/계획)</th><th>손절 · 목표</th><th>청산가</th><th>보유</th><th>MFE · MAE</th><th>단계</th></tr></thead><tbody></tbody></table></div>
-    <div class="obs" style="grid-template-columns:minmax(0,1fr) 360px"><div class="pn"><div class="pn-h"><h2 id="pcTitle">포지션 차트</h2></div><div class="seg" id="pcSeg" style="justify-self:start"></div><div class="lwbox" id="posChart" style="height:420px"></div></div>
-      <div class="pn"><div class="pn-h"><h2>관리 기록</h2></div><div class="reasons" id="pcLog"></div><div class="pn-h" style="margin-top:6px"><h2>다음 단계</h2></div><div id="pcPlan"></div></div></div>
-  </div></div>
-  <div class="ipanel" data-p="why" hidden style="padding-top:14px">
-    <div class="pn" style="border:0;padding:0"><div class="pn-h"><h2>심볼별 — 지금 왜 안 들어가나</h2></div>
-      <div class="tbl-wrap"><table class="t" id="whyTable"><thead><tr><th>심볼</th><th class="l">실제 카드</th><th>비용 반영 R</th><th class="l">앵커 구역</th><th class="l">패키지 판본</th><th class="l">여유 판정</th><th class="l">카드 상태</th><th class="l">패키지 검토</th><th class="l">권한</th><th class="l">기록된 사유</th></tr></thead><tbody></tbody></table></div></div>
-    <div class="row2" style="margin-top:18px">
-      <div class="pn"><div class="pn-h"><h2>탈락 사유 상위</h2></div><div class="reasons" id="reasons"></div></div>
-      <div class="pn"><div class="pn-h"><h2>관문 순서</h2></div><p class="muted" style="font-size:13.5px">엔진 판정 순서 = 레벨 활성 → 패키지 조건(등급) → 여유 R·비용 → 카드 → 트리거(하위 TF 발화) → 이벤트 창 → 권한. 처음 막힌 관문 하나가 진입 미사유입니다.</p><p class="muted" style="font-size:13.5px" id="whyNote"></p></div>
+      <div class="pn"><div class="pn-h"><h2>성과</h2><span class="meta">섀도우 엔진 · 엔진 시작 뒤</span></div><div id="perfBox"></div></div>
+      <div class="pn"><div class="pn-h"><h2>종목별 지금</h2></div><div class="tbl-wrap"><table class="t" id="symNow"><thead><tr><th>심볼</th><th class="l">상태</th><th>기준가</th><th>현재가 대비</th><th>위험</th></tr></thead><tbody></tbody></table></div></div>
     </div>
   </div>
-  <div class="ipanel" data-p="ord" hidden style="padding-top:14px"><div class="tbl-wrap"><table class="t"><thead><tr><th>시각</th><th>심볼</th><th class="l">종류</th><th>지정가</th><th>체결가</th><th>수량</th><th>상태</th></tr></thead><tbody id="ordBody"></tbody></table></div><p class="faint" style="font-size:12.5px;margin-top:8px">섀도우 원장 주문이며 거래소로 나가지 않습니다.</p></div>
-  <div class="ipanel" data-p="closed" hidden style="padding-top:14px"><div class="tbl-wrap"><table class="t"><thead><tr><th>청산</th><th>방향</th><th>평단 → 청산</th><th>RR</th><th>손익</th><th>보유</th><th class="l">사유</th></tr></thead><tbody id="closedBody"></tbody></table></div></div>
+  <div class="ipanel" data-p="pos" hidden style="padding-top:14px">
+    <div class="tbl-wrap"><table class="t" id="posFull"><thead><tr><th>심볼</th><th>현재가 · 평단</th><th>수량 · 명목</th><th>손익 · R</th><th>손절선</th><th>위험</th><th>증거금</th><th>체결</th></tr></thead><tbody></tbody></table></div>
+  </div>
+  <div class="ipanel" data-p="ord" hidden style="padding-top:14px"><div class="tbl-wrap"><table class="t"><thead><tr><th>건 시각</th><th>심볼</th><th class="l">종류</th><th>진입가</th><th>취소선</th><th>손절</th><th>위험</th><th>만료</th></tr></thead><tbody id="ordBody"></tbody></table></div><p class="faint" style="font-size:12.5px;margin-top:8px">섀도우 원장 주문이며 거래소로 나가지 않습니다. 돌파 주문은 취소선 아래가 먼저 깨지거나 3일, 지지 주문은 취소선 위로 멀어지거나 24시간이 지나면 철회됩니다.</p></div>
+  <div class="ipanel" data-p="closed" hidden style="padding-top:14px"><div class="tbl-wrap"><table class="t"><thead><tr><th>청산</th><th class="l">사유</th><th>평단 → 청산</th><th>R</th><th>손익</th><th>보유</th><th>증거금</th></tr></thead><tbody id="closedBody"></tbody></table></div></div>
   <div class="ipanel" data-p="risk" hidden style="padding-top:14px"><div class="row2"><div id="riskGates"></div></div></div>
 </section>
 

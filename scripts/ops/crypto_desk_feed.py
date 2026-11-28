@@ -24,6 +24,7 @@ import glob
 import json
 import math
 import os
+import sys
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -503,23 +504,38 @@ def lake_json(rel: str):
     return json.loads((LAKE / rel).read_text(encoding="utf-8"))
 
 
-def run_side_feeds() -> None:
+def run_side_feeds() -> list[str]:
     """Desk-only side feeds (정민님 2026-10-21 "수집도 연결해놔"): Hyperliquid whales (15 min), liquidation heatmap
-    from the lake (60 min), classified news (15 min), horizon forecast + scorecard (15 min, storage row ac), verified signal marks (15 min), TERDIEN score line + marks (30 min). Each script throttles itself and keeps its previous file on error;
-    a failure here never blocks market.json. News may take minutes (local model), so it runs detached."""
+    from the lake (60 min), classified news (15 min), horizon forecast + scorecard (15 min, storage row ac), verified signal marks (15 min); TERDIEN V2 shadow engine (detached, 2026-10-26 — replaces the A-plan score feed). Each script throttles itself and keeps its previous file on error;
+    a failure here never blocks market.json, but it is RETURNED (10-25: TERDIEN failed 100 runs in a row under rc 0 because
+    the return code was ignored) so main() exits 1 and the commander run log shows it. News may take minutes (local
+    model), so it runs detached."""
     import subprocess
     import sys
     low = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-    for script, timeout in (("crypto_hl_whales.py", 90), ("crypto_liq_heatmap.py", 120), ("crypto_forecast.py", 60), ("crypto_signal_marks.py", 90), ("crypto_terdien.py", 120)):
+    failed = []
+    for script, timeout in (("crypto_hl_whales.py", 90), ("crypto_liq_heatmap.py", 120), ("crypto_forecast.py", 60), ("crypto_signal_marks.py", 90)):
         try:
-            subprocess.run([sys.executable, str(ROOT / "scripts" / "ops" / script), "--once"], cwd=ROOT, timeout=timeout, creationflags=low)
+            rc = subprocess.run([sys.executable, str(ROOT / "scripts" / "ops" / script), "--once"], cwd=ROOT, timeout=timeout, creationflags=low).returncode
+            if rc != 0:
+                failed.append(f"{script} rc={rc}")
         except Exception as e:  # noqa: BLE001
-            print(f"{script} failed: {e}")
+            failed.append(f"{script} {type(e).__name__}")
+    try:  # 섀도우 엔진 묶음(2026-10-28 정민님 "둘 섞어라"): 돌파 TERDIEN V3 → 지지 눌림 ZONE3-SP v1 차례 실행(같은 REST 캐시를 동시에 쓰지 않게). 분리 실행, 엔진마다 잠금·로그
+        log = ROOT / "data" / "runtime_v3" / "shadow_engines.log"
+        if log.exists() and log.stat().st_size > 10**6:  # 묶음 실행기 자체 오류만 남는 로그, 상한 1MB
+            log.unlink()
+        with open(log, "a", encoding="utf-8") as lf:
+            subprocess.Popen([sys.executable, str(ROOT / "scripts" / "ops" / "crypto_shadow_engines.py")], cwd=ROOT,
+                             creationflags=low | getattr(subprocess, "DETACHED_PROCESS", 0), stdout=lf, stderr=lf)
+    except Exception as e:  # noqa: BLE001
+        failed.append(f"crypto_shadow_engines.py start {type(e).__name__}")
     try:
         subprocess.Popen([sys.executable, str(ROOT / "scripts" / "ops" / "crypto_news_feed.py"), "--once"], cwd=ROOT,
                          creationflags=low | getattr(subprocess, "DETACHED_PROCESS", 0), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:  # noqa: BLE001
-        print(f"crypto_news_feed.py failed to start: {e}")
+        failed.append(f"crypto_news_feed.py start {type(e).__name__}")
+    return failed
 
 
 def main() -> int:
@@ -563,11 +579,15 @@ def main() -> int:
             print(f"{name} failed, keeping previous: {e}")
             market[name] = prev_market.get(name)
     total += write_atomic(OUT / "market.json", market)
-    run_side_feeds()
+    failed = run_side_feeds()
     if total > CAP_BYTES:
         print(f"WARNING feed {total} bytes over cap {CAP_BYTES}")
+    import subprocess
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "ops" / "crypto_data_health.py"), "--quiet"], cwd=ROOT, timeout=60)  # 상태판 갱신
     print(f"deskfeed written {total / 1e6:.2f} MB in {time.time() - t0:.1f}s")
-    return 0
+    if failed:
+        print("side feeds failed: " + " · ".join(failed))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

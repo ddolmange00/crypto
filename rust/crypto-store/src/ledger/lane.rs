@@ -100,6 +100,7 @@ pub const fn lane_of(kind: K) -> LedgerLane {
         | K::CapitalReleased
         | K::CampaignOpened
         | K::CampaignClosed
+        | K::BreakoutLane
         | K::EventQuarantined => LedgerLane::P1,
         K::MapRevision
         | K::PackageEvaluated

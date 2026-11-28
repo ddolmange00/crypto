@@ -3,7 +3,6 @@
 import { LightweightCharts } from './lwc.js';
 import { makePanels } from './panels.js';
 import { loadDesk, refreshLive } from './data.js';
-import { readScenarioCards, readScenarioState, readScenarioEvaluations, describeScenarioReason, readEngineMarks, LINE_KO } from './scenario-projection.js';
 
 export async function startDesk() {
 
@@ -30,7 +29,6 @@ export async function startDesk() {
   }
   const dg = s => S[s].digits;
   const esc = v => String(v ?? '—').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const roomText = (v, n = 2) => v == null ? '미확인' : `${v.toFixed(n)}R`;
   const fp = (s, v) => v == null || !isFinite(v) ? '—' : v.toLocaleString('en-US', { minimumFractionDigits: dg(s), maximumFractionDigits: dg(s) });
   const pct = (v, k = 2) => v == null || !isFinite(v) ? '—' : (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(k) + '%';
   const cls = v => v == null || !isFinite(v) ? 'faint' : v >= 0 ? 'up' : 'down';
@@ -133,134 +131,12 @@ export async function startDesk() {
     return h;
   }
 
-  // ── 엔진 지도(readmodel 지도 축 VIEW 행 · cardbook 카드). 데스크는 계산하지 않고 엔진이 본 그대로 그린다. ──
-  //  · 구간 띠: 레인(4H·1H)별로 켜고 끈다. 차트 봉이 정하는 주 레인(1분·15분·1시간봉 = 1H, 4시간·일봉 = 4H)은 진하게, 다른 레인은 윤곽만.
-  //    차단(blocking) = 엔진이 T1·T2와 여유 R 계산에 쓰는 장애물(D-45 스윙 군집) → 바탕 + 실선. 비차단 = 점선 윤곽만, 보조(Minor) = 더 옅게.
-  //    색 = 지금가 기준 역할(아래 지지 파랑 · 위 저항 빨강 · 안 금색) — 엔진 relative_position은 레인 마감 종가 기준이라 최대 1·4시간 묵을 수 있어
-  //    마우스 설명에만 둔다. 엔진 LSM 상태(접근·시험·지켜냄·잠정 이탈, 1분마다 갱신)가 붙은 구간은 진하게.
-  //  · 오른쪽 끝 두 줄 기둥 = 4H·1H 구간 사다리(어느 레인 구간인지 가격축 옆에서 바로 읽기).
-  //  · 카드: 기준 구간(anchor zone)을 카드가 생긴 봉부터 상태 색 테두리로, 왼쪽 끝에 짧은 꼬리표. 고른 카드의 진입 한도·손절·비상선·T1·T2는
-  //    가격선(가격축 표시)으로 따로 그린다(buildObs).
-  const ROLE_KO = { sup: '지지', res: '저항', in: '현재 구간' };
-  const PHASE_KO = { Approaching: '접근 중', Testing: '시험 중', Held: '지켜냄', BrokenProv: '잠정 이탈', Expired: '만료' };
   const TFT = { MO1: '월봉', W1: '주봉', D1: '일봉', H4: '4H', H1: '1H', M15: '15m', M5: '5m', M1: '1m' };
-  const STATE_KO = { CREATED: '생성', ARMED: '장전', TRIGGERED: '발화', ENTERED: '진입' };
-  const STATE_RGB = { CREATED: '176,174,168', ARMED: '217,119,87', TRIGGERED: '255,122,69', ENTERED: '55,207,163' };
-  const viewRole = (z, p) => roleOf(z, p);
-  const RPOS_KO = { Above: '가격이 구간 위', Inside: '가격이 구간 안', Below: '가격이 구간 아래' };
-  const isLive = z => z.phase != null && z.phase !== 'Idle';
-  const primaryLane = k => ['m1', 'm15', 'h1'].includes(k) ? 'H1' : 'H4';
-  // 강도 한 줄(v60 열이 있을 때): "구성 일봉 2, 4H 1, 1H 3 · 스윙 3 · 기간 1 · 매물대 2" — 구간을 이룬 레벨 수를 TF별(높은 TF부터)·생산자별(0은 뺌)로
-  function strengthText(st) {
-    if (!st) return '';
-    const mem = st.members && st.members.length ? `구성 ${st.members.map(([tf, n]) => `${TFT[tf] || tf} ${n}`).join(', ')}` : st.topTf ? `최고 ${TFT[st.topTf] || st.topTf}` : null;
-    return [mem, ...[['스윙', st.pivots], ['기간', st.periodLevels], ['매물대', st.volumeNodes]].filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`)].filter(Boolean).join(' · ');
-  }
-  const viewName = (z, role) => `${TFT[z.tf] || z.tf} ${z.blocking ? '차단 ' : ''}${ROLE_KO[role]}`;
-  const viewLines = (z, role, p, fmt) => [`${viewName(z, role)} ${fmt(z.lo)}–${fmt(z.hi)}${isLive(z) ? ` · ${PHASE_KO[z.phase] || z.phase}` : ''}`,
-    [strengthText(z.strength) || (z.grade === 'Minor' ? '보조' : '주요'), role === 'in' ? '지금 안' : pct(((role === 'sup' ? z.hi : z.lo) / p - 1) * 100)].filter(Boolean).join(' · ')];
-  // 이름표 고르기 — 주 레인: 지금가를 품은 구간, 아래·위 가장 가까운 구간과 가장 가까운 차단 구간, 엔진 상태가 붙은 구간.
-  // 다른 레인: 지금가를 품은 구간과 상태가 붙은 구간만. 주 레인 먼저, 가까운 순, 최대 7개.
-  function pickLabels(views, p, lane) {
-    const out = new Set(), dist = z => z.lo <= p && z.hi >= p ? 0 : Math.min(Math.abs(z.lo - p), Math.abs(z.hi - p));
-    const below = v => v.filter(z => z.hi < p).sort((a, b) => b.hi - a.hi), above = v => v.filter(z => z.lo > p).sort((a, b) => a.lo - b.lo);
-    ['H4', 'H1'].forEach(tf => { const v = views.filter(z => z.tf === tf);
-      v.filter(z => z.lo <= p && z.hi >= p).forEach(z => out.add(z)); v.filter(isLive).forEach(z => out.add(z));
-      if (tf !== lane) return;
-      [below(v)[0], above(v)[0], below(v.filter(z => z.blocking))[0], above(v.filter(z => z.blocking))[0]].forEach(z => z && out.add(z)); });
-    return [...out].sort((a, b) => (a.tf === lane ? 0 : 1) - (b.tf === lane ? 0 : 1) || dist(a) - dist(b)).slice(0, 7);
-  }
   // 겹침 확인용 사각형 목록(비트맵 px). 위 22px은 차트 제목 자리.
   const boxes = () => { const used = []; return { fits: (x, y, w, h, Hb) => y >= 22 && y + h <= Hb && !used.some(u => x < u[2] && x + w > u[0] && y < u[3] && y + h > u[1]), add: (x, y, w, h) => used.push([x, y, x + w, y + h]) }; };
-  function chipSize(c, sc, lines) {
-    const hr = sc.horizontalPixelRatio, r = sc.verticalPixelRatio; c.font = font(sc, 11, 600); const w1 = c.measureText(lines[0]).width; c.font = font(sc, 10.5); const w2 = lines[1] ? c.measureText(lines[1]).width : 0;
-    return { w: Math.max(w1, w2) + 10 * hr, h: (lines[1] ? 2 : 1) * 13.5 * r + 5 * r };
-  }
-  function engineLayer() {
-    const bandOf = (L, r, lo, hi) => { const y1 = L.series.priceToCoordinate(hi), y2 = L.series.priceToCoordinate(lo); if (y1 == null || y2 == null) return null; return { top: Math.min(y1, y2) * r, h: Math.max(1.5 * r, Math.abs(y2 - y1) * r) }; };
-    const xAt = (L, sc, t) => { if (t == null || !L.data.snap) return 0; const bt = L.data.snap(t / 1e6); if (bt == null) return 0; const x = L.chart.timeScale().timeToCoordinate(bt); return x == null ? 0 : Math.max(0, x * sc.horizontalPixelRatio); };
-    const xEnd = (L, sc, Wb) => { const t = L.data.lastBar, x = t == null ? null : L.chart.timeScale().timeToCoordinate(t); return x == null ? Wb : Math.min(Wb, x * sc.horizontalPixelRatio + 3 * sc.horizontalPixelRatio); };
-    const fmt = v => v.toLocaleString('en-US', { minimumFractionDigits: PD, maximumFractionDigits: PD });
-    const geom = (L, sc) => { const hr = sc.horizontalPixelRatio, W = sc.bitmapSize.width, strip = L.data.strip ? 34 * hr : 0; return { r: sc.verticalPixelRatio, hr, Wb: W - strip, Hb: sc.bitmapSize.height }; };
-    return new Layer((c, sc, L) => {
-      const { r, hr, Wb } = geom(L, sc), D0 = L.data, p = D0.p, lane = D0.lane || 'H4', views = D0.views.filter(z => L.tfs[z.tf]);
-      ['H4', 'H1', 'M15'].filter(tf => tf !== lane).concat(lane).forEach(tf => views.filter(z => z.tf === tf).forEach(z => { const b = bandOf(L, r, z.lo, z.hi); if (!b) return;
-        const main = tf === lane, live = isLive(z), col = RGB[viewRole(z, p)], x0 = z.fromUs ? xAt(L, sc, z.fromUs) : 0;
-        const fill = main ? (z.blocking ? 0.13 : live ? 0.07 : 0) * (live ? 1.6 : 1) : live ? 0.05 : 0;
-        if (fill) { c.fillStyle = `rgba(${col},${fill})`; c.fillRect(x0, b.top, Wb - x0, b.h); }
-        const alpha = main ? (z.blocking ? 0.85 : z.grade === 'Minor' ? 0.22 : 0.38) : (z.blocking ? 0.45 : 0.16);
-        c.strokeStyle = `rgba(${col},${Math.min(1, alpha * (live ? 1.4 : 1))})`; c.lineWidth = Math.max(1, (main ? (tf === 'H4' ? 1.6 : 1.2) : 1) * r);
-        c.setLineDash(z.blocking ? [] : (main ? [5, 4] : [2, 4]).map(v => v * hr)); c.beginPath(); c.moveTo(x0, b.top); c.lineTo(Wb, b.top); c.moveTo(x0, b.top + b.h); c.lineTo(Wb, b.top + b.h); c.stroke(); c.setLineDash([]); }));
-      if (D0.strip) ['H4', 'H1'].forEach((tf, i) => { const x = Wb + (4 + i * 15) * hr, w = 12 * hr; if (!L.tfs[tf]) return;  // 4H·1H 기둥
-        c.fillStyle = 'rgba(255,255,255,0.035)'; c.fillRect(x, 0, w, sc.bitmapSize.height);
-        views.filter(z => z.tf === tf).forEach(z => { const b = bandOf(L, r, z.lo, z.hi); if (!b) return; const col = RGB[viewRole(z, p)];
-          c.fillStyle = `rgba(${col},${z.blocking ? 0.95 : z.grade === 'Minor' ? 0.25 : 0.45})`; c.fillRect(x, b.top, w, Math.max(2 * r, b.h));
-          if (isLive(z)) { c.fillStyle = 'rgba(238,237,233,0.95)'; c.fillRect(x - 2 * hr, b.top + b.h / 2 - r, 2 * hr, 2 * r); } });
-        c.font = font(sc, 9.5, 600); c.fillStyle = 'rgba(200,198,192,0.9)'; c.textAlign = 'center'; c.fillText(TFT[tf], x + w / 2, 11 * r); });
-      // D-70 지표 보조 구간: 점선 띠(보라). 엔진은 blocking·목표로 쓰지 않고 IND_PULLBACK 카드 기준점으로만 쓴다
-      if (L.indOn) (D0.overlays || []).filter(o => L.tfs[o.tf]).forEach(o => { const b = bandOf(L, r, o.lo, o.hi); if (!b) return;
-        c.fillStyle = 'rgba(155,123,214,0.07)'; c.fillRect(0, b.top, Wb, b.h); c.strokeStyle = 'rgba(155,123,214,0.75)'; c.lineWidth = Math.max(1, r);
-        c.setLineDash([3 * hr, 3 * hr]); c.beginPath(); c.moveTo(0, b.top + b.h / 2); c.lineTo(Wb, b.top + b.h / 2); c.stroke(); c.setLineDash([]); });
-      if (L.cardsOn) D0.cards.forEach(x => { const b = bandOf(L, r, x.zone.lo, x.zone.hi); if (!b) return; const col = STATE_RGB[x.state] || STATE_RGB.CREATED, x0 = xAt(L, sc, x.createdAt), x1 = xEnd(L, sc, Wb);
-        c.fillStyle = `rgba(${col},${x.focus ? 0.14 : 0.08})`; c.fillRect(x0, b.top, x1 - x0, b.h); c.strokeStyle = `rgba(${col},0.95)`; c.lineWidth = (x.focus ? 2 : 1.4) * r;
-        c.setLineDash(x.focus ? [] : [6 * hr, 3 * hr]); c.strokeRect(x0 + r, b.top, x1 - x0 - 2 * r, b.h); c.setLineDash([]); });
-    }, 'bottom', (c, sc, L) => {
-      const { r, hr, Hb, Wb } = geom(L, sc), D0 = L.data, p = D0.p, B = boxes();
-      // 카드 꼬리표 먼저(구간 왼쪽 끝 위·아래): "SB-R 장전"
-      if (L.cardsOn) D0.cards.forEach(x => { const b = bandOf(L, r, x.zone.lo, x.zone.hi); if (!b) return; const col = STATE_RGB[x.state] || STATE_RGB.CREATED, x0 = xAt(L, sc, x.createdAt) + 4 * hr;
-        const lines = [`${x.code} ${STATE_KO[x.state] || x.state}${x.focus ? ' · 선택' : ''}`], { w, h } = chipSize(c, sc, lines);
-        const y = [b.top - h - 2 * r, b.top + b.h + 2 * r].find(y => B.fits(x0, y, w, h, Hb)); if (y == null) return; B.add(x0, y, w, h); chip(c, sc, x0, y, lines, col); });
-      if (L.indOn) (D0.overlays || []).filter(o => L.tfs[o.tf]).forEach(o => { const b = bandOf(L, r, o.lo, o.hi); if (!b) return;
-        const lines = [`${LINE_KO[o.line] || o.line} · ${TFT[o.tf] || o.tf}`], { w, h } = chipSize(c, sc, lines), x = Wb - w - 10 * hr;
-        const y = [b.top + b.h / 2 - h / 2, b.top - h - 2 * r, b.top + b.h + 2 * r].find(y => B.fits(x, y, w, h, Hb)); if (y == null) return; B.add(x, y, w, h); chip(c, sc, x, y, lines, '155,123,214'); });
-      if (D0.labels === false) return;
-      pickLabels(D0.views.filter(z => L.tfs[z.tf]), p, D0.lane || 'H4').forEach(z => { const b = bandOf(L, r, z.lo, z.hi); if (!b) return; const role = viewRole(z, p), lines = viewLines(z, role, p, fmt), { w, h } = chipSize(c, sc, lines), x = 8 * hr;
-        const y = [b.top - h - 2 * r, b.top + b.h + 2 * r, b.top + b.h / 2 - h / 2].find(y => B.fits(x, y, w, h, Hb)); if (y == null) return; B.add(x, y, w, h); chip(c, sc, x, y, lines, RGB[role]); });
-    });
-  }
-  // 엔진 지도는 구간이 언제 생겼는지 보내지 않는다(available_at 공란). 그래서 과거 봉 위로 왼쪽 끝부터 긋지 않고
-  // ① 레인별로 현재가에 가까운 위 3·아래 3·가격이 걸친 구간만 남기고 ② 가격이 마지막으로 닿은 봉부터(최소 40봉) 오른쪽으로 그린다.
-  // 먼 구간 전부 = 겹쳐 보기 '먼 구간까지'(2026-10-21 정민님 "과거 지지·저항이 같이 떠서 지저분").
-  function nearViews(views, p) {
-    const out = [];
-    ['H4', 'H1', 'M15'].forEach(tf => { const v = views.filter(z => z.tf === tf);
-      out.push(...v.filter(z => z.lo <= p && z.hi >= p), ...v.filter(z => z.lo > p).sort((a, b) => a.lo - b.lo).slice(0, 3), ...v.filter(z => z.hi < p).sort((a, b) => b.hi - a.hi).slice(0, 3)); });
-    return out;
-  }
-  function withStart(views, bars, trim) {
-    const n = bars.length; if (!trim || !n) return views.map(z => ({ ...z, fromUs: null }));
-    return views.map(z => { let i = n - 1; while (i >= 0 && !(bars[i][3] <= z.hi && bars[i][2] >= z.lo)) i--;
-      const k = Math.max(0, Math.min(i < 0 ? 0 : i, n - 40)); return { ...z, fromUs: bars[k][0] * 1e6 }; });
-  }
   // 엔진 기록 시각(초) → 그 시각을 품은 차트 봉의 시작 시각. 차트 범위 밖이면 null.
   const barSnap = (bars, dur) => t => { if (!bars.length || t == null || t < bars[0][0] || t >= bars[bars.length - 1][0] + dur) return null;
     let lo = 0, hi = bars.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (bars[mid][0] <= t) lo = mid; else hi = mid - 1; } return bars[lo][0]; };
-  // 차트 표시(시리즈 마커): 진입 주문 · 체결 · 청산 체결(orders 축). 단계 발화(5m 거부·1m 스윕 되찾기·15m 마감 돌파)는
-  // 엔진이 아직 내보내지 않는다(발화 원장이 다이제스트만 보관 — crypto-8c 10-13, A/B 측정 뒤 추가 예정).
-  function engineMarks(s, bars, dur) {
-    const snap = barSnap(bars, dur), out = [], fine = dur <= 900;  // 1시간봉 이상에서는 주문 표시를 모양만(글자 겹침 방지)
-    readEngineMarks(D.rm, s).forEach(m => { const time = snap(m.at); if (time == null) return; const long = m.side !== 'short', pos = long ? 'belowBar' : 'aboveBar';
-      if (m.kind === 'ORDER') out.push({ time, position: pos, shape: 'circle', color: '#eeede9', text: fine ? '진입 주문' : '' });
-      else if (m.kind === 'FILL') out.push({ time, position: pos, shape: long ? 'arrowUp' : 'arrowDown', color: '#37cfa3', text: `체결 ${fp(s, m.price)}` });
-      else if (m.kind === 'EXIT_FILL') out.push({ time, position: 'aboveBar', shape: 'square', color: '#ff7a45', text: '청산 체결' }); });
-    return out.sort((a, b) => a.time - b.time);
-  }
-  // 마우스 설명: 구간 = 레인·역할·범위·폭(그 레인 ATR 배수)·등급·차단·엔진 상태·강도·level_id, 카드 = 변형·상태·기준 구간·선
-  const atrTf = (s, tf) => { const bars = tf === 'H4' ? S[s].h4 : S[s].h1, dur = tf === 'H4' ? 14400 : 3600, t = nowOf(s), b = bars.filter(r => r[0] + dur <= t).slice(-200); return b.length > 15 ? atr(b, 14) : null; };
-  // 엔진 지도가 오래됐으면(상주 정지 등) 상태·위치는 그 시각 값이다 — 차트 위에 시각을 밝힌다
-  const mapStale = () => { const t = D.rm.map?.as_of; if (!t) return ''; const age = Date.now() / 1000 - t / 1e6; if (age < 900) return '';
-    return `${kst(t / 1e6)} 판단(${age < 172800 ? Math.round(age / 3600) + '시간' : Math.round(age / 86400) + '일'} 전)`; };
-  function viewTip(s, z, p) {
-    const role = viewRole(z, p), a = atrTf(s, z.tf), st = strengthText(z.strength);
-    return `<div class="zt"><b style="color:rgb(${RGB[role]})">${esc(viewName(z, role))} ${fp(s, z.lo)}–${fp(s, z.hi)}</b>
-      <span>폭 ${pct((z.hi / z.lo - 1) * 100)}${a ? ` · ${((z.hi - z.lo) / a).toFixed(2)} ATR(${TFT[z.tf]})` : ''} · ${z.grade === 'Minor' ? '보조' : z.grade === 'Major' ? '주요' : esc(z.grade)} · ${z.blocking ? '차단(목표·여유 계산)' : '비차단'} · 상태 ${PHASE_KO[z.phase] || (z.phase === 'Idle' ? '대기' : esc(z.phase))}</span>
-      ${st ? `<span>${esc(st)}</span>` : ''}${z.relative_position ? `<span class="faint">엔진 판단(${TFT[z.tf]} 마감 종가 기준): ${RPOS_KO[z.relative_position] || esc(z.relative_position)}${mapStale() ? ` · ${mapStale()}` : ''}</span>` : ''}</div>`;
-  }
-  function cardTip(s, x) {
-    return `<div class="zt"><b style="color:rgb(${STATE_RGB[x.state] || STATE_RGB.CREATED})">${esc(x.code)} ${esc(x.name)} · ${esc(x.layer)} · ${STATE_KO[x.state] || esc(x.state)}</b>
-      <span>기준 구간 ${fp(s, x.zone.lo)}–${fp(s, x.zone.hi)} · 진입 한도 ${fp(s, x.limit ?? x.entry)} · 손절(논지) ${fp(s, x.stop)} · 비상 ${fp(s, x.emerg)}</span>
-      <span>T1 ${fp(s, x.t1)} · T2 ${fp(s, x.t2)} · 여유 ${roomText(x.r)}${x.createdAt ? ` · 생성 ${kst(x.createdAt / 1e6)}` : ''}</span></div>`;
-  }
   function liqLayer() {
     // 오른쪽 끝에서 inset(px)만큼 비운다(엔진 구간 기둥 자리)
     return new Layer((c, sc, L) => { const r = sc.verticalPixelRatio, W = sc.bitmapSize.width - (L.data.inset || 0) * sc.horizontalPixelRatio, mx = L.data.max, maxW = W * 0.24;
@@ -349,15 +225,6 @@ export async function startDesk() {
         c.font = font(sc, 10.5); c.fillStyle = 'rgba(200,198,192,1)'; c.fillText(`${x.name} ${x.p.toLocaleString('en-US', { maximumFractionDigits: PD })} · 지금 ${x.p < L.data.p ? '아래(지지 후보)' : '위(저항 후보)'}`, W * 0.62, ly); });
       c.setLineDash([]); }, 'top');
   }
-  // 손익비 박스(TradingView 포지션 도구처럼): 마지막 봉부터 오른쪽 끝까지. 글자는 고른 카드의 가격선 제목이 맡는다.
-  function rrLayer() {
-    return new Layer((c, sc, L) => { const r = sc.verticalPixelRatio, hr = sc.horizontalPixelRatio, P = L.data, W = sc.bitmapSize.width - (P.inset || 0) * hr, x0 = L.chart.timeScale().timeToCoordinate(P.t0);
-      if (x0 == null) return; const X0 = x0 * hr + 4 * hr, n = P.items.length, w = Math.max(70 * hr, (W - X0 - 4 * hr) / n - 4 * hr);
-      P.items.forEach((it, k) => { const X = X0 + k * (w + 4 * hr), ye = L.series.priceToCoordinate(it.entry), ys = L.series.priceToCoordinate(it.stop), yt = L.series.priceToCoordinate(it.t1); if ([ye, ys, yt].some(v => v == null)) return;
-        c.fillStyle = 'rgba(255,122,69,0.22)'; c.fillRect(X, Math.min(ye, ys) * r, w, Math.abs(ys - ye) * r);
-        c.fillStyle = 'rgba(55,207,163,0.2)'; c.fillRect(X, Math.min(ye, yt) * r, w, Math.abs(yt - ye) * r);
-        c.fillStyle = 'rgba(238,237,233,0.95)'; c.fillRect(X, ye * r - r, w, 2 * r); }); }, 'top');
-  }
 
   // ── 글로벌 바 · 메뉴 · 모션 ──
   // ── 글로벌 바: /api/v1/control + readmodel(capital·campaigns·orders·health) ──
@@ -365,14 +232,27 @@ export async function startDesk() {
   const e16 = v => v == null ? null : Number(v) / 1e16;
   const e8n = v => v == null ? null : Number(v) / 1e8;
   const usd = v => v == null ? '—' : (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const capEquity = () => { const r = rmRows('capital').find(x => x.kind === 'EQUITY'); return r ? e16(r.equity_e16) : null; };
-  const capClosed = () => rmRows('capital').find(x => x.kind === 'CLOSED_ACCOUNTING') || null;
-  // 캠페인 축의 SUMMARY 행만 포지션이다(LAYER·FUNDING 행도 qty_e8을 가진다).
-  const positions = () => rmRows('campaigns').filter(r => r.kind === 'SUMMARY' && r.qty_e8 != null && Number(r.qty_e8) !== 0 && r.symbol);
-  // 대기 주문 = 끝나지 않은 ORDER 행(FILL 행·끝난 주문 제외). 체결 행의 방향은 원 주문(intent_hash)에서 읽는다.
-  const DONE_ORDER = ['Filled', 'Canceled', 'Rejected', 'Expired', 'Reconciled'];
-  const openOrders = () => rmRows('orders').filter(r => r.kind === 'ORDER' && !DONE_ORDER.includes(r.state));
-  const orderSide = o => o.side || rmRows('orders').find(r => r.kind === 'ORDER' && r.intent_hash === o.intent_hash)?.side || '';
+  // 자본·포지션·대기 주문·체결 = 지금 가동 섀도우 엔진(지지 눌림 ZONE3-SP v1, 데스크 피드 zone3_sp/book·model·commander — scripts/ops/crypto_zone3_sp.py).
+  // 옛 시나리오 엔진 축(campaigns·orders·whynot·cardbook)은 2026-10-28 화면에서 뺐다(멈춘 엔진을 현재처럼 보이던 결함).
+  const ENG_SYMS = ['BTC'];   // 10-30~ 섀도우 계좌 = BTC 묶음(지지 눌림 롱 · 돌파 롱 · 20일 신저가 숏) — 다른 종목 표식은 엔진 계산만(계좌 밖)
+  const engBook = () => (D.eng && D.eng.book) || null;
+  const engModel = () => (D.eng && D.eng.model) || null;
+  const engInit = () => engBook()?.equity0 ?? null;
+  const engClosedEq = () => engBook()?.equity ?? null;
+  const engUnreal = () => engBook()?.open_pnl ?? null;
+  const capEquity = () => engBook()?.nav ?? null;
+  const positions = () => engBook()?.positions || [];
+  const openOrders = () => engBook()?.pending || [];
+  const engClosed = () => (engBook()?.fills || []).filter(f => f.kind === '청산');
+  // 재생 포지션 = 엔진 시작 전에 체결돼 아직 열린 것. 묶음 자리(종목당 3)는 차지하지만 계좌 손익에는 안 센다 — 숨기지 않고 따로 표시.
+  const replayOpen = () => engBook()?.replay_open || [];
+  const rpTag = '<span class="lev" title="엔진 시작 전 체결 — 계좌 손익에 안 셈">재생</span>';
+  const engCurve = () => ({ pts: engBook()?.curve || [], dd: engBook()?.dd_closed_basis ?? 0 });
+  const engMissing = () => D.eng && D.eng.error ? '섀도우 엔진 결과 없음 — 엔진이 꺼져 있거나 첫 실행 전' : '섀도우 엔진 결과 읽는 중';
+  const engWhy = s => engModel()?.now?.[s]?.reason || null;
+  const stTag = st => st ? `<span class="lev">${st}</span>` : '';
+  const engFill = f => f.kind === '진입' ? `${f.sym} ${f.strat || ''} ${f.side === '숏' ? '숏' : '롱'} 체결 · ${fp(f.sym, f.px)}`
+    : `${f.sym} ${f.strat || ''} ${esc(f.why)} · <span class="${cls(f.r)}">${f.r >= 0 ? '+' : '−'}${Math.abs(f.r).toFixed(2)}R · ${usd(f.pnl)}</span>`;
   const BAD_STATES = ['UNREADABLE', 'DEGRADED', 'Degraded', 'FAILED', 'Failed', 'STALE', 'Stale', 'Unavailable', 'SIZE_ALERT'];
   // 엔진 상태 코드 → 한국어(화면에 snake_case·해시를 띄우지 않는다, R1). 표에 없으면 원문.
   const CODE_KO = { CHECKPOINT: '체크포인트', CHECKPOINT_EXCEEDS_8MIB_ALERT: '크기 경보(8MiB 초과)', SIZE_ALERT: '크기 경보', TRUNCATED: '정리됨', READABLE: '읽기 가능', LAST_ATTEMPT_SUCCEEDED: '최근 게시 성공',
@@ -441,18 +321,19 @@ export async function startDesk() {
   // 차트 재생성: 같은 칸의 이전 차트를 지우고 새로 만든다(1분 갱신에서 차트가 쌓이지 않게)
   function freshChart(el, opts) { if (el.__chart) { el.__chart.remove(); el.__chart = null; } const c = LightweightCharts.createChart(el, opts); el.__chart = c; return c; }
   const nowS = () => Date.now() / 1000;
-  function posView(r) {
-    const s = r.symbol, side = /SHORT|SELL/i.test(r.side || '') ? 'short' : 'long', dir = side === 'long' ? 1 : -1, entry = e8n(r.average_e8 || r.entry_average_e8), cur = e8n(r.mark_e8) || last(s), qty = e8n(r.qty_e8),
-      stop = e8n(r.realtime_stop_e8 || r.close_stop_e8), tlo = e8n(r.target_lo_e8), thi = e8n(r.target_hi_e8), tgt = tlo != null && thi != null ? (side === 'long' ? tlo : thi) : null, lev = r.leverage || null,
-      notional = entry && qty ? entry * qty : null, pnl = e16(r.unrealized_e16) ?? (entry && qty ? (cur - entry) * qty * dir : null), risk = entry && stop ? Math.abs(entry - stop) : null;
-    return { s, side, dir, entry, cur, qty, stop, tgt, lev, notional, pnl, roe: pnl != null && notional && lev ? pnl / (notional / lev) * 100 : null, rNow: risk ? (cur - entry) * dir / risk : null, rPlan: risk && tgt ? Math.abs(tgt - entry) / risk : null, status: r.status, opened: r.opened_at_us, raw: r };
+  // 엔진 포지션 → 표시 값. 방향 = 계좌 side(롱 · 숏), 고정 익절 없음. 가격·손익 = 엔진 마지막 계산(5분 주기) 기준.
+  function posView(p) {
+    const s = p.sym, cur = p.mark_px ?? last(s), dir = p.side === '숏' ? -1 : 1;
+    return { s, side: dir < 0 ? 'short' : 'long', dir, lev: p.lev, entry: p.entry, cur, qty: p.qty, stop: p.stop_now, stop0: p.stop0, notional: p.notional, pnl: p.pnl,
+      chg: p.entry && cur != null ? dir * (cur / p.entry - 1) * 100 : null, rNow: p.r, riskMoney: p.risk_money, riskPct: p.risk_pct, margin: p.margin,
+      be: !!p.breakeven, opened: p.t_fill * 1e6, strat: p.strat, adds: p.adds || 0, raw: p };
   }
-  const sideTag = p => `<span class="side ${p.side}">${p.side === 'long' ? '롱' : '숏'}</span>${p.lev ? ` <span class="lev">격리 ${p.lev}x</span>` : ''}`;
+  const sideTag = p => `${p.strat ? stTag(p.strat) + ' ' : ''}<span class="side ${p.side}">${p.side === 'long' ? '롱' : '숏'}</span>${p.lev ? ` <span class="lev">격리 ${p.lev}x</span>` : ''}`;
   const rrCell = c => c.rNow == null ? '<span class="faint">—</span>' : `<div class="rrt num" style="margin:0"><span class="${cls(c.rNow)}">${c.rNow >= 0 ? '+' : '−'}${Math.abs(c.rNow).toFixed(2)}R</span><span>${c.rPlan ? '1:' + c.rPlan.toFixed(1) : ''}</span></div>`;
   function buildBrief() {
     const b7 = change('BTC', 168);
-    const cdB = candidates('BTC'), fgNow = D.fear_greed[D.fear_greed.length - 1];
-    $('#briefVerdict').innerHTML = verdictHtml('BTC', cdB, `BTC <em>${fp('BTC', last('BTC'))}</em> · 24시간 ${pct(change('BTC', 24))} · 7일 ${pct(b7)} · 공포·탐욕 ${fgNow[1]}(${FGK[fgNow[2]] || fgNow[2]})`, true);
+    const fgNow = D.fear_greed[D.fear_greed.length - 1];
+    $('#briefVerdict').innerHTML = verdictHtml('BTC', `BTC <em>${fp('BTC', last('BTC'))}</em> · 24시간 ${pct(change('BTC', 24))} · 7일 ${pct(b7)} · 공포·탐욕 ${fgNow[1]}(${FGK[fgNow[2]] || fgNow[2]})`, true);
     const alts = SYMS.slice(1).filter(s => change(s, 168) > b7).length, O = D.opt;
     $('#regime').innerHTML = regimeChips()
       + (O ? `<span class="rg">변동성 <b>${O.flip && last('BTC') > O.flip ? '감마 위 · 눌림' : '감마 아래 · 확대'}</b></span>` : '') + `<span class="rg">알트 강도 <b>${alts}/4 BTC보다 강함</b></span>`;
@@ -510,17 +391,26 @@ export async function startDesk() {
     $('#scMeta').innerHTML = `<b class="num" style="color:var(--ink);font-size:14px">$${scl[1].toFixed(0)}B</b> 30일 <span class="${cls(scl[1] - sc30[1])}">${pct((scl[1] / sc30[1] - 1) * 100)}</span>`;
     lineSvg($('#scChart'), scs, 300, 120, css('--ok'), v => '$' + v.toFixed(0) + 'B', [scs[0][0].slice(5), scl[0].slice(5)]);
     briefOpt(); briefAlt(); if (typeof PANEL !== 'undefined') PANEL.briefNews();
-    // 자산: 섀도우 원장 자본(capital 축). 체결 전에는 곡선 대신 BTC 30일 참고선만 그린다.
-    const eq = capEquity(), cl = capClosed(), realized = cl ? e16(cl.realized_e16) : null, fees = cl ? e16(cl.fees_e16) : null;
-    $('#eqChips').innerHTML = `<span class="rg">평가금 <b class="num">${usd(eq)}</b></span><span class="rg">실현 손익 <b class="num ${cls(realized || 0)}">${usd(realized)}</b></span><span class="rg">수수료 <b class="num">${usd(fees)}</b></span><span class="rg">BTC 30일 <b class="num ${cls(change('BTC', 720))}">${pct(change('BTC', 720))}</b></span>`;
-    { const c = freshChart($('#eqMini'), withFmt(190, v => v.toFixed(1) + '%')), h = S.BTC.h1.slice(-720);
+    // 자산: 섀도우 엔진 계좌(시작 $10,000 + 청산 손익 + 열린 거래 평가). 곡선 = 엔진 시작 0 % → 청산마다 → 지금(평가 포함).
+    const eq = capEquity(), ce = engClosedEq(), un = engUnreal(), bk = engBook(), init = engInit();
+    $('#eqChips').innerHTML = `<span class="rg">평가금 <b class="num">${usd(eq)}</b></span><span class="rg">실현 손익 <b class="num ${ce == null ? 'faint' : cls(ce - init)}">${usd(ce == null ? null : ce - init)}</b></span><span class="rg">미실현 <b class="num ${un == null ? 'faint' : cls(un)}">${usd(un)}</b></span><span class="rg">BTC 30일 <b class="num ${cls(change('BTC', 720))}">${pct(change('BTC', 720))}</b></span>`;
+    { const c = freshChart($('#eqMini'), withFmt(190, v => v.toFixed(1) + '%')), h = S.BTC.h1.slice(-720), t0 = h[0][0], tn = h[h.length - 1][0];
       c.addLineSeries({ color: '#c4c2bc', lineWidth: 1.5, title: 'BTC 보유', priceLineVisible: false }).setData(h.map(r => ({ time: r[0], value: (r[4] / h[0][4] - 1) * 100 })));
-      if (eq != null) c.addLineSeries({ color: css('--accent'), lineWidth: 2, title: '평가금', priceLineVisible: false }).setData([{ time: h[h.length - 1][0], value: 0 }]);
+      if (eq != null && bk && bk.started_at != null && init) {
+        const pc = v => (v / init - 1) * 100, all = engCurve().pts;
+        const before = all.filter(p => p[0] <= t0).pop(), pts = [...(before ? [[t0, before[1]]] : []), ...all.filter(p => p[0] > t0 && p[0] < tn), [tn, eq]];
+        const seen = new Map(); pts.forEach(([t, v]) => seen.set(t, v));
+        c.addLineSeries({ color: css('--accent'), lineWidth: 2, title: '평가금', priceLineVisible: false }).setData([...seen].sort((a, b) => a[0] - b[0]).map(([time, v]) => ({ time, value: pc(v) })));
+      }
       c.timeScale().fitContent(); }
-    const ps = positions().map(posView);
-    $('#posMini tbody').innerHTML = ps.length ? ps.map(p => `<tr class="click" data-sym="${p.s}"><td><b>${p.s}</b> ${sideTag(p)}</td><td class="num muted">${fp(p.s, p.entry)} → ${fp(p.s, p.cur)}</td><td class="num ${p.roe == null ? 'faint' : cls(p.roe)}">${pct(p.roe)}</td><td>${rrCell(p)}</td></tr>`).join('') : '<tr><td colspan="4" class="faint">열린 포지션 없음</td></tr>';
-    const od = rmRows('orders').slice().sort((a, b) => (b.filled_at_us || b.created_at_us || 0) - (a.filled_at_us || a.created_at_us || 0)).slice(0, 5);
-    $('#fillsMini').innerHTML = od.length ? od.map(o => `<div><span>${o.symbol || ''} ${/SHORT|SELL/i.test(orderSide(o)) ? '숏' : '롱'} ${o.kind || ''} · ${o.state || ''}</span><span class="num faint">${o.filled_at_us || o.created_at_us ? kst((o.filled_at_us || o.created_at_us) / 1e6) : ''}</span></div>`).join('') : '<p class="faint" style="font-size:13px">체결·주문 없음 — 권한이 진입 차단이거나 조건 맞는 카드가 없음</p>';
+    const ps = positions().map(posView), wait = openOrders().length;
+    const rpo = replayOpen(), rpRows = rpo.map(r => `<tr class="click" data-sym="${r.sym}"><td><b>${r.sym}</b> ${stTag(r.strat)} <span class="side ${r.side === '숏' ? 'short' : 'long'}">${r.side === '숏' ? '숏' : '롱'}</span> ${rpTag}</td><td class="num muted">${fp(r.sym, r.entry)} → ${fp(r.sym, r.mark_px)}</td><td class="num faint">계좌 밖</td><td>${rrCell({ rNow: r.r })}</td></tr>`).join('');
+    $('#posMini tbody').innerHTML = ps.length || rpo.length ? ps.map(p => `<tr class="click" data-sym="${p.s}"><td><b>${p.s}</b> ${sideTag(p)}</td><td class="num muted">${fp(p.s, p.entry)} → ${fp(p.s, p.cur)}</td><td class="num ${p.pnl == null ? 'faint' : cls(p.pnl)}">${usd(p.pnl)}</td><td>${rrCell(p)}</td></tr>`).join('') + rpRows
+      : `<tr><td colspan="4" class="faint">${bk ? `열린 포지션 없음 — 대기 주문 ${wait}건${wait ? '' : engWhy('BTC') ? ` · 지지 눌림 BTC ${esc(engWhy('BTC'))}` : ''}` : engMissing()}</td></tr>`;
+    // 최근 사건: 엔진 시작 뒤 체결·청산 · 걸려 있는 지정가 매수
+    const ev = [...(bk ? bk.fills : []).map(f => [f.t * 1e6, engFill(f)]),
+      ...openOrders().map(o => [o.t_arm * 1e6, `${o.sym} ${o.strat} 대기 · ${fp(o.sym, o.px)} ${o.cancel_side === '아래' ? '넘으면' : '닿으면'} ${o.side === '숏' ? '매도' : '매수'}`])].sort((a, b) => b[0] - a[0]).slice(0, 5);
+    $('#fillsMini').innerHTML = ev.length ? ev.map(([t, x]) => `<div><span>${x}</span><span class="num faint">${kst(t / 1e6)}</span></div>`).join('') : `<p class="faint" style="font-size:13px">${bk ? `엔진 시작(${kst(bk.started_at)}) 뒤 체결·주문 없음` : engMissing()}</p>`;
   }
   // ── 서랍 ──
   function openDrawer(s) {
@@ -528,12 +418,11 @@ export async function startDesk() {
     $('#drawer').innerHTML = `<div class="pn-h"><h2 style="font-size:18px">${s} <span class="num" style="font-weight:500">${fp(s, n.p)}</span></h2><button class="btn" id="dClose">닫기</button></div>
       <div class="chips"><span class="chip">24h <b class="num ${cls(change(s, 24))}">${pct(change(s, 24))}</b></span><span class="chip">7일 <b class="num ${cls(change(s, 168))}">${pct(change(s, 168))}</b></span><span class="chip">펀딩 <b class="num">${live.funding_pct == null ? '—' : live.funding_pct.toFixed(4) + '%'}</b></span><span class="chip">롱숏 <b class="num">${live.lsr == null ? '—' : live.lsr.toFixed(2)}</b></span></div>
       <div style="height:220px" id="dChart"></div>
-      <dl class="kv num"><dt>아래 차단 구역</dt><dd>${zr(s, n.below[0])}</dd><dt>위 차단 구역</dt><dd>${zr(s, n.above[0])}</dd><dt>미결제약정</dt><dd>${live.oi == null ? '—' : live.oi.toLocaleString('en-US', { maximumFractionDigits: 0 })}</dd><dt>OI 7일</dt><dd>${pct(oiChange7(s), 1)}</dd></dl>
+      <dl class="kv num"><dt>미결제약정</dt><dd>${live.oi == null ? '—' : live.oi.toLocaleString('en-US', { maximumFractionDigits: 0 })}</dd><dt>OI 7일</dt><dd>${pct(oiChange7(s), 1)}</dd></dl>
       <button class="btn pri" data-open-obs="${s}">관찰에서 열기</button>`;
     $('#drawer').classList.add('open'); $('#scrim').classList.add('open');
     PD = dg(s); const c = LightweightCharts.createChart($('#dChart'), chartOpts(220)), cs = c.addCandlestickSeries(candleOpts()), bars = S[s].h1.slice(-24 * 10); cs.setData(toC(bars));
-    const eg = engineLayer(); eg.data = { p: n.p, snap: barSnap(bars, 3600), strip: false, labels: false, lane: 'H1', views: S[s].levels, cards: [] }; eg.tfs = { H4: true, H1: true }; eg.cardsOn = false;
-    cs.attachPrimitive(eg); c.timeScale().fitContent();
+    c.timeScale().fitContent();
   }
   const closeDrawer = () => { $('#drawer').classList.remove('open'); $('#scrim').classList.remove('open'); };
   document.addEventListener('click', e => {
@@ -564,42 +453,41 @@ export async function startDesk() {
   const MTF_TF = [['d1', '일봉', 86400, 3, 0.15], ['h4', '4시간', 14400, 3, 0.12], ['h1', '1시간', 3600, 3, 0.09], ['m15', '15분', 900, 4, 0.07]];
   const mtfPref = (() => { try { return JSON.parse(localStorage.getItem(MTF_KEY) || 'null'); } catch (e) { return null; } })() || { tfs: { m15: true, h1: true, h4: true, d1: true }, n: 2, labels: true };
   const saveMtf = () => { try { localStorage.setItem(MTF_KEY, JSON.stringify(mtfPref)); } catch (e) { /* 저장 불가 */ } };
-  const OV = [['eng4', '4시간 지지·저항', '엔진 지도 · 빨강 저항 · 파랑 지지', '#e8e6df', true], ['eng1', '1시간 지지·저항', '엔진 지도', '#8c8a84', true], ['eng15', '15분 지지·저항', '엔진 지도 · 1시간봉 이하 화면', '#6f6d68', true], ['engAll', '먼 구간까지', '기본 = 시간대별 위 3·아래 3', '#5c5a55', false], ['ind', '엔진 지표 구간', 'EMA·VWAP', 'var(--vio)', true], ['cards', '엔진 카드', '기준 구간·손절·목표', 'var(--accent)', true],
-    ['marks', '발화·주문·체결', '', 'var(--ok)', true], ['liq', '청산 군집', '', 'var(--up)', true], ['plan', '손익비 박스', '고른 카드', 'var(--ok)', true],
+  const OV = [['liq', '청산 군집', '', 'var(--up)', true],
     ['ema', 'EMA 20·50', '엔진 추세 판단 기준', '#d97757', false], ['vwap', 'VWAP(일)', '', '#9b7bd6', false], ['bb', '볼린저 20·2', '', '#6e8bb3', false],
     ['strong', '데스크 제안 구간', '엔진 미사용', '#8c8a84', false], ['short', '데스크 단기 레벨', '엔진 미사용 · 1시간 이하 봉', '#8c8a84', false],
     ['vpvr', 'VPVR 1년', '데스크 계산', '#c8c6c0', false], ['refs', '지난주·지난달 고저', '돌파 추종 자리(10-22 연구)', '#b0aea8', false], ['pat', '피벗 추세선 패턴', '시안 계산 · 검증 전', 'var(--vio)', false]];
   const ovOn = Object.fromEntries(OV.map(o => [o[0], o[4]]));
   const OV_DESK = ['strong', 'short', 'vpvr', 'refs'];
-  const OV_SIGPANEL = ['cards', 'marks', 'pat'];  // 신호 패널에서 켜고 끈다(봇이 쓰는 것 · 시안 패턴)
+  const OV_SIGPANEL = ['pat'];  // 신호 패널에서 켜고 끈다(시안 패턴)
   const ovBtn = ([k, l, n, c]) => `<button class="ov" type="button" data-ov="${k}" aria-pressed="${ovOn[k]}" style="--c:${c}"><i style="background:${c}"></i><span class="lb">${l}${n ? `<small>${n}</small>` : ''}</span><span class="sw" aria-hidden="true"></span></button>`;
   // 지표 패널 = 트레이딩뷰식 한 줄 목록(이름 · 눈 · 톱니바퀴). 세부 선택은 설정 창 안에서만(정민님 10-22 "다 펼쳐놓지 말고").
   const EYE = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
   const GEAR = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>';
   const IND = [
     { k: 'g_mtf', name: '지지·저항', sub: '15분·1시간·4시간·일봉 · 지금 봉으로 계산', cfg: 'mtf', on: true },
-    { k: 'g_sr', name: '엔진 지도 구간', sub: '봇이 쓰는 구간 · 판단 시각 주의', members: ['eng4', 'eng1', 'eng15', 'engAll', 'ind'], on: false },
     { k: 'g_ma', name: '이동평균', sub: '단순·지수 · 기간·색·두께는 설정', cfg: 'ma', on: true },
-    { k: 'terdien', name: 'TERDIEN 지표', sub: '종합 신호 · 손익 박스 · 추세 점수 칸', cfg: 'terdien' },
+    { k: 'terdien', name: '섀도우 엔진', sub: '돌파 + 지지 눌림 · 상자·지지 구간 · 추적 손절선', cfg: 'terdien' },
     { k: 'vwap', name: 'VWAP(일)' }, { k: 'bb', name: '볼린저 20·2' },
-    { k: 'liq', name: '청산 군집' }, { k: 'plan', name: '손익비 박스', sub: '고른 카드' },
+    { k: 'liq', name: '청산 군집' },
     { k: 'g_desk', name: '데스크 참고 레벨', sub: '봇 미사용', members: ['strong', 'short', 'vpvr', 'refs'], on: false }];
   IND.forEach(g => { if (g.k.startsWith('g_')) ovOn[g.k] = g.on; });
   // TERDIEN 지표 설정(브라우저 기억): 하단 점수 칸 · 차트 표식 · 표시 등급 · 실제 잡는 매매만
-  const TER_KEY = 'desk.terdien.v1';
-  const terPref = (() => { try { return JSON.parse(localStorage.getItem(TER_KEY) || 'null'); } catch (e) { return null; } })() || { on: true, line: true, marks: true, grade: '중', taken: true };
-  if (!terPref.rr) terPref.rr = 'live';
+  const TER_KEY = 'desk.terdien.v3';  // V3(10-26): 기본 = 열린 거래 + 최근 끝난 10개(경로까지 보이게)
+  const terPref = (() => { try { return JSON.parse(localStorage.getItem(TER_KEY) || 'null'); } catch (e) { return null; } })() || { on: true, line: false, marks: true, grade: '중', taken: true };
+  terPref.line = false;  // V2 = 신호 엔진 — 연속 점수 칸 없음(실시간 판단 점수는 신호마다)
+  if (!terPref.rr) terPref.rr = 'recent';
   const saveTer = () => { try { localStorage.setItem(TER_KEY, JSON.stringify(terPref)); } catch (e) { /* 저장 불가 — 이번 화면에서만 */ } };
   ovOn.terdien = terPref.on !== false;
   const GRP_OF = {}; IND.forEach(g => (g.members || []).forEach(m => { GRP_OF[m] = g.k; }));
   const eff = k => GRP_OF[k] ? ovOn[GRP_OF[k]] && ovOn[k] : ovOn[k];
-  const NO_DATA = { eng15: '엔진이 아직 15분 구간을 보내지 않음' };
+  const NO_DATA = {};
   const eyeRow = (k, name, sub, cfg) => `<div class="irow"><span class="nm">${name}${sub ? `<small>${sub}</small>` : ''}</span>`
     + `<button class="iconbtn eye" type="button" data-eye="${k}" aria-pressed="${!!ovOn[k]}" aria-label="${name} 보이기" title="보이기">${EYE}</button>`
     + (cfg ? `<button class="iconbtn" type="button" data-gcfg="${cfg}" aria-label="${name} 설정" title="설정">${GEAR}</button>` : '<span class="iconbtn" aria-hidden="true"></span>') + `</div>`;
   function renderOvs() {
     $('#ovs').innerHTML = IND.map(g => eyeRow(g.k, g.name, g.sub, g.members ? g.k : g.cfg)).join('')
-      + `<p class="cap" style="margin-top:10px">신호·패턴·엔진 카드·체결은 신호 패널에서 켜고 끕니다.</p>`;
+      + `<p class="cap" style="margin-top:10px">섀도우 엔진·검증 신호·시안 패턴은 신호 패널에서도 켜고 끕니다.</p>`;
   }
   renderOvs();
   // 그룹 설정 창: 구성 항목 켜고 끄기(바로 적용). 데이터가 없는 항목은 이유와 함께 비활성.
@@ -607,12 +495,11 @@ export async function startDesk() {
     const g = IND.find(x => x.k === gk); if (!g) return;
     const row = m => { const o = OV.find(x => x[0] === m), nd = NO_DATA[m];
       return `<label class="sigrow"><input type="checkbox" data-gm="${m}" ${ovOn[m] && !nd ? 'checked' : ''} ${nd ? 'disabled' : ''}><span class="nm"><i class="dot" style="background:${o[3]}"></i> ${o[1]}</span><span class="sst">${nd || o[2] || ''}</span></label>`; };
-    openDlg(`<div class="pn-h"><h2>${g.name} 설정</h2><button class="btn" data-close="1">닫기</button></div>${g.members.map(row).join('')}
-      ${gk === 'g_sr' ? '<p class="cap">엔진 지도가 멈춰 있으면(봇 꺼짐) 구간은 그 판단 시각 값입니다. 10-22 연구: 지지·저항에서 가격이 버티는 비율은 우연 수준 — 참고용.</p>' : ''}`);
+    openDlg(`<div class="pn-h"><h2>${g.name} 설정</h2><button class="btn" data-close="1">닫기</button></div>${g.members.map(row).join('')}`);
   }
   const renderOvLeg = () => { $('#ovLeg').innerHTML = (ovOn.g_mtf ? `<span><i style="--c:#ff5a6a"></i>지지·저항 ${MTF_TF.filter(([k]) => mtfPref.tfs[k]).map(x => x[1]).join('·')}</span>` : '') + OV.filter(o => eff(o[0]) && !NO_DATA[o[0]]).map(([, l, , c]) => `<span><i style="--c:${c}"></i>${l}</span>`).join('')
     + (ovOn.g_ma ? MA_CFG.filter(m => m.on).map(m => `<span><i style="--c:${m.color}"></i>${maName(m)}</span>`).join('') : '')
-    + (ovOn.terdien ? `<span><i style="--c:var(--accent)"></i>TERDIEN</span>` : ''); };
+    + (ovOn.terdien ? `<span><i style="--c:var(--accent)"></i>섀도우 엔진</span>` : ''); };
   renderOvLeg();
   const H = {};
   document.addEventListener('click', e => {
@@ -718,19 +605,18 @@ export async function startDesk() {
       m.on = f('on').checked; m.type = f('type').value; m.n = Math.max(2, Math.min(500, Math.round(+f('n').value || m.n))); m.color = f('color').value; m.w = +f('w').value; });
   }
   function applyOv() {
-    ['strong', 'short', 'vpvr', 'liq', 'refs', 'plan', 'pat'].forEach(k => { if (H[k]) H[k].set(eff(k) && (k !== 'short' || ['m1', 'm15', 'h1'].includes(tf))); });
+    ['strong', 'short', 'vpvr', 'liq', 'refs', 'pat'].forEach(k => { if (H[k]) H[k].set(eff(k) && (k !== 'short' || ['m1', 'm15', 'h1'].includes(tf))); });
     if (H.mtf) H.mtf.set(ovOn.g_mtf);
     if (H.terRR) H.terRR.set(ovOn.terdien && (terPref.rr || 'live') !== 'off' && !!H.terRR.data);
-    if (H.eng) { H.eng.data.views = eff('engAll') ? H.viewsAll || H.eng.data.views : H.viewsNear || H.eng.data.views; H.eng.tfs = { H4: eff('eng4'), H1: eff('eng1'), M15: eff('eng15') && ['m1', 'm15', 'h1'].includes(tf) }; H.eng.cardsOn = ovOn.cards; H.eng.indOn = eff('ind'); H.eng.set(eff('eng4') || eff('eng1') || eff('eng15') || ovOn.cards || eff('ind')); }
-    if (H.cs) { H.cs.setMarkers([...(ovOn.marks ? H.marks || [] : []), ...(H.sigMarks || []), ...(ovOn.terdien ? H.terMarks || [] : [])].sort((a, b) => a.time - b.time)); (H.planRefs || []).forEach(l => H.cs.removePriceLine(l)); H.planRefs = ovOn.plan ? (H.planLines || []).map(o => H.cs.createPriceLine(o)) : []; }
+    if (H.cs) H.cs.setMarkers([...(H.sigMarks || []), ...(ovOn.terdien ? H.terMarks || [] : [])].sort((a, b) => a.time - b.time));
     ['ema', 'vwap', 'bb'].forEach(k => (H[k] || []).forEach(s => s.applyOptions({ visible: ovOn[k] })));
     (H.ma || []).forEach((sr, i) => sr && MA_CFG[i] && sr.applyOptions({ visible: ovOn.g_ma && MA_CFG[i].on }));
     $('#patLabel').hidden = !ovOn.pat || !H.patName;
     renderOvLeg();
   }
-  const TOOLS = [['trend', '추세', 'M3 17l6-6 4 4 8-8M14 7h7v7'], ['setup', '셋업', 'M4 5h16M4 12h10M4 19h7M17 15l3 3-3 3'], ['book', '호가', 'M4 6h10M4 10h14M4 14h8M4 18h12'], ['ind', '지표', 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5'],
+  const TOOLS = [['trend', '추세', 'M3 17l6-6 4 4 8-8M14 7h7v7'], ['book', '호가', 'M4 6h10M4 10h14M4 14h8M4 18h12'], ['ind', '지표', 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5'],
     ['sig', '신호', 'M5 21V4h12l-2.5 4 2.5 4H5'], ['liq', '청산', 'M12 3c3 4 6 7 6 11a6 6 0 0 1-12 0c0-4 3-7 6-11z'], ['opt', '옵션', 'M4 20V10M10 20V4M16 20v-8M22 20H2'], ['der', '파생', 'M4 20V14M9 20V9M14 20v-4M19 20V5'], ['news', '뉴스', 'M5 4h11l3 3v13H5zM8 9h8M8 13h8'], ['ev', '일정', 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4']];
-  let tool = 'setup';
+  let tool = 'sig';
   $('#trail').innerHTML = TOOLS.map(([k, n, d]) => `<button class="tb2" type="button" data-tool="${k}" aria-pressed="${k === tool}"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>${n}</button>`).join('');
   function setTool(k) { tool = k; $$('#trail .tb2').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === k))); $$('#obsPanel .pp').forEach(pp => { pp.hidden = pp.dataset.pp !== k; }); $('#obsPanel .pin').scrollTop = 0; }
   document.addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) setTool(b.dataset.tool); });
@@ -766,47 +652,32 @@ export async function startDesk() {
     const ch = k => changeSec(s, k * 60);
     $('#oChips').innerHTML = [['5분', ch(5)], ['15분', ch(15)], ['1시간', change(s, 1)], ['4시간', change(s, 4)], ['1일', change(s, 24)], ['7일', change(s, 168)]].map(([k, v]) => `<span class="chip">${k} <b class="num ${cls(v)}">${pct(v)}</b></span>`).join('');
     const span = { m1: '1분봉 ' + (bars.length / 1440).toFixed(1) + '일', m15: '15분봉 ' + (bars.length / 96).toFixed(0) + '일', h1: '1시간봉 ' + (bars.length / 24).toFixed(0) + '일', h4: '4시간봉 ' + (bars.length / 6).toFixed(0) + '일', d1: '일봉 ' + (bars.length / 365).toFixed(1) + '년' }[tf];
-    $('#mainLabel').innerHTML = `${s} · ${span} · ${bars.length.toLocaleString('en-US')}봉${mapStale() ? ` · <span style="color:var(--warn)">엔진 지도 ${mapStale()} — 구간 상태는 그때 값, 색·%는 지금 가격 기준</span>` : ''}`;
-    const nTf = k => S[s].levels.filter(z => z.tf === k).length, nCard = readScenarioCards(D.rm, s, null).length;
-    $('#dataNote').innerHTML = `<span>엔진 4H 구간 ${nTf('H4')} · 1H ${nTf('H1')} · 현재가 ±3% 안 ${HI(s).n_engine_near} · 열린 카드 ${nCard}</span><details class="why"><summary>데이터 출처</summary><p>봉 = 레이크(~${kst(S[s].lakeEnd)}) + 공개 시세 보충 + 상주 엔진 실시간 1분봉. 구간·카드·발화·체결 = 엔진 readmodel(지도·카드북·주문 축). 차단 = 엔진이 T1·T2·여유 R 계산에 쓰는 장애물 구간. 마우스를 올리면 그 가격의 구간·카드 전부. 데스크 제안 구간·단기 레벨·VPVR = 데스크 계산(엔진 미사용, 겹쳐 보기에서 켬).</p></details>`;
+    $('#mainLabel').innerHTML = `${s} · ${span} · ${bars.length.toLocaleString('en-US')}봉`;
+    $('#dataNote').innerHTML = `<details class="why"><summary>데이터 출처</summary><p>봉 = 레이크(~${kst(S[s].lakeEnd)}) + 공개 시세 보충 + 상주 엔진 실시간 1분봉. 구간·카드·발화·체결 = 엔진 readmodel(지도·카드북·주문 축). 차단 = 엔진이 T1·T2·여유 R 계산에 쓰는 장애물 구간. 마우스를 올리면 그 가격의 구간·카드 전부. 데스크 제안 구간·단기 레벨·VPVR = 데스크 계산(엔진 미사용, 겹쳐 보기에서 켬).</p></details>`;
     const chart = LightweightCharts.createChart($('#mainChart'), chartOpts($('#mainChart').clientHeight)); mainChart = chart;
     const cs = chart.addCandlestickSeries({ ...candleOpts(), priceFormat: { type: 'price', precision: dg(s), minMove: Math.pow(10, -dg(s)) } });
     // 가격 칸(칸 0)은 위아래 여백만 둔다(위 = 차트 이름표, 아래 = VPVR·청산 군집 범례 자리). 보조지표는 아래 칸 1~3.
     cs.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.06 } }); cs.setData(toC(bars));
     const vis = bars.slice(-SPAN[tf]), vLo = Math.min(...vis.map(r => r[3])), vHi = Math.max(...vis.map(r => r[2])), pad = (vHi - vLo) * 0.08;
     const inView = (lo, hi) => hi > vLo - pad && lo < vHi + pad;
-    // 겹침 레이어(아래 → 위): VPVR · 데스크 제안 구간 · 엔진 지도(구간 띠·4H/1H 기둥·카드 기준 구간 | 위층: 카드 선·이름표) · 청산 · 단기 · 기준선 · 손익비 · 패턴
+    // 겹침 레이어(아래 → 위): VPVR · 데스크 제안 구간 · 청산 · 단기 · 기준선 · 패턴
     const vv = vpvrLayer(); vv.data = HI(s).vp; cs.attachPrimitive(vv); H.vpvr = vv;
     const hz = hzLayer(); hz.data = HI(s).strong.filter(z => inView(z.lo, z.hi)).map(z => ({ ...z, role: zrole(z, p), name: zname(z, p), why: zwhy(z) })); cs.attachPrimitive(hz); H.strong = hz;
-    const cd = candidates(s); if (!autoSel[s]) { autoSel[s] = 1; if (cd.top[0]) sel.add(cd.top[0].key); }
     const dur = DUR[tf], snap = barSnap(bars, dur), INSET = 34;
-    H.viewsAll = withStart(S[s].levels, bars, false); H.viewsNear = withStart(nearViews(S[s].levels, p), bars, true);
-    const eg = engineLayer(); eg.data = { p, snap, strip: true, lane: primaryLane(tf), lastBar: bars[bars.length - 1][0], views: ovOn.engAll ? H.viewsAll : H.viewsNear, overlays: S[s].overlays || [], cards: cd.all.filter(x => x.zone.lo != null && x.zone.hi != null).map(x => ({ ...x, focus: sel.has(x.key) })) };
-    eg.tfs = { H4: ovOn.eng4, H1: ovOn.eng1, M15: ovOn.eng15 && ['m1', 'm15', 'h1'].includes(tf) }; eg.cardsOn = ovOn.cards; eg.indOn = ovOn.ind; cs.attachPrimitive(eg); H.eng = eg;
     const lq = liqLayer(); lq.data = { ...liqBins(s, vLo - pad, vHi + pad, 70), inset: INSET }; cs.attachPrimitive(lq); H.liq = lq;
     const sh = shortLayer(); sh.data = HI(s).short; cs.attachPrimitive(sh); H.short = sh;
     const mt = mtfLayer(); mt.data = null; cs.attachPrimitive(mt); H.mtf = mt;
     const rf = refsLayer(); rf.data = { refs: HI(s).refs.filter(x => inView(x.p, x.p)), p }; cs.attachPrimitive(rf); H.refs = rf;
-    const chosen = cd.all.filter(x => sel.has(x.key) && x.t1 != null);
-    H.plan = null; if (chosen.length) { const rr = rrLayer(); rr.data = { t0: bars[bars.length - 1][0], inset: INSET, items: chosen.map(x => ({ entry: x.limit ?? x.entry, stop: x.stop, t1: x.t1 })) }; cs.attachPrimitive(rr); H.plan = rr; }
-    // 고른 카드의 선 = 가격선(가격축에 값 표시): 진입 한도 · 손절(논지) · 비상선 · T1(비용 반영 R) · T2
-    H.planLines = chosen.flatMap(x => [[x.limit ?? x.entry, '#eeede9', 0, `${x.code} 진입 한도`], [x.stop, '#ff7a45', 0, `${x.code} 손절`], [x.emerg, '#ff5a6a', 2, `${x.code} 비상`],
-      [x.t1, '#37cfa3', 0, `${x.code} T1${x.r == null ? '' : ' · ' + x.r.toFixed(1) + 'R'}`], [x.t2, '#37cfa3', 2, `${x.code} T2`]].filter(l => l[0] != null)
-      .map(([price, color, lineStyle, title]) => ({ price, color, lineStyle, title, lineWidth: 1, axisLabelVisible: true })));
-    H.planRefs = [];
-    H.cs = cs; H.marks = engineMarks(s, bars, dur);
-    // 마우스가 가리키는 가격의 엔진 구간·카드 전부(겹친 구간 포함) — 이름표가 없는 구간도 여기서 읽는다
+    H.cs = cs;
+    // 마우스 설명: 그 봉의 섀도우 엔진·검증 신호
     const tip = $('#zoneTip'); tip.hidden = true;
     chart.subscribeCrosshairMove(param => {
       if (!param.point || param.paneIndex !== 0) { tip.hidden = true; return; }
       const sg = param.time != null && H.sigAt ? H.sigAt.get(param.time) || [] : [];
       const tg = param.time != null && H.terAt && ovOn.terdien ? H.terAt.get(param.time) || [] : [];
       const price = cs.coordinateToPrice(param.point.y); if (price == null) { tip.hidden = true; return; }
-      const engOn = H.eng && H.eng.on;
-      const vs = engOn ? H.eng.data.views.filter(z => H.eng.tfs[z.tf] && z.lo <= price && z.hi >= price).sort((a, b) => (a.tf === 'H4' ? 0 : 1) - (b.tf === 'H4' ? 0 : 1)) : [];
-      const cs2 = engOn && H.eng.cardsOn ? H.eng.data.cards.filter(x => x.zone.lo <= price && x.zone.hi >= price) : [];
-      if (!vs.length && !cs2.length && !sg.length && !tg.length) { tip.hidden = true; return; }
-      tip.innerHTML = tg.map(m => terTip(s, m)).join('') + sg.map(m => sigTip(s, m)).join('') + cs2.map(x => cardTip(s, x)).join('') + vs.map(z => viewTip(s, z, p)).join('');
+      if (!sg.length && !tg.length) { tip.hidden = true; return; }
+      tip.innerHTML = tg.map(m => terTip(s, m)).join('') + sg.map(m => sigTip(s, m)).join('');
       tip.hidden = false; const box = $('#mainChart'), tw = tip.offsetWidth, th = tip.offsetHeight;
       tip.style.left = Math.max(4, Math.min(box.clientWidth - tw - 90, param.point.x + 16)) + 'px'; tip.style.top = Math.max(4, Math.min(box.clientHeight - th - 4, param.point.y + 16)) + 'px';
     });
@@ -869,26 +740,18 @@ export async function startDesk() {
   // ── TERDIEN 지표(2026-10-22 정민님 "우리만의 지표"): 연구에서 고정한 점수 모델(A안 4시간 추세 점수 + CFTC 기관 포지션·청산 추정)을
   //    최근 봉에 그대로 적용한 값. 선 = 4시간 봉 마감마다 "지금 롱/숏으로 들어가면 받을 점수", 표식 = 추세 신호 5종이 뜬 자리의 점수·등급·물량 배수.
   //    모델은 신호가 뜬 자리로 학습했으므로 신호 없는 봉의 선 값은 참고용 맥락. 봇은 쓰지 않는다.
-  const TER_FEAT = { dvol: 'BTC 옵션 변동성(DVOL)', dvol_chg: 'DVOL 24시간 변화', macd_with: 'MACD가 같은 방향', macd_rising: 'MACD 같은 방향으로 커짐', taker_ratio: '최근 4시간 테이커 매수 비율',
-    fvg_with: '같은 방향 미체결 FVG', xv_oi_chg: '전 거래소 OI 24시간 변화', top_ls_chg: '상위 트레이더 롱숏비 변화', oi_up: 'OI 24시간 증가', vwap_with: '7일 VWAP 위(롱)·아래(숏)', adx: 'ADX 추세 강도',
-    squeeze: '볼린저 폭 백분위', chop: '20 EMA 교차 횟수(휩쏘)', vol_spike: '신호 봉 거래량 배수', cvd_with: 'CVD가 같은 방향', global_ls: '계정 롱숏 쏠림', funding_pct: '펀딩 백분위', xv_fund: '바이낸스−바이비트 펀딩',
-    fear_greed: '공포탐욕', stable_30d: '스테이블코인 30일 증가', macro_near: '12시간 안 미국 지표 발표', crowd: '펀딩 쏠림', rsi_hot: 'RSI 과열', long: '롱 방향',
-    n_cftc_lev: 'CFTC 레버리지 펀드 순포지션', n_cftc_lev_chg: 'CFTC 레버리지 펀드 주간 변화', n_cftc_am: 'CFTC 자산운용사 순포지션', n_cftc_am_chg: 'CFTC 자산운용사 주간 변화',
-    n_liq_long_24h: '롱 청산 추정 24시간', n_liq_short_24h: '숏 청산 추정 24시간', n_liq_net_24h: '청산 순(숏−롱) 24시간', n_oi_px_div: '가격과 반대로 쌓인 OI',
-    sig_DON20: '신호: 20봉 돌파', sig_VOLBRK: '신호: 급등락 돌파', sig_SUPERTREND: '신호: 슈퍼트렌드 전환', sig_MA: '신호: 50이평 돌파', sig_PISTOL: '신호: 권총' };
   const TER_GRADE_OK = { '상': ['상'], '중': ['상', '중'], '하': ['상', '중', '하'] };
-  const TER_GROUPS = ['추세 점수', '강한 신호', '상승장 숏', '1시간'];
   const zTxt = v => v == null ? '—' : `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)}`;
-  const terShow = m => (m.grade === '고정' || m.grade === '대기' || (TER_GRADE_OK[terPref.grade] || TER_GRADE_OK['중']).includes(m.grade)) && (!terPref.taken || m.taken) && (terPref.groups || {})[m.group] !== false;
+  const terShow = m => (m.grade === '재생' || m.grade === '고정' || m.grade === '대기' || (TER_GRADE_OK[terPref.grade] || TER_GRADE_OK['중']).includes(m.grade)) && (!terPref.taken || m.taken || m.status === '대기') && (terPref.groups || {})[m.group] !== false;
   function buildTer() {
     const ctx = H.sigCtx; if (!ctx || !ovOn.terdien) { renderTerSide(null); if (H.terRR) H.terRR.set(false); return; }
     PANEL.terdien(ctx.s).then(({ doc, model }) => { if (H.sigCtx !== ctx) return;
-      if (!doc || !doc.line || !doc.line.length) { $('#paneTer').innerHTML = H.terL ? 'TERDIEN 점수 · <span class="warnc">피드 없음</span> — 데스크 피드가 30분마다 만듭니다' : ''; renderTerSide(null); return; }
+      if (!doc || !doc.marks) { renderTerSide(null); return; }  // 엔진이 아직 한 번도 안 돎(피드 없음) — 신호 패널에 사유
       H.terDoc = { doc, model }; const { bars, dur } = ctx;
       // 늦게 끝난 원천(데이터 끝보다 48시간, 주간 발표인 CFTC는 10일 넘게 이전) — 점수는 그 시각 값으로 계속 채워지므로 이름과 날짜를 밝힌다
       const stale = Object.entries(doc.sources || {}).filter(([k, t]) => t == null || t < doc.data_end - (k.startsWith('CFTC') ? 240 : 48) * 3600).map(([k, t]) => `${k} ${t == null ? '없음' : kday(t) + '까지'}`);
       H.terStale = stale.length ? `<span class="warnc">오래된 원천: ${esc(stale.join(' · '))}</span>` : '';
-      if (H.terL) { const L = []; let j = -1; const src = doc.line;
+      if (H.terL && doc.line && doc.line.length) { const L = []; let j = -1; const src = doc.line;
         for (const r of bars) { const tt = r[0] + dur; if (tt < src[0][0] || r[0] > src[src.length - 1][0] + 14400) continue; while (j + 1 < src.length && src[j + 1][0] <= tt) j++; if (j < 0) continue;
           const [, zl, zs] = src[j]; if (zl == null || zs == null) continue; const v = (zl - zs) / 2, strong = Math.max(zl, zs) >= 0.5;
           L.push({ time: r[0], value: v, color: v >= 0 ? `rgba(255,90,106,${strong ? 0.85 : 0.35})` : `rgba(77,143,255,${strong ? 0.85 : 0.35})` }); }
@@ -899,18 +762,18 @@ export async function startDesk() {
       ms.forEach(m => { const time = snap(m.t - 1); if (time == null) return; H.terAt.set(time, [...(H.terAt.get(time) || []), m]); const key = time + (m.long ? 'L' : 'S'); const g = grp.get(key);
         if (!g) grp.set(key, { ...m, time, n: 1 }); else { g.n++; if ((m.z ?? -9) > (g.z ?? -9)) Object.assign(g, { grade: m.grade, z: m.z }); } });
       const gs = [...grp.values()].sort((a, b) => a.time - b.time), cut = gs.length - (dur >= 86400 ? 5 : 8);
-      H.terMarks = gs.map((g, i) => { const solid = g.grade === '상' || g.status === '진행 중';
-        return { time: g.time, position: g.long ? 'belowBar' : 'aboveBar', shape: 'circle', color: solid ? css(g.long ? '--up' : '--down') : (g.long ? 'rgba(255,90,106,0.5)' : 'rgba(77,143,255,0.5)'),
-          text: i < cut ? '' : `T${['상', '중', '하'].includes(g.grade) ? g.grade : ''}${g.n > 1 ? '×' + g.n : ''}`, size: solid ? 1.3 : 0.9 }; });
-      // 손익 박스: 진행 중 신호 전부 + (설정) 최근 끝난 신호. 같은 묶음·신호는 최신 1개만.
-      if (H.terRR) { const live = ms.filter(m => m.status === '진행 중'), done = terPref.rr === 'recent' ? ms.filter(m => m.status !== '진행 중').slice(-6) : [];
+      // V2: 방향 화살표(청산 군집 막대 위에서도 읽히게) — 엔진 시작 뒤 신호 = 진한 색·크게, 재생 = 같은 색 조금 옅게
+      H.terMarks = gs.map((g, i) => { const solid = !g.replay;
+        return { time: g.time, position: g.long ? 'belowBar' : 'aboveBar', shape: g.long ? 'arrowUp' : 'arrowDown', color: solid ? css(g.long ? '--up' : '--down') : (g.long ? 'rgba(255,90,106,0.85)' : 'rgba(110,165,255,0.9)'),
+          text: i < cut ? '' : `${{ BASE: 'B', ADD: 'A', TL: 'T', BRK: 'B', SP: 'S', T20: 'T' }[g.sig] || 'T'}${['상', '중', '하'].includes(g.grade) ? g.grade : ''}${g.n > 1 ? '×' + g.n : ''}`, size: solid ? 2.4 : 1.8 }; });
+      // 손익 박스: 진행 중 신호 + 대기 주문 전부 + (설정) 최근 끝난 신호.
+      if (H.terRR) { const live = ms.filter(m => m.status === '진행 중' || m.status === '대기'), done = terPref.rr === 'recent' ? ms.filter(m => m.status !== '진행 중' && m.status !== '대기').slice(-10) : [];
         H.terRR.data = terPref.rr === 'off' ? null : { items: [...done, ...live], snap, last: bars[bars.length - 1][0], dur, s: ctx.s }; H.terRR.set(terPref.rr !== 'off'); }
       renderTerSide(doc); applyOv(); });
   }
-  // 손익비 박스(트레이딩뷰 롱·숏 포지션 도구처럼): 신호 봉에서 청산 봉(진행 중이면 오른쪽 끝)까지, 기준가 ~ 목표 = 초록, 기준가 ~ 손절 = 빨강.
-  // 추적 청산(목표 없음) 신호는 3R 자리를 옅게. 진행 중인 신호는 오른쪽에 가격·R 이름표, 판정 모양(패턴)도 함께.
   // 손익비 박스(트레이딩뷰 롱·숏 포지션 도구처럼): 신호 봉에서 시작해 청산 봉까지(진행 중이면 30봉 폭), 기준가~목표 = 초록, 기준가~손절 = 빨강.
-  // 기본은 옅게 + 신호 이름만. 신호 패널에서 고른 신호(H.terFocus)는 진하게 + 목표·손절·기준 가격과 판정 모양. 추적 청산은 3R 자리를 옅게.
+  // 고정 목표가 없는 돌파(BASE)는 엔진 규칙 그대로: 초록 = 추적 시작 자리(+1R), 그 뒤는 최고 유리가에서 4 ATR 뒤 따라가는 손절(점선, 지금 값).
+  // 기본은 옅게 + 신호 이름만. 신호 패널에서 고른 신호(H.terFocus)는 진하게 + 가격 이름표.
   const terKey = m => `${m.sig}|${m.t}`;
   function terRRLayer() {
     return new Layer((c, sc, L) => { const d = L.data; if (!d || !d.items.length) return;
@@ -918,22 +781,48 @@ export async function startDesk() {
       const X = t => { if (t == null) return null; if (t > d.last + d.dur) return W; const b = d.snap(t); if (b == null) return null; const x = ts.timeToCoordinate(b); return x == null ? null : x * hr; };
       const Y = p => { const y = L.series.priceToCoordinate(p); return y == null ? null : y * r; };
       const focus = H.terFocus, items = focus ? d.items.filter(m => terKey(m) === focus) : d.items;
-      items.forEach(m => { const live = m.status === '진행 중', on = !!focus, x0 = X(m.t - 1); if (x0 == null) return;
-        const xe = live ? null : X(m.exit_t - 1), x1 = Math.min(W, xe != null ? Math.max(xe, x0 + 6 * hr) : x0 + 30 * bw);
-        const w = Math.max(6 * hr, x1 - x0), R = Math.abs(m.entry - m.stop), tgt = m.target ?? (m.long ? m.entry + 3 * R : m.entry - 3 * R);
-        const ye = Y(m.entry), ys = Y(m.stop), yt = Y(tgt); if ([ye, ys, yt].some(v => v == null)) return;
+      items.forEach(m => { const live = m.status === '진행 중', on = !!focus;
+        // V3 돌파: 상자(직전 12봉 고저, 금색 점선) — 대기 주문이면 위 돌파가(주황 점선)·취소선(회색 점선)을 지금까지 긋고 끝
+        if (m.box) { const bx0 = X(m.box.t0), bx1 = X(m.box.t1 - 1), by0 = Y(m.box.hi), by1 = Y(m.box.lo);
+          if (![bx0, bx1, by0, by1].some(v => v == null)) { c.strokeStyle = `rgba(201,162,39,${on ? 0.9 : 0.6})`; c.lineWidth = r; c.setLineDash([4 * hr, 3 * hr]);
+            c.strokeRect(bx0, by0, Math.max(2 * hr, bx1 - bx0), Math.max(2 * r, by1 - by0)); c.setLineDash([]); }
+          if (m.status === '대기') { const ya = Y(m.trigger), yc = Y(m.cancel), xa = m.sig === 'SP' ? bx0 : bx1 ?? X(m.t - 1); if (xa == null || ya == null) return;
+            c.setLineDash([5 * hr, 4 * hr]); c.lineWidth = 1.2 * r; c.strokeStyle = 'rgba(255,170,90,0.9)'; c.beginPath(); c.moveTo(xa, ya); c.lineTo(W, ya); c.stroke();
+            if (yc != null) { c.strokeStyle = 'rgba(160,160,160,0.6)'; c.beginPath(); c.moveTo(xa, yc); c.lineTo(W, yc); c.stroke(); }
+            c.setLineDash([]); c.font = font(sc, 10, 500); c.textAlign = 'left'; c.fillStyle = 'rgba(255,190,120,0.95)';
+            // 오른쪽 지지·저항 이름표 띠(약 190px)와 겹치지 않게 상자 끝에서 왼쪽으로 당김
+            const lt = `${m.sig === 'SP' ? '지정가 매수' : '돌파 대기'} ${fpS(d.s, m.trigger)} · ${kst(m.expire_t)}까지`;
+            const lw = c.measureText(lt).width, lx = Math.max(0, Math.min(xa + 4 * hr, W - 190 * hr - lw));
+            c.fillText(lt, lx, ya - 4 * r); return; } }
+        const x0 = X((m.fill_t ?? m.t) - 1); if (x0 == null) return;
+        const xe = live ? null : X(m.exit_t - 1), x1 = Math.min(W, xe != null ? Math.max(xe, x0 + 6 * hr) : (m.path ? W : x0 + 30 * bw));
+        const w = Math.max(6 * hr, x1 - x0), R = Math.abs(m.entry - m.stop), tgt = m.target ?? (m.trail ? m.trail.arm : null), t20 = m.sig === 'T20';
+        const ye = Y(m.entry), ys = Y(m.stop), yt = tgt == null ? null : Y(tgt); if (ye == null || ys == null || (yt == null && !t20)) return;
         const a = on ? 1 : live ? 0.55 : 0.35;
-        c.fillStyle = `rgba(55,207,163,${(m.target == null ? 0.08 : 0.17) * a})`; c.fillRect(x0, Math.min(ye, yt), w, Math.abs(yt - ye));
+        if (yt != null) { c.fillStyle = `rgba(55,207,163,${0.17 * a})`; c.fillRect(x0, Math.min(ye, yt), w, Math.abs(yt - ye)); }
         c.fillStyle = `rgba(255,90,106,${0.17 * a})`; c.fillRect(x0, Math.min(ye, ys), w, Math.abs(ys - ye));
         c.lineWidth = r; c.strokeStyle = `rgba(224,224,224,${0.75 * a})`; c.beginPath(); c.moveTo(x0, ye); c.lineTo(x0 + w, ye); c.stroke();
-        c.strokeStyle = `rgba(55,207,163,${0.55 * a})`; c.strokeRect(x0, Math.min(ye, yt), w, Math.abs(yt - ye));
+        if (yt != null) { c.strokeStyle = `rgba(55,207,163,${0.55 * a})`; c.strokeRect(x0, Math.min(ye, yt), w, Math.abs(yt - ye)); }
         c.strokeStyle = `rgba(255,90,106,${0.55 * a})`; c.strokeRect(x0, Math.min(ye, ys), w, Math.abs(ys - ye));
+        const yn = m.trail && m.trail.now != null ? Y(m.trail.now) : null;  // 지금 따라가는 손절
+        if (m.path && m.path.length) {  // V3: 손절·추적선이 실제로 올라간 경로(계단) + 불타기(✚) + 청산(×)
+          c.strokeStyle = `rgba(255,170,90,${Math.min(1, 1.3 * a)})`; c.lineWidth = 1.4 * r; c.beginPath(); let px = null, py = null;
+          m.path.forEach(([t, v]) => { const xx = Math.max(x0, X(t - 1) ?? x0), yy = Y(v); if (yy == null) return; if (px == null) c.moveTo(xx, yy); else { c.lineTo(xx, py); c.lineTo(xx, yy); } px = xx; py = yy; });
+          if (px != null) c.lineTo(x0 + w, py); c.stroke();
+          (m.adds || []).forEach(([t, v]) => { const xx = X(t - 1), yy = Y(v); if (xx == null || yy == null) return; const s2 = 4 * r;
+            c.strokeStyle = `rgba(255,170,90,${Math.min(1, 1.5 * a)})`; c.lineWidth = 2 * r; c.beginPath(); c.moveTo(xx - s2, yy); c.lineTo(xx + s2, yy); c.moveTo(xx, yy - s2); c.lineTo(xx, yy + s2); c.stroke(); });
+          if (!live && m.exit_px != null && xe != null) { const yy = Y(m.exit_px), s2 = 4 * r; if (yy != null) { c.strokeStyle = (m.r || 0) > 0 ? 'rgba(55,207,163,0.95)' : 'rgba(170,170,170,0.9)'; c.lineWidth = 1.6 * r;
+            c.beginPath(); c.moveTo(xe - s2, yy - s2); c.lineTo(xe + s2, yy + s2); c.moveTo(xe - s2, yy + s2); c.lineTo(xe + s2, yy - s2); c.stroke(); } } }
+        else if (yn != null) { c.strokeStyle = `rgba(255,170,90,${0.9 * a})`; c.setLineDash([4 * hr, 3 * hr]); c.beginPath(); c.moveTo(x0, yn); c.lineTo(x0 + w, yn); c.stroke(); c.setLineDash([]); }
         c.textAlign = 'left'; const lx = x0 + 4 * hr;
         if (!on) { if (live) { c.font = font(sc, 10, 500); c.fillStyle = `rgba(224,224,224,0.8)`; c.fillText(`${m.name}`, lx, ye - 4 * r); } return; }
-        c.font = font(sc, 11, 600); const yTop = Math.min(ye, yt, ys), yBot = Math.max(ye, yt, ys);
-        c.fillStyle = 'rgba(55,207,163,0.98)'; c.fillText(`${m.target == null ? '추적 · 3R 자리' : '목표'} ${fpS(d.s, tgt)} · +3R`, lx, m.long ? yTop + 13 * r : yBot - 5 * r);
-        c.fillStyle = 'rgba(255,122,110,0.98)'; c.fillText(`손절 ${fpS(d.s, m.stop)} · −1R`, lx, m.long ? yBot - 5 * r : yTop + 13 * r);
-        c.fillStyle = 'rgba(236,236,236,0.98)'; c.fillText(`${m.name} ${m.long ? '롱' : '숏'} · 기준 ${fpS(d.s, m.entry)} · 물량 ×${m.size.toFixed(1)}${m.r != null ? ` · 결과 ${m.r >= 0 ? '+' : '−'}${Math.abs(m.r).toFixed(2)}R` : ''}`, lx, ye - 5 * r);
+        c.font = font(sc, 11, 600); const ys3 = [ye, yt, ys].filter(v => v != null), yTop = Math.min(...ys3), yBot = Math.max(...ys3);
+        const ft = (txt, y) => { const tw = c.measureText(txt).width, x = Math.max(2 * hr, Math.min(lx, W - tw - 4 * hr)), col = c.fillStyle;  // 오른쪽 끝(좁은 화면)에서 잘리지 않게 안쪽으로
+          c.fillStyle = 'rgba(12,12,12,0.86)'; c.fillRect(x - 3 * hr, y - 12 * r, tw + 6 * hr, 16 * r); c.fillStyle = col; c.fillText(txt, x, y); };  // 지지·저항 이름표 위에서도 읽히게 바탕
+        if (!t20) { c.fillStyle = 'rgba(55,207,163,0.98)'; ft(m.target == null ? (m.trail.kind === 'swing4h' ? `+1R ${fpS(d.s, tgt)} 닿으면 본절 → 4시간 스윙 저점 아래 추적` : `+1R ${fpS(d.s, tgt)} 닿으면 ${m.trail.atr_m} ATR 뒤 추적 손절`) : `목표 ${fpS(d.s, tgt)} · +${(Math.abs(tgt - m.entry) / R).toFixed(1)}R`, m.long ? yTop + 13 * r : yBot - 5 * r); }
+        if (yn != null) { c.fillStyle = 'rgba(255,170,90,0.98)'; ft(t20 ? `청산선(10일 최고가) 지금 ${fpS(d.s, m.trail.now)}` : `추적 손절 지금 ${fpS(d.s, m.trail.now)}`, yn + (m.long ? 13 : -5) * r); }
+        c.fillStyle = 'rgba(255,122,110,0.98)'; ft(`손절 ${fpS(d.s, m.stop)} · −1R`, m.long ? yBot - 5 * r : yTop + 13 * r);
+        c.fillStyle = 'rgba(236,236,236,0.98)'; ft(`${m.name} ${m.long ? '롱' : '숏'} · 기준 ${fpS(d.s, m.entry)} · 계좌 위험 ${(m.size ?? 0).toFixed(1)}%${m.r != null ? ` · 결과 ${m.r >= 0 ? '+' : '−'}${Math.abs(m.r).toFixed(2)}R` : ''}`, ye - 5 * r);
         (m.geo || []).forEach(g => { const col = m.long ? RGB.res : RGB.sup;
           if (g.type === 'box') { const gx0 = X(g.t0), gx1 = X(g.t1 + (m.tf === '1D' ? 86400 : m.tf === '1H' ? 3600 : 14400) - 1), gy0 = Y(g.hi), gy1 = Y(g.lo); if ([gx0, gx1, gy0, gy1].some(v => v == null)) return;
             c.strokeStyle = `rgba(${col},${g.role === 'channel' ? 0.3 : 0.6})`; c.lineWidth = r; c.strokeRect(gx0, gy0, Math.max(2 * hr, gx1 - gx0), Math.max(2 * r, gy1 - gy0)); }
@@ -943,37 +832,52 @@ export async function startDesk() {
     }, 'bottom');
   }
   const fpS = (s, v) => v == null ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: PD });
-  const terStat = (m, md) => { const G = md && md.groups; if (!G) return '';
-    const f = x => x && x.n ? `${x.n}건 승률 ${(x.win * 100).toFixed(0)}% 평균 ${x.mean_r >= 0 ? '+' : '−'}${Math.abs(x.mean_r).toFixed(2)}R` : '0건';
-    if (m.group === '추세 점수') return md.grades ? `${m.grade}등급 과거 학습 안 쓴 구간 ${f(md.grades.oos[m.grade])} · 2026 ${f(md.grades.y2026[m.grade])}` : '';
-    if (m.group === '강한 신호') return G['강한신호'] && G['강한신호'].oos[m.grade] ? `강한 신호 ${m.grade}등급 과거 ${f(G['강한신호'].oos[m.grade])} · 2026 ${f(G['강한신호'].y2026[m.grade])}` : '';
-    const g = G[m.sig]; return g ? `이 신호 과거 학습 안 쓴 구간 ${f(g.oos)} · 2026 ${f(g.y2026)}` : ''; };
-  const terGradeTxt = m => m.grade === '고정' ? '크기 고정' : m.grade === '대기' ? '점수 대기(데이터 도착 전)' : `등급 ${m.grade} (점수 ${zTxt(m.z)})`;
+  // 실시간 판단 점수 B 항목(엔진 live_score) — 신호 방향 기준(+ = 그 방향 진입에 유리)
+  const B_NAME = { oi: '미결제약정 변화', flow: '테이커 흐름', fund: '펀딩 쏠림', g_ls: '개인 롱숏비(역)', top_ls: '큰손 롱숏비', liq: '4시간 청산', book: '호가 20단', whale: '하이퍼리퀴드 고래' };
+  const terStat = m => { if (m.sig === 'SP') return `${m.replay ? '재생 · 엔진 시작 전 구간(판정 표본 아님) · ' : ''}증거금 ${m.margin_pct ?? '—'}% × ${m.lev ?? '—'}배${m.trail && m.trail.be ? ' · 본전 올림' : ''}${m.mtm_r != null ? ` · 지금 ${m.mtm_r >= 0 ? '+' : '−'}${Math.abs(m.mtm_r).toFixed(2)}R` : ''}${m.pnl != null ? ` · ${usd(m.pnl)}` : m.pnl_open != null ? ` · ${usd(m.pnl_open)}` : ''}`;
+    if (m.sig === 'T20') return `${m.replay ? '재생 · 엔진 시작 전 구간(판정 표본 아님) · ' : ''}본절 없음 · 10일 최고가 닿으면 청산${m.mtm_r != null ? ` · 지금 ${m.mtm_r >= 0 ? '+' : '−'}${Math.abs(m.mtm_r).toFixed(2)}R` : ''}`;
+    if (m.sig === 'BRK') return `${m.replay ? '재생 · 엔진 시작 전 구간(판정 표본 아님) · ' : ''}불타기 ${(m.adds || []).length}회${m.trail && m.trail.be ? ' · 본절 올림' : ''}${m.mtm_r != null ? ` · 지금 ${m.mtm_r >= 0 ? '+' : '−'}${Math.abs(m.mtm_r).toFixed(2)}R` : ''}`;
+    if (m.replay) return '재생 · 엔진 시작 전 구간(동결 모델 학습 표본 안이라 성과 아님)'; const B = m.B; if (!B) return '';
+    return `실시간 판단 ${Object.entries(B.parts || {}).map(([k, v]) => `${B_NAME[k] || k} <span class="${v >= 0 ? 'okc' : 'warnc'}">${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)}</span>`).join(' · ')}`; };
+  const T1_NAME = { 1: '상승', 0: '횡보', '-1': '하락' };
+  const terGradeTxt = m => m.sig === 'T20' ? `20일 최저가 ${fpS(H.sigCtx ? H.sigCtx.s : 'BTC', m.level20)} 이탈 · 일봉 EMA200 아래${m.replay ? ' · 재생' : ''}` : m.sig === 'SP' ? `지지 ${fpS(H.sigCtx ? H.sigCtx.s : 'BTC', m.box ? m.box.lo : null)}~${fpS(H.sigCtx ? H.sigCtx.s : 'BTC', m.box ? m.box.hi : null)}${m.replay ? ' · 재생' : ''}` : m.sig === 'BRK' ? `BTC ${T1_NAME[m.btc_t1] || '—'} 국면${m.replay ? ' · 재생' : ''}` : m.grade === '재생' ? '재생' : `실시간 판단 ${zTxt(m.z)} · 크기 ×${m.B ? m.B.mult.toFixed(2) : '1.00'}`;
+  // 돌파(BASE) 청산 = 엔진 규칙: +1R 닿으면 최고 유리가에서 4 ATR 뒤 따라가는 손절, 상한 20 ATR(≈ +10R) · 16일
+  const terTrailTxt = (s, m) => m.trail && m.trail.kind === 'd10' ? `본절 없음 · 직전 10일 최고가에 닿으면 청산${m.trail.now != null ? `(지금 ${fp(s, m.trail.now)})` : ''}` : m.trail && m.trail.kind === 'swing4h' ? `+1R ${fp(s, m.trail.arm)} 닿으면 본절 → 4시간 스윙 저점 − 0.1 ATR 추적${m.trail.now != null ? `(지금 ${fp(s, m.trail.now)})` : ''} · 고정 익절 없음 · 최대 30일` : m.trail ? `+1R ${fp(s, m.trail.arm)} 닿으면 최고가에서 ${m.trail.atr_m} ATR 뒤 추적 손절${m.trail.now != null ? `(지금 ${fp(s, m.trail.now)})` : ''} · 상한 ${fp(s, m.trail.cap)}(+${m.trail.cap_r.toFixed(0)}R)` : '추적 손절';
   const terTip = (s, m) => { const md = H.terDoc && H.terDoc.model, R = Math.abs(m.entry - m.stop);
-    return `<div class="zt"><b class="${m.long ? 'up' : 'down'}">● TERDIEN ${m.long ? '롱' : '숏'} · ${esc(m.name)} · ${esc(m.group)} · ${terGradeTxt(m)}</b>
-      <span>${kst(m.t)} 마감 · 기준 ${fp(s, m.entry)} · 손절 ${fp(s, m.stop)} · ${m.target != null ? `목표 ${fp(s, m.target)} (3R)` : `1R 뒤 계단 추적(3R ${fp(s, m.long ? m.entry + 3 * R : m.entry - 3 * R)})`} · 물량 ×${m.size.toFixed(1)}${m.taken ? '' : ' · 같은 종목 매매 진행 중이라 건너뜀'}</span>
-      <span>결과 ${esc(m.status)}${m.r != null ? ` ${m.r >= 0 ? '+' : '−'}${Math.abs(m.r).toFixed(2)}R` : ''} · ${terStat(m, md)}</span></div>`; };
+    return `<div class="zt"><b class="${m.long ? 'up' : 'down'}">● 섀도우 엔진 ${m.long ? '롱' : '숏'} · ${esc(m.name)} · ${terGradeTxt(m)}</b>
+      <span>${kst(m.t)} 마감 · 기준 ${fp(s, m.entry)} · 손절 ${fp(s, m.stop)} · ${m.target != null ? `목표 ${fp(s, m.target)} (+${(Math.abs(m.target - m.entry) / R).toFixed(1)}R)` : terTrailTxt(s, m)} · 계좌 위험 ${(m.size ?? 0).toFixed(1)}%</span>
+      <span>결과 ${esc(m.status)}${m.r != null ? ` ${m.r >= 0 ? '+' : '−'}${Math.abs(m.r).toFixed(2)}R` : ''}</span><span>${terStat(m)}</span></div>`; };
   function renderTerSide(doc) {
     const box = $('#sigTer'); if (!box) return;
-    let h = eyeRow('terdien', 'TERDIEN 신호', '종합 신호 · 추세 점수·강한 신호·상승장 숏·1시간 · 봇 미사용', 'terdien');
+    let h = eyeRow('terdien', '섀도우 엔진 신호', '돌파 + 지지 눌림 + 20일 신저가 숏 · 가상 체결 · 실주문 없음', 'terdien');
+    const md0 = H.terDoc && H.terDoc.model;
+    if (!doc && ovOn.terdien) h += `<p class="faint" style="font-size:12px;margin:4px 0 6px">섀도우 엔진 결과 없음 — 엔진이 꺼져 있거나 첫 실행 전(켜지면 데스크 피드가 5분마다 돌립니다)</p>`;
+    if (md0 && md0.tally && ovOn.terdien) { const T = (x, nm) => `<tr><td class="l">${nm}</td><td class="num">${x.n}건</td><td class="num ${x.avg_r == null ? '' : cls(x.avg_r)}">${x.avg_r == null ? '—' : (x.avg_r >= 0 ? '+' : '−') + Math.abs(x.avg_r).toFixed(2) + 'R'}</td><td class="num">${x.t == null ? '—' : (x.t < 0 ? '−' : '') + Math.abs(x.t).toFixed(1)}</td><td class="num ${x.equity == null ? '' : cls(x.equity - 1)}">${x.equity == null ? '—' : (x.equity >= 1 ? '+' : '−') + Math.abs((x.equity - 1) * 100).toFixed(1) + '%'}</td></tr>`;
+      h += `<div class="ph2" style="margin:10px 0 4px"><h3 style="font-size:13.5px">섀도우 성적 · ${kday(md0.started_at)} 시작</h3><span class="meta">판정 = ${md0.pass_rules ? Object.entries(md0.pass_rules).map(([k, p]) => `${k} ${p.min_n}건`).join(' · ') : md0.pass_rule ? md0.pass_rule.min_n + '건' : '—'} · 평균 R &gt; 0 · t ≥ 2</span></div>
+        <table class="t" style="font-size:12.5px"><thead><tr><th class="l">방식</th><th>청산</th><th>평균</th><th>t</th><th>계좌</th></tr></thead><tbody>${T(md0.tally, md0.engine === 'shadow_mix' ? '섞음 계좌' : md0.engine === 'zone3_sp' ? '엔진 시작 뒤' : md0.engine === 'breakout_v3' ? '돌파 엔진' : '엔진(실시간 판단 반영)')}${Object.entries(md0.tally.by || {}).map(([k, v]) => T(v, k)).join('')}${md0.replay ? T(md0.replay, `재생 ${kday(Date.parse(md0.anchor) / 1000)}~`) : ''}</tbody></table>
+        <p class="faint" style="font-size:12px;margin:2px 0 6px">${esc(md0.tally.verdict)}</p>`; }
     if (doc && ovOn.terdien && H.sigCtx) { const s = H.sigCtx.s, md = H.terDoc && H.terDoc.model, live = doc.marks.filter(m => m.status === '진행 중' && terShow(m)).sort((a, b) => b.t - a.t);
       // 거래소 기준 합산 포지션(양방향 모드): 같은 방향 진입은 한 포지션으로 합쳐진다(수량 가중 평균 단가). 신호마다 손절·익절은 자기 수량만큼의 청산 전용 주문.
       // 위험 = 신호별 손절 시 계좌 손실 합(1회 위험 1% × 물량 배수). 교차 증거금 전제(10-22 exchange_sim: 교차 0건 강제청산, 격리 최대 레버리지 49건).
       const sideBox = L => { const ls = live.filter(m => m.long === L); if (!ls.length) return '';
         const q = ls.map(m => m.size / Math.abs(m.entry - m.stop)), Q = q.reduce((a, b) => a + b, 0), avg = ls.reduce((a, m, i) => a + q[i] * m.entry, 0) / Q, risk = ls.reduce((a, m) => a + m.size, 0);
         return `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:3px 0"><b class="${L ? 'up' : 'down'}" style="font-weight:600">${L ? '롱' : '숏'} 합산 ${ls.length}건</b><span class="num" style="color:var(--ink2)">평균 단가 ${fp(s, avg)} · 손절 다 나면 계좌 −${risk.toFixed(1)}%</span></div>`; };
-      if (live.length) h += `<div style="margin:10px 0 2px;padding:6px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="faint" style="font-size:12px;margin-bottom:2px">거래소 기준 합산 포지션 · 양방향 모드 · 교차 증거금</div>${sideBox(true)}${sideBox(false)}</div>`;
-      h += `<div class="ph2" style="margin:12px 0 4px"><h3 style="font-size:13.5px">지금 살아 있는 TERDIEN 신호</h3><span class="meta">${live.length}개 · 누르면 차트에 손익 박스</span></div>`;
-      h += live.length ? live.map(m => { const R = Math.abs(m.entry - m.stop), tgt = m.target ?? (m.long ? m.entry + 3 * R : m.entry - 3 * R);
+      if (live.length) h += `<div style="margin:10px 0 2px;padding:6px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="faint" style="font-size:12px;margin-bottom:2px">거래소 기준 합산 포지션 · ${md && md.rule && md.rule.leverage ? `격리 ${md.rule.leverage}배` : '양방향 모드 · 교차 증거금'}</div>${sideBox(true)}${sideBox(false)}</div>`;
+      h += `<div class="ph2" style="margin:12px 0 4px"><h3 style="font-size:13.5px">지금 열린 가상 거래</h3><span class="meta">${live.length}개 · 누르면 차트에 손익 박스</span></div>`;
+      h += live.length ? live.map(m => { const R = Math.abs(m.entry - m.stop);
         const fk = terKey(m), fo = H.terFocus === fk;
         return `<div data-terfocus="${esc(fk)}" role="button" tabindex="0" aria-pressed="${fo}" title="차트에서 이 신호의 손익 박스만 진하게 보기" style="padding:7px 6px 7px 6px;margin:0 -6px;border-bottom:1px solid var(--line);font-size:12.5px;cursor:pointer;border-radius:4px;${fo ? 'background:var(--bg3, #1a1a1a)' : ''}"><div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><b class="${m.long ? 'up' : 'down'}" style="font-weight:600">● ${m.long ? '롱' : '숏'} ${esc(m.name)}</b><span class="num faint">${kst(m.t)}</span></div>
-        <div style="color:var(--ink3);margin-top:1px">${esc(m.group)} · ${terGradeTxt(m)} · 물량 ×${m.size.toFixed(1)}</div>
-        <div class="num" style="color:var(--ink2);margin-top:1px">기준 ${fp(s, m.entry)} · 손절 ${fp(s, m.stop)} · ${m.target != null ? '목표' : '추적 3R'} ${fp(s, tgt)}</div>
-        <div class="num" style="color:var(--ink2);margin-top:1px">계좌 기준 손절 시 −${m.size.toFixed(1)}% · 목표 시 +${(3 * m.size).toFixed(1)}% · 포지션 크기 계좌의 ${(100 * m.size / 100 / (Math.abs(m.entry - m.stop) / m.entry)).toFixed(0)}%</div>
-        <div style="color:var(--ink3);font-size:12px;margin-top:1px">${terStat(m, md)}</div></div>`; }).join('')
-        : `<p class="faint" style="font-size:12px;margin:2px 0 6px">진행 중인 TERDIEN 신호 없음</p>`;
-      const done = doc.marks.filter(m => m.status !== '진행 중' && terShow(m)).slice(-8).reverse();
-      if (done.length) h += `<div class="ph2" style="margin:14px 0 4px"><h3 style="font-size:13.5px">최근 끝난 TERDIEN 신호</h3></div><table class="t" style="font-size:12.5px"><thead><tr><th class="l">신호</th><th>발생</th><th>결과</th><th>R</th></tr></thead><tbody>${done.map(m => `<tr><td class="l ${m.long ? 'up' : 'down'}">${esc(m.name)} ${m.long ? '롱' : '숏'}</td><td class="num muted">${kday(m.t)}</td><td>${esc(m.status)}</td><td class="num ${cls(m.r || 0)}">${m.r == null ? '—' : (m.r >= 0 ? '+' : '−') + Math.abs(m.r).toFixed(2) + 'R'}</td></tr>`).join('')}</tbody></table>`; }
+        <div style="color:var(--ink3);margin-top:1px">${terGradeTxt(m)} · 계좌 위험 ${m.size.toFixed(1)}%</div>
+        <div class="num" style="color:var(--ink2);margin-top:1px">기준 ${fp(s, m.entry)} · 손절 ${fp(s, m.stop)} · ${m.target != null ? `목표 ${fp(s, m.target)}` : terTrailTxt(s, m)}</div>
+        <div class="num" style="color:var(--ink2);margin-top:1px">계좌 기준 손절 시 −${m.size.toFixed(1)}%${m.target != null ? ` · 목표 시 +${(Math.abs(m.target - m.entry) / R * m.size).toFixed(1)}%` : ` · +1R마다 +${m.size.toFixed(1)}%`} · 포지션 크기 계좌의 ${(100 * m.size / 100 / (Math.abs(m.entry - m.stop) / m.entry)).toFixed(0)}%</div>
+        <div style="color:var(--ink3);font-size:12px;margin-top:1px">${terStat(m)}</div></div>`; }).join('')
+        : `<p class="faint" style="font-size:12px;margin:2px 0 6px">열린 가상 거래 없음</p>`;
+      const wait = doc.marks.filter(m => m.status === '대기' && terShow(m));
+      const waitSP = wait.filter(m => m.sig === 'SP'), waitB = wait.filter(m => m.sig !== 'SP');
+      if (waitSP.length) h += `<div class="ph2" style="margin:14px 0 4px"><h3 style="font-size:13.5px">대기 중인 지지 지정가 매수</h3><span class="meta">${waitSP.length}개</span></div>` + waitSP.map(m => `<div style="padding:5px 0;border-bottom:1px solid var(--line);font-size:12.5px"><div style="display:flex;justify-content:space-between;gap:8px"><b class="up" style="font-weight:600">● 롱 지지 상단 지정가</b><span class="num faint">${kst(m.expire_t)}까지</span></div><div class="num" style="color:var(--ink2);margin-top:1px">${fp(s, m.trigger)} 닿으면 매수 · ${fp(s, m.cancel)} 위로 멀어지면 취소 · 손절 ${fp(s, m.stop)} · 계좌 위험 ${m.size.toFixed(1)}%</div></div>`).join('');
+      if (waitB.length) h += `<div class="ph2" style="margin:14px 0 4px"><h3 style="font-size:13.5px">대기 중인 돌파 주문</h3><span class="meta">${waitB.length}개</span></div>` + waitB.map(m => `<div style="padding:5px 0;border-bottom:1px solid var(--line);font-size:12.5px"><div style="display:flex;justify-content:space-between;gap:8px"><b class="up" style="font-weight:600">● 롱 돌파 대기</b><span class="num faint">${kst(m.expire_t)}까지</span></div><div class="num" style="color:var(--ink2);margin-top:1px">${fp(s, m.trigger)} 넘으면 진입 · ${fp(s, m.cancel)} 먼저 깨지면 취소 · 손절 ${fp(s, m.stop)} · 위험 ${m.size.toFixed(1)}%</div><div style="color:var(--ink3);font-size:12px;margin-top:1px">${terGradeTxt(m)}</div></div>`).join('');
+      const done = doc.marks.filter(m => m.status !== '진행 중' && m.status !== '대기' && terShow(m)).slice(-8).reverse();
+      if (done.length) h += `<div class="ph2" style="margin:14px 0 4px"><h3 style="font-size:13.5px">최근 끝난 거래</h3></div><table class="t" style="font-size:12.5px"><thead><tr><th class="l">신호</th><th>발생</th><th>결과</th><th>R</th></tr></thead><tbody>${done.map(m => `<tr><td class="l ${m.long ? 'up' : 'down'}">${esc(m.name)} ${m.long ? '롱' : '숏'}${m.replay ? ' <span class="faint">재생</span>' : ''}</td><td class="num muted">${kday(m.t)}</td><td>${esc(m.status)}</td><td class="num ${cls(m.r || 0)}">${m.r == null ? '—' : (m.r >= 0 ? '+' : '−') + Math.abs(m.r).toFixed(2) + 'R'}</td></tr>`).join('')}</tbody></table>`; }
     box.innerHTML = h;
   }
   document.addEventListener('click', e => { const f = e.target.closest('[data-terfocus]'); if (!f) return; H.terFocus = H.terFocus === f.dataset.terfocus ? null : f.dataset.terfocus;
@@ -985,28 +889,25 @@ export async function startDesk() {
     if (mm && ctx && mainChart) { const i = ctx.bars.findIndex(b => b[0] + ctx.dur > mm.t - 1), rg = mainChart.timeScale().getVisibleLogicalRange();
       if (i >= 0 && rg && (i < rg.from || i > rg.to)) { const span = rg.to - rg.from; mainChart.timeScale().setVisibleLogicalRange({ from: i - span * 0.3, to: i + span * 0.7 }); } } });
   function terDialog() {
-    const td = H.terDoc, md = td && td.model, top = md ? md.top : [];
+    const md = H.terDoc && H.terDoc.model, grp = terPref.groups || {}, lr = md && md.live_rule, ru = md && md.rule;
     const opt = (k, name, sub) => `<label class="sigrow"><input type="checkbox" data-ter-opt="${k}" ${terPref[k] ? 'checked' : ''}><span class="nm">${name}</span><span class="sst">${sub}</span></label>`;
-    const f = x => x && x.n ? `${x.n}건 · ${(x.win * 100).toFixed(0)}% · <b class="${cls(x.mean_r)}" style="font-weight:500">${x.mean_r >= 0 ? '+' : '−'}${Math.abs(x.mean_r).toFixed(2)}R</b>` : '0건';
-    const band = (lo, hi) => lo <= -99 ? `${zTxt(hi)} 미만` : hi >= 99 ? `${zTxt(lo)} 이상` : `${zTxt(lo)} ~ ${zTxt(hi)}`;
-    const G = (md && md.groups) || {}, grp = terPref.groups || {};
-    const groupRow = (gname, sub) => `<label class="sigrow"><input type="checkbox" data-ter-grp="${gname}" ${grp[gname] !== false ? 'checked' : ''}><span class="nm">${gname}</span><span class="sst">${sub}</span></label>`;
-    const fixedRows = ids => ids.map(([id, nm]) => G[id] ? `<tr><td class="l">${nm}</td><td class="num">${f(G[id].oos)}</td><td class="num">${f(G[id].y2026)}</td></tr>` : '').join('');
-    openDlg(`<div class="pn-h"><h2>TERDIEN 지표 설정</h2><button class="btn" data-close="1">닫기</button></div>
-      <p class="ovgrp">묶음 · 연구 포트폴리오가 실제로 잡는 매매 전부</p>
-      ${groupRow('추세 점수', '4시간 추세 5종 · 점수로 크기 · 손절 2 ATR · 3R')}${groupRow('강한 신호', '깃발·권총·골든크로스·90일 신고가·일봉 20일 돌파·일봉 쌍바닥 · 점수로 크기')}
-      ${groupRow('상승장 숏', '4시간 쌍봉·OI 동반 이탈·권총 숏 · BTC 일봉 상승장일 때만 · 크기 고정')}${groupRow('1시간', '깃발·골든크로스·90일 신고가 롱 · 크기 0.5')}
+    const groupRow = (gk, name, sub) => `<label class="sigrow"><input type="checkbox" data-ter-grp="${gk}" ${grp[gk] !== false ? 'checked' : ''}><span class="nm">${name}</span><span class="sst">${sub}</span></label>`;
+    const pct1 = v => v == null ? '—' : (v * 100).toFixed(1);
+    openDlg(`<div class="pn-h"><h2>섀도우 엔진 설정</h2><button class="btn" data-close="1">닫기</button></div>
+      <p class="ovgrp">묶음</p>
+      ${groupRow('BRK', '돌파 롱 (B)', `4시간 12봉 상자 위 + 0.1 ATR 역지정가 3일(아래가 먼저 깨지면 취소) · 손절 상자 중간 · +1R에 진입가 + 0.3 % 본절 · 불타기 절반 2번`)}
+      ${groupRow('SP', '지지 눌림 롱 (S)', `상승 장세 · 주요 지지 상단 지정가 24시간 · 손절 지지 하단 − 1 ATR(1시간) · +2R에 평단 + 0.3 % 본절`)}
+      ${groupRow('T20', '20일 신저가 숏 (T)', `하락장(일봉 < EMA200) · 일봉 종가가 20일 최저가를 깨면 숏 · 손절 + 2 ATR(일봉) · 10일 최고가 닿으면 청산`)}
+      <p class="cap">계좌 = BTC만 · 배율 ${ru ? ru.leverage : '—'}배 · 진입마다 증거금 ${ru ? pct1(ru.margin_frac) : '—'}% · 전략마다 1건. 다른 종목 표식은 엔진 계산만(계좌 밖).</p>
       <p class="ovgrp">표시</p>
-      ${opt('line', '추세 점수 칸', '차트 아래 · 4시간 봉 마감마다 롱−숏 우위 막대')}${opt('marks', '신호 표식', '신호가 뜬 자리 · 등급')}${opt('taken', '실제 잡는 매매만', '추세 점수는 종목당 한 번에 하나')}
-      <div class="sigrow" style="cursor:default"><span></span><span class="nm">손익 박스 <select data-ter-rr="1">${[['live', '진행 중 신호'], ['recent', '진행 중 + 최근 끝난 6개'], ['off', '끄기']].map(([v, l]) => `<option value="${v}" ${(terPref.rr || 'live') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></span></div>
-      <div class="sigrow" style="cursor:default"><span></span><span class="nm">점수 등급 <select data-ter-grade="1">${[['상', '상만'], ['중', '상·중'], ['하', '전부']].map(([v, l]) => `<option value="${v}" ${terPref.grade === v ? 'selected' : ''}>${l}</option>`).join('')}</select></span><span class="sst">추세 점수·강한 신호에만 적용</span></div>
-      <p class="ovgrp">과거 성적 · 비용 포함 · 학습 안 쓴 구간 2023-02~2025-03 · 2026-05~10</p>
-      <table class="t" style="font-size:12.5px"><thead><tr><th class="l">추세 점수 등급</th><th>학습 안 쓴 구간</th><th>2026</th></tr></thead><tbody>${md ? md.grades.cut.map(([g, lo, hi]) => `<tr><td class="l">${g} <span class="faint num">${band(lo, hi)}</span></td><td class="num">${f(md.grades.oos[g])}</td><td class="num">${f(md.grades.y2026[g])}</td></tr>`).join('') : ''}
-        ${G['강한신호'] ? ['상', '중', '하'].map(g => `<tr><td class="l">강한 신호 ${g}</td><td class="num">${f(G['강한신호'].oos[g])}</td><td class="num">${f(G['강한신호'].y2026[g])}</td></tr>`).join('') : ''}
-        ${fixedRows([['쌍바닥쌍봉|4H|숏', '상승장 숏 · 쌍봉'], ['OI동반돌파|4H|숏', '상승장 숏 · OI 동반 이탈'], ['PIS_SHORT', '상승장 숏 · 권총 숏'], ['H1|깃발', '1시간 · 깃발'], ['H1|골든데드크로스', '1시간 · 골든크로스'], ['H1|90일신고가', '1시간 · 90일 신고가']])}</tbody></table>
-      <p class="ovgrp">추세 점수에 크게 들어가는 항목 · 신호 방향 기준(+ = 그 방향 진입에 유리)</p>
-      <table class="t" style="font-size:12.5px"><tbody>${top.map(([k, w]) => `<tr><td class="l">${esc(TER_FEAT[k] || k)}</td><td class="num ${w >= 0 ? 'okc' : 'warnc'}">${w >= 0 ? '+' : '−'}${Math.abs(w).toFixed(3)}</td></tr>`).join('')}</tbody></table>
-      <p class="cap">TERDIEN = 연구 포트폴리오가 잡는 매매 전부를 한 신호로 모은 것입니다. 추세 점수와 강한 신호는 지표 31개(그동안 안 쓰던 CFTC 기관 포지션·청산 추정 포함)로 점수를 매겨 크기를 나눕니다(물량 배수 = 1 + 2×점수, 1회 위험 1% 기준). ${md ? `${md.n_train}건으로 ${md.trained_until} 이전까지 학습했고 그 뒤로는 고치지 않았습니다.` : ''} 이 포트폴리오: 학습 안 쓴 구간 +16,328%, 2026 +658%(낙폭 50% 이하). ${td ? `점수 데이터 ${kst(td.doc.data_end)}까지 — 그 뒤 신호는 '점수 대기'로 기본 크기. ` : ''}봇은 아직 쓰지 않습니다.${H.terStale ? '<br>' + H.terStale + ' — 그 뒤 봉은 그 시각 값으로 계산합니다.' : ''}</p>`);
+      ${opt('marks', '신호 표식', '체결 자리 · 옅은 표식 = 엔진 시작 전 재생')}
+      <div class="sigrow" style="cursor:default"><span></span><span class="nm">손익 박스 <select data-ter-rr="1">${[['live', '열린 거래'], ['recent', '열린 거래 + 최근 끝난 10개'], ['off', '끄기']].map(([v, l]) => `<option value="${v}" ${(terPref.rr || 'live') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></span></div>
+      <p class="ovgrp">규칙</p>
+      <p class="cap">돌파: 4시간 마감마다 직전 12봉 고저 상자(금색 점선) 위 + 0.1 ATR에 역지정가 매수를 3일 겁니다(주황 점선). 상자 아래 − 0.1 ATR이 먼저 깨지면 취소(회색 점선).</p>
+      <p class="cap">지지 눌림: 일봉 종가가 EMA50 위이고 4시간 추세가 +1일 때, 가격이 가장 가까운 주요 지지 구간(4시간·일봉·1시간 매물대·피벗·기간 고저·FVG를 합친 구간, 금색 점선 상자) 위 0.25 ATR(1시간)~1 ATR(4시간) 안으로 천천히(4시간 고점 대비 1.5 ATR 미만) 내려오면 구간 상단에 지정가 매수를 24시간 겁니다(주황 점선). 1 ATR(4시간) 위로 멀어지면 취소(회색 점선).</p>
+      <p class="cap">20일 신저가 숏: 일봉 종가가 EMA200 아래일 때 직전 20일 최저가 아래로 마감하면 다음 분 숏. 손절 = 진입가 + 2 ATR(일봉 20), 직전 10일 최고가에 닿으면 청산(주황 점선).</p>
+      <p class="cap">청산: 고정 익절 없음. 돌파는 +1R, 지지 눌림은 +2R에 손절을 진입가 + 0.3 %(10-30 00:00 KST 전 체결은 진입가)로 올리고, 그 뒤 확정된 4시간 스윙 저점 − 0.1 ATR을 따라 올리기만 합니다(주황 계단). 최대 30일. 제외: BTC 1년 고점 대비 ${ru ? pct1(ru.btc_ath_min) : '—'}% 이하 · 자기 30일 저점 대비 +${ru ? pct1(ru.rally30_max) : '—'}% 초과. 가상 체결만 하고 주문은 내지 않습니다.</p>
+      <p class="cap">성격: 거래의 대부분이 작은 손실·본전으로 끝나고 수익은 큰 추세 몇 번에서 나옵니다. 판정 = 엔진 시작 뒤 ${md && md.pass_rule ? md.pass_rule.min_n : '—'}건 · 평균 R &gt; 0 · t ≥ ${md && md.pass_rule ? md.pass_rule.t_ge : '—'}.</p>`);
   }
   document.addEventListener('change', e => {
     const o = e.target.closest('[data-ter-opt]'); if (o) { terPref[o.dataset.terOpt] = o.checked; saveTer(); if (o.dataset.terOpt === 'line') rebuildObs(); else buildTer(); return; }
@@ -1036,8 +937,7 @@ export async function startDesk() {
       applyOv(); });
   }
   function fillSigToggles() {
-    const eng = $('#sigEng'), pat = $('#sigPat');
-    if (eng) eng.innerHTML = eyeRow('cards', '엔진 카드', '기준 구간·손절·목표 · 봇 사용') + eyeRow('marks', '발화·주문·체결', '봇 사용');
+    const pat = $('#sigPat');
     if (pat) pat.innerHTML = eyeRow('pat', '시안 패턴', '피벗 추세선 · 검증 전');
     renderTerSide(H.terDoc ? H.terDoc.doc : null);  // 신호 패널이 다시 그려지면 TERDIEN 줄도 다시 채운다
   }
@@ -1227,17 +1127,6 @@ export async function startDesk() {
   const freshest = T => T.filter(t => t.status === 'READY').sort((a, b) => (b.at || 0) - (a.at || 0))[0] || T.filter(t => t.status === 'STALE').sort((a, b) => (b.at || 0) - (a.at || 0))[0];
   const atrRoom = (v, side) => v == null ? `${side} 주요 구역 없음` : v === 0 ? `${side} 주요 구역에 맞닿음` : `${side} 주요 구역까지 ${v.toFixed(1)} ATR`;
   const roomsText = t => t.roomUp === 0 && t.roomDown === 0 ? '주요 구역 안' : `${atrRoom(t.roomUp, '위')} · ${atrRoom(t.roomDown, '아래')}`;
-  function trendBlock(s) {
-    const T = S[s].trend || [];
-    if (!T.length) return `<p class="faint" style="font-size:12.5px">${D.liveError ? '엔진 조회 실패 — 추세 행을 읽지 못했습니다.' : 'readmodel에 추세 행이 없습니다 — 추세를 내보내기 전 런타임이 쓴 세대(런타임 재기동 전)입니다.'}</p>`;
-    const stale = D.liveError ? '<p class="faint" style="font-size:12px">엔진 조회 실패 · 마지막 확인 결과</p>' : '';
-    const lines = T.map(t => `<div class="fact"><span class="tfk">${TF_KO[t.tf] || esc(t.tf)}</span>${hasFacts(t)
-      ? `<b class="${dirCls(t.direction)}">${DIR_KO[t.direction] || esc(t.direction)}</b><span class="at num">${t.at ? kst(t.at / 1e6) + ' 마감' : ''}${t.status === 'STALE' ? ' · <span class="warnc">지연</span>' : ''}</span>
-        <span class="dt">건강 ${HEALTH_KO[t.health] || '—'} · 성숙 ${MAT_KO[t.maturity] || '—'} · 전환 위험 ${HAZ_KO[t.hazard] || '—'}${t.nearMajor ? ' · 진행 방향 앞 주요 구역 가까움' : ''} · ${roomsText(t)}</span>`
-      : `<b class="faint">—</b><span class="at num">${t.at ? kst(t.at / 1e6) + ' 마감' : ''}</span><span class="dt faint">${TST_KO[t.status] || esc(t.status)}</span>`}</div>`).join('');
-    const src = freshest(T);
-    return stale + lines + (src ? `<div class="fact"><span class="tfk">지도 편향</span><b class="${dirCls(src.mapBias)}">${BIAS_KO[src.mapBias] || '—'}</b><span class="at"></span><span class="dt">D1 → W1 순서로 정함 · ${srcText(src)}</span></div>` : '');
-  }
   // 브리핑 국면 칩: BTC 엔진 추세 + 롱숏비 포지셔닝(합산 점수 없음)
   function regimeChips() {
     const T = S.BTC.trend || [], src = freshest(T);
@@ -1247,24 +1136,9 @@ export async function startDesk() {
     const L = S.BTC.live.lsr; if (L != null) chips.push(`<span class="rg">롱숏비 <b class="num">${L.toFixed(2)}</b><span class="faint">${L >= 2.5 ? '개인 롱 쏠림' : L <= 0.8 ? '개인 숏 쏠림' : '쏠림 작음'}</span></span>`);
     return chips.join('');
   }
-  function candidates(s) {
-    const enginePrice = S[s].priceBasis === 'DESK_FEED' ? null : S[s].price;
-    const all = readScenarioCards(D.rm, s, enginePrice).sort((a, b) =>
-      Math.abs(a.dist ?? Infinity) - Math.abs(b.dist ?? Infinity) || a.key.localeCompare(b.key));
-    return { all, top: all.slice(0, 4) };
-  }
   // ── 요약 문장 재료. 거리 = 현재가 대비 %와 1시간 ATR(14, 마감 봉) 배수. 구간 = 엔진 지도(readmodel 지도 축 VIEW 행). ──
   const atrH1 = s => { const t = nowOf(s), b = S[s].h1.filter(r => r[0] + 3600 <= t).slice(-200); return b.length > 15 ? atr(b, 14) : null; };
   const away = (s, from, to) => { const a = atrH1(s); return `${pct((to / from - 1) * 100)}${a ? ` · ${(Math.abs(to - from) / a).toFixed(1)} ATR` : ''}`; };
-  // 지금가를 품은 구간(4H·1H 각각) · 아래·위 가장 가까운 차단 구간(엔진이 T1·T2·여유 R에 쓰는 장애물)
-  function zonePhrase(s, p, em) {
-    const V = S[s].levels, n = near(s), b = n.below[0], a = n.above[0], range = z => em ? `<em>${fp(s, z.lo)}–${fp(s, z.hi)}</em>` : `<b class="num">${fp(s, z.lo)}–${fp(s, z.hi)}</b>`;
-    if (!V.length) return D.liveError ? '엔진 지도 조회 실패' : '엔진 지도 구간 없음(이 심볼의 지도 이력 없음)';
-    const ins = ['H4', 'H1'].map(tf => V.find(z => z.tf === tf && z.lo <= p && z.hi >= p)).filter(Boolean), tag = z => `${TFT[z.tf]}${z.blocking ? ' 차단' : ''}`;
-    return [ins.length ? `${ins.map(z => `${tag(z)} ${range(z)}${isLive(z) ? `(${PHASE_KO[z.phase] || z.phase})` : ''}`).join(' · ')} 안(${TFT[ins[0].tf]} 아래 끝에서 ${((p - ins[0].lo) / (ins[0].hi - ins[0].lo) * 100).toFixed(0)}% 지점)` : null,
-      b ? `아래 차단 ${TFT[b.tf]} ${range(b)}(${away(s, p, b.hi)})` : '아래 차단 구간 없음',
-      a ? `위 차단 ${TFT[a.tf]} ${range(a)}(${away(s, p, a.lo)})` : '위 차단 구간 없음'].filter(Boolean).join(' · ');
-  }
   // 숫자 뒤 조사: 마지막 숫자 읽기에 받침이 있으면(0 영·1 일·3 삼·6 육·7 칠·8 팔) 앞 형태(을·이), 없으면 뒤 형태(를·가)
   const josa = (num, withB, without) => /[013678]$/.test(String(num).replace(/[^0-9]/g, '')) ? withB : without;
   // 최근 4시간: 고점·저점이 엔진 1H 구간에 들어갔으면 언제·어느 구간이었고 지금까지 얼마나 움직였는지(더 최근 쪽 하나),
@@ -1286,110 +1160,29 @@ export async function startDesk() {
       return `4시간 저점 ${fp(s, loBar[3])}(${ago(loBar)})${josa(fp(s, loBar[3]), '이', '가')} 1H 지지 ${zr(sup)}${loBar[3] < sup.lo ? `${josa(fp(s, sup.hi), '을', '를')} 잠깐 깬` : ' 안까지 들어간'} 뒤 ${pct((p / loBar[3] - 1) * 100)} · ${tail(sup)}`;
     return `최근 4시간 1H 구간 접촉 없음(범위 ${fp(s, loBar[3])}–${fp(s, hiBar[2])}) · ${tail(null)}`;
   }
-  // 엔진 추세 요약(readmodel TREND 행) — 아래 엔진 칸과 같은 값
-  function engineSummary(s) {
-    const T = S[s].trend || [];
-    if (!T.length) return D.liveError ? '추세 조회 실패' : '추세 행 미수신(런타임 재기동 전)';
-    const parts = T.map(t => hasFacts(t) ? `${TF_KO[t.tf] || t.tf} ${DIR_KO[t.direction] || t.direction}(${HEALTH_KO[t.health] || '—'}·${MAT_KO[t.maturity] || '—'})${t.status === 'STALE' ? ' 지연' : ''}` : `${TF_KO[t.tf] || t.tf} ${TST_KO[t.status] || t.status}`);
-    const src = freshest(T); if (src) parts.push(`지도 편향 ${BIAS_KO[src.mapBias] || '—'}(${srcText(src)})`);
-    return (D.liveError ? '마지막 확인 · ' : '') + parts.join(' · ');
-  }
-  // 엔진 카드: 진입가가 가까운 2개(진입가·현재가 대비·비용 반영 여유 R), 없으면 엔진이 준 상태 그대로
-  function cardsPhrase(s, cd) {
-    if (!cd.top.length) return readScenarioState(D.rm, s);
-    return `${D.liveError ? '마지막 확인 · ' : ''}${cd.all.length}개 중 가까운 순 — ` + cd.top.slice(0, 2).map(x => `${x.layer} ${x.code} ${x.name}(${STATE_KO[x.state] || x.state}) 진입 ${fp(s, x.entry)}${x.dist == null ? '' : `(${pct(x.dist)})`} · 여유 ${x.r == null ? '—' : x.r.toFixed(1) + 'R'}`).join(' / ');
-  }
   // BTC 옵션: 감마 노출, 감마 반전까지 거리, 내재 vs 30일 실현
   function optionsPhrase(s, p) {
     const O = D.opt; if (s !== 'BTC' || !O) return '';
     return `감마 노출 ${O.gex_total_m >= 0 ? '+' : '−'}${Math.abs(O.gex_total_m).toFixed(0)}M${O.flip ? ` · 감마 반전 ${fp(s, O.flip)}(${pct((O.flip / p - 1) * 100)}) ${p > O.flip ? '위 → 큰 움직임이 눌리는 쪽' : '아래 → 움직임이 커지는 쪽'}` : ''} · 내재변동성 ${O.dvol} ${O.dvol < O.rv30 ? '<' : '≥'} 30일 실현 ${O.rv30}${O.dvol < O.rv30 ? '(옵션이 쌈)' : ''}`;
   }
   // 요약 = 첫 줄(가격·엔진 구간까지 거리) + 단기·엔진·카드·옵션 줄
-  function verdictHtml(s, cd, head, em) {
+  function verdictHtml(s, head, em) {
     const p = last(s), opt = optionsPhrase(s, p);
     // 머리 줄 = 가격·변화만, 나머지는 이름 붙은 줄로(한 문단에 숫자를 몰지 않는다)
     return `<p class="vhead">${head}</p>
-      <dl class="vgrid"><dt>구간</dt><dd>${zonePhrase(s, p, false)}</dd><dt>단기</dt><dd>${motion(s)}</dd><dt>엔진</dt><dd>${engineSummary(s)}</dd><dt>카드</dt><dd>${cardsPhrase(s, cd)}</dd>${opt ? `<dt>옵션</dt><dd>${opt}</dd>` : ''}</dl>`;
+      <dl class="vgrid"><dt>단기</dt><dd>${motion(s)}</dd>${opt ? `<dt>옵션</dt><dd>${opt}</dd>` : ''}</dl>`;
   }
-  let sel = new Set(), setF = 0;
   function buildSynth(s) {
-    const cd = candidates(s), p = last(s);
+    const p = last(s);
     const sig = readSignals(s), toneCls = t => t == null || t === 0 ? 'muted' : t < 0 ? 'down' : 'up';
     // 행 = 신호 · 값 / 의미(두 줄). 누르면 그 신호의 근거·10-12 실측.
     const row = x => `<button class="cr" data-rule="${esc(x.name)}" title="${esc(`${x.name} · ${x.val} · ${x.mean}`)}"><span class="nm">${x.name}</span><span class="vl num">${x.val}</span><span class="dt ${toneCls(x.tone)}">${x.mean}</span></button>`;
     const block = (title, meta, body, cap) => `<section class="sb"><div class="pn-h"><b>${title}</b><span class="meta">${meta}</span></div>${body}${cap ? `<p class="cap">${cap}</p>` : ''}</section>`;
     $('#synth').innerHTML = `<div class="pn-h"><h2>${s} 지금 — 종합</h2><span><button class="btn ghost fold-btn" data-fold="data-synth-open" data-off="근거 보기" data-on="근거 접기">${document.documentElement.hasAttribute('data-synth-open') ? '근거 접기' : '근거 보기'}</button></span></div>
-      <div class="verdict" style="font-size:16px">${verdictHtml(s, cd, `<b class="num">${fp(s, p)}</b> · 1시간 ${pct(change(s, 1))} · 24시간 ${pct(change(s, 24))}`)}</div>
-      <div class="row3 synth3">${block('엔진 추세', '1H·4H 마감', trendBlock(s), '')}
+      <div class="verdict" style="font-size:16px">${verdictHtml(s, `<b class="num">${fp(s, p)}</b> · 1시간 ${pct(change(s, 1))} · 24시간 ${pct(change(s, 24))}`)}</div>
+      <div class="row3 synth3">
         ${block('포지셔닝', '미검증', sig.filter(x => x.use === '포지셔닝').map(row).join('') || '<p class="faint">입력 없음</p>', '')}
         ${block('맥락', '판단에 안 씀', sig.filter(x => x.use === '맥락').map(row).join(''), '')}</div>`;
-    buildScenList(s, cd);
-  }
-  // D-74 진입 점수(마지막 판독): 등급 = 크기 단계, p = T1 먼저 닿을 확률, 기대 = 비용 반영 R
-  const scoreLine = x => !x.score ? '' : `<span class="num">점수 <b>${esc(x.score.gradeKo)}</b> · p ${x.score.p == null ? '—' : (x.score.p * 100).toFixed(0) + '%'} · 기대 <span class="${x.score.er == null ? 'faint' : x.score.er >= 0 ? 'okc' : 'badc'}">${x.score.er == null ? '—' : (x.score.er >= 0 ? '+' : '−') + Math.abs(x.score.er).toFixed(2) + 'R'}</span> · ${esc(x.score.playbook)}${x.score.enter === false ? ' · <span class="badc">관문 거절</span>' : ''}</span>`;
-  // 카드 발화: 발화 시각·사건 열은 아직 없다(crypto-8c 10-13) — 상태와 기준 사건 기록 유무만
-  const trigText = x => ['ARMED', 'CREATED'].includes(x.state) ? '발화 전' : x.native.trigger_source ? '발화됨 · 기준 사건 기록 있음(자세히)' : '발화 기록 미제공';
-  function buildScenList(s, cd) {
-    const reference = S[s].priceBasis === 'DESK_FEED'
-      ? '엔진 시세 미확인 · 거리 정렬 보류'
-      : `정렬 기준 ${fp(s, S[s].price)} · ${esc(S[s].priceBasis)} · ${S[s].priceAt ? kst(S[s].priceAt / 1e6) : '시각 미확인'}`;
-    const card = x => `<div class="sc" style="cursor:default"><h3><span><span class="chip">${esc(x.layer)}</span> <b>${esc(x.code)}</b> ${esc(x.name)} <span class="side ${x.side}">${x.side === 'long' ? '롱' : '숏'}</span> <span class="chip" style="color:rgb(${STATE_RGB[x.state] || STATE_RGB.CREATED})">${STATE_KO[x.state] || esc(x.state)}</span></span><b class="num">${roomText(x.r)}</b></h3>
-      <span class="muted num">기준 구간 ${fp(s, x.zone.lo)}–${fp(s, x.zone.hi)} · 진입 한도 ${fp(s, x.limit ?? x.entry)} <span class="faint">(${pct(x.dist, 2)})</span></span>
-      <span class="muted num">손절 ${fp(s, x.stop)} · 비상 ${fp(s, x.emerg)} · T1 ${fp(s, x.t1)} · T2 ${fp(s, x.t2)}</span>
-      ${scoreLine(x)}
-      <span class="faint">${x.stale ? '조회 실패 · 마지막 확인: ' : ''}${trigText(x)} · ${esc(x.package)} · rev ${x.revision} · 여유 = 비용 반영 R</span>
-      <div style="display:flex;gap:6px"><button class="btn" data-sdet="${esc(x.key)}">자세히</button><button class="btn ${sel.has(x.key) ? 'pri' : ''}" data-sshow="${esc(x.key)}">${sel.has(x.key) ? '차트에서 빼기' : '차트에 표시'}</button></div></div>`;
-    void card;
-    const list = setF ? cd.all : cd.top, rest = cd.all.length - cd.top.length;
-    $$('#setSeg [data-setf]').forEach(b => { b.setAttribute('aria-pressed', String(+b.dataset.setf === setF)); if (b.dataset.setf === '1') b.textContent = `전체 ${cd.all.length}`; });
-    const acc = x => { const open = sel.has(x.key), rc = x.r == null ? 'var(--ink3)' : x.r >= 1.2 ? 'var(--accent)' : 'var(--warn)';
-      return `<div class="acc"><button class="acch" type="button" aria-expanded="${open}" data-sacc="${esc(x.key)}">
-        <span class="nm">${esc(x.code)} ${esc(x.name)} <span class="side ${x.side}">${x.side === 'long' ? '롱' : '숏'}</span> <span class="tag2" style="color:rgb(${STATE_RGB[x.state] || STATE_RGB.CREATED})">${STATE_KO[x.state] || esc(x.state)}</span></span>
-        <span class="num" style="font-size:13px;text-align:right;color:${rc}">${roomText(x.r, 1)}</span>
-        <span class="sub2 num">${esc(x.layer)} · ${fp(s, x.zone.lo)}–${fp(s, x.zone.hi)} <span class="${cls(x.dist)}">${pct(x.dist, 1)}</span></span>
-        <span class="sub2 num" style="text-align:right">${x.score ? esc(x.score.gradeKo) : ''}</span></button>
-        ${open ? `<div class="accd"><span style="color:var(--accent);font-size:12.5px">● 차트에 겹쳐 보는 중 · 다시 누르면 끔</span>
-          <dl class="kv num" style="margin:0"><dt>진입 한도</dt><dd>${fp(s, x.limit ?? x.entry)}</dd><dt>손절 · 비상</dt><dd>${fp(s, x.stop)} · ${fp(s, x.emerg)}</dd><dt>T1 · T2</dt><dd>${fp(s, x.t1)} · ${fp(s, x.t2)}</dd></dl>
-          <div class="rbar"><i style="width:${x.r == null ? 0 : Math.min(100, x.r / 4 * 100)}%;background:${rc}"></i><b style="left:30%"></b></div><span class="faint" style="font-size:12px">여유 = 비용 반영 R · 세로선 = 하한 1.2R · 눈금 0~4R</span>
-          ${scoreLine(x)}<span class="faint">${x.stale ? '조회 실패 · 마지막 확인: ' : ''}${trigText(x)} · ${esc(x.package)}</span>
-          <button class="btn" type="button" data-sdet="${esc(x.key)}" style="justify-self:start">자세히</button></div>` : ''}</div>`; };
-    $('#scenGrid').innerHTML = `<p class="faint" style="font-size:12.5px;margin-bottom:6px">${esc(readScenarioState(D.rm, s))}<br>${reference}</p>`
-      + (list.length ? list.map(acc).join('') : '<p class="faint" style="font-size:13px">지금 엔진 카드 없음</p>')
-      + (!setF && rest > 0 ? `<p class="faint" style="font-size:12.5px;margin-top:8px">가까운 4개만 표시 · 나머지 ${rest}개는 "전체"</p>` : '')
-      + `<div style="margin-top:12px">${scenarioEvaluations(s)}</div>`;
-    window.__cands = cd.all;
-  }
-  function scenarioEvaluations(s) {
-    return readScenarioEvaluations(D.rm, s).map(e => {
-      const r = e.native;
-      const evidence = e.candidates.map(c => `<div style="margin-top:10px">
-        <b>${esc(c.candidate_kind)} · ${esc(describeScenarioReason(c.reason))}</b>
-        <div class="faint">${c.package_id ? `${esc(c.package_id)} ${esc(c.package_version || '')} · 생성 조건 평가` : '공통 생성 조건'} · 구역 ${esc(c.track_id)}</div>
-        ${c.net_room_e8 != null ? `<div>비용 반영 여유 ${roomText(e8n(c.net_room_e8))} · ${esc(c.room_verdict)}</div>` : ''}
-        ${c.atoms.length ? `<div class="muted">${c.atoms.map(a => `${esc(a.stage)} · ${esc(a.reference)}: ${esc(a.truth)}${a.issue ? ` (${esc(a.issue)})` : ''}`).join('<br>')}</div>` : ''}
-        <details><summary class="faint">사건·평가 원본</summary><p class="faint" style="overflow-wrap:anywhere">${esc(c.source_ref)}${c.package_pin ? `<br>${esc(c.package_pin)}` : ''}</p></details></div>`).join('');
-      return `<details class="sc" style="grid-column:1/-1"><summary><b>${esc(r.tf)} 최근 생성 평가</b> · ${kst(r.at_us / 1e6)} · ${esc(describeScenarioReason(r.reason))}</summary>
-        <p class="faint">${e.stale ? '조회 지연 · 마지막 확인 결과 · ' : ''}${r.late ? '지연 도착한 봉의 평가 · ' : ''}${r.gapped ? '봉 공백 있음 · ' : ''}${r.issue ? `${esc(describeScenarioReason(r.issue))} · ` : ''}이 평가에서 생성 ${r.created_count || 0}개 · 생성·거절 평가 ${r.count || 0}행${Number(r.omitted) ? ` · 저장 한도로 생략 ${r.omitted}행` : ''}</p>${evidence}</details>`;
-    }).join('');
-  }
-  function scenDetail(x, s) {
-    return `<div class="pn-h"><h2>${esc(x.layer)} · ${esc(x.code)} ${esc(x.name)} · ${STATE_KO[x.state] || esc(x.state)}</h2><button class="btn" data-close="1">닫기</button></div>
-      <p class="muted">엔진 상태 ${esc(x.status)} · ${esc(x.package)} · revision ${x.revision}${x.stale ? ' · 조회 실패, 마지막 확인 결과' : ''}</p>
-      <dl class="stg" style="grid-template-columns:90px 1fr;display:grid;gap:6px 12px;margin:0">
-      <dt>구역</dt><dd>${fp(s, x.zone.lo)}–${fp(s, x.zone.hi)}</dd>
-      <dt>발화 기록</dt><dd>${trigText(x)}${x.native.trigger_source ? ` · <span class="faint">${esc(x.trig)}</span>` : ''}</dd>
-      ${x.stages.map(t => `<dt>${esc(t.stage)}</dt><dd>${t.filled ? '체결' : '대기'} · ${esc(t.anchor_kind)} · ${t.entry_e8 != null ? fp(s, e8n(t.entry_e8)) : `${fp(s, e8n(t.lo_e8))}–${fp(s, e8n(t.hi_e8))}`}</dd>`).join('')}
-      <dt>진입 기준</dt><dd>${fp(s, x.entry)} · 주문 한도 ${fp(s, e8n(x.native.order_limit_e8))}</dd>
-      <dt>보호선</dt><dd>논지 ${fp(s, x.stop)} · 비상 ${fp(s, x.emerg)}</dd>
-      <dt>목표</dt><dd>T1 ${fp(s, x.t1)} · T2 ${fp(s, x.t2)} (${esc(x.native.t2_kind)})</dd>
-      <dt>비용 반영 R</dt><dd>${roomText(x.r)} · ${esc(x.roomVerdict)}</dd>
-      ${x.line ? `<dt>기준 선</dt><dd>${esc(LINE_KO[x.line] || x.line)} 보조 구간(지표 눌림)</dd>` : ''}
-      ${x.score ? `<dt>진입 점수</dt><dd>${esc(x.score.gradeKo)} · p ${x.score.p == null ? '—' : (x.score.p * 100).toFixed(1) + '%'} · 기대 ${x.score.er == null ? '—' : x.score.er.toFixed(2) + 'R'} · ${esc(x.score.playbook)} · 국면 ${esc(x.score.regime)} · ${esc(x.score.stage)} 단계${x.score.enter === false ? ' · 관문 거절' : ''}<br><span class="faint">발화 특성 ${esc(x.score.features || '없음')} · ${kst(x.score.at / 1e6)}</span></dd>` : ''}
-      <dt>패키지 검토</dt><dd>${x.entryAllowed === true ? '무효화 조건 통과' : x.entryAllowed === false ? '차단' : '미확인'} · 진입에는 발화·주문가 여유·자본·위험 심사 필요</dd>
-      <dt>판단 시각</dt><dd>${x.asOf ? kst(x.asOf / 1e6) : '미확인'}</dd>
-      <dt>TTL</dt><dd>${x.native.ttl_deadline_us ? kst(x.native.ttl_deadline_us / 1e6) : '미확인'}</dd></dl>
-      <p class="faint">${x.reasons.map(r => esc(r.reason || `${r.reference}: ${r.truth}${r.issue ? ' · ' + r.issue : ''}`)).join('<br>') || '상세 평가 기록 없음'}</p>
-      <p class="faint num">card ${esc(x.key)} · ${esc(x.ledgerRef)}</p>`;
   }
   const dlg = () => $('#dlg');
   function openDlg(html, wide) { dlg().classList.toggle('wide', !!wide); dlg().innerHTML = html; if (!dlg().open) dlg().showModal(); }
@@ -1406,56 +1199,60 @@ export async function startDesk() {
       <dl class="kv" style="grid-template-columns:96px 1fr"><dt>지금 (${s})</dt>${dd(x ? esc(`${x.val} · ${x.mean}`) : '이번 계산에 없음 — 입력 없음')}<dt>쓰임</dt>${dd(USE_KO[r[1]] || r[1])}<dt>표시 규칙</dt>${dd(r[2])}<dt>근거</dt>${dd(r[3])}<dt>10-12 실측</dt>${dd(r[4])}${r[5] ? `<dt>확인 사항</dt>${dd(r[5])}` : ''}</dl>`;
   }
   document.addEventListener('click', e => {
-    const d1 = e.target.closest('[data-sdet]'); if (d1) { const x = window.__cands.find(c => c.key === d1.dataset.sdet); openDlg(scenDetail(x, obsSym)); }
-    const ac = e.target.closest('[data-sacc]'); if (ac) { const k = ac.dataset.sacc; sel.has(k) ? sel.delete(k) : sel.add(k); buildObs(obsSym); }
-    const sf = e.target.closest('[data-setf]'); if (sf) { setF = +sf.dataset.setf; buildScenList(obsSym, candidates(obsSym)); }
-    const sh = e.target.closest('[data-sshow]'); if (sh) { const k = sh.dataset.sshow; sel.has(k) ? sel.delete(k) : sel.add(k); if (dlg().open) dlg().close(); buildObs(obsSym); document.querySelector('#mainChart').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' }); }
-    if (e.target.closest('[data-srest]')) {
-      const rest = window.__cands.slice(4);
-      openDlg(`<div class="pn-h"><h2>나머지 엔진 카드</h2><button class="btn" data-close="1">닫기</button></div>${rest.map(x => `<p>${esc(x.layer)} ${esc(x.name)} · ${esc(x.status)} · ${roomText(x.r)} <button class="btn" data-sdet="${esc(x.key)}">자세히</button></p>`).join('')}`);
-    }
     if (e.target.closest('[data-close]')) dlg().close();
     if (e.target.closest('#rulesBtn')) openDlg(rulesDialog(), true);
     const cb = e.target.closest('[data-rule]'); if (cb) { const html = ruleDialog(cb.dataset.rule, obsSym); if (html) openDlg(html); }
   });
   dlg().addEventListener('click', e => { if (e.target === dlg()) dlg().close(); });
 
-  // ── 자동매매: capital · campaigns · orders · whynot 축 ──
+  // ── 자동매매: 섀도우 엔진(지지 눌림 ZONE3-SP v1) — 요약 줄 · 성과 · 종목별 지금 · 포지션 · 대기 주문 · 청산 내역 · 위험 ──
   function buildTrade() {
-    const eq = capEquity(), cl = capClosed(), perf = rmRows('capital').filter(r => r.trades != null), ps = positions().map(posView), od = rmRows('orders'), c = D.control || {};
-    $('#tradeChips').innerHTML = `<span class="rg">평가금 <b class="num">${usd(eq)}</b></span><span class="rg">실현 <b class="num">${usd(cl ? e16(cl.realized_e16) : null)}</b></span><span class="rg">수수료 <b class="num">${usd(cl ? e16(cl.fees_e16) : null)}</b></span><span class="rg">펀딩 <b class="num">${usd(cl ? e16(cl.funding_e16) : null)}</b></span><span class="rg">포지션 <b class="num">${ps.length}</b></span><span class="rg">대기 주문 <b class="num">${openOrders().length}</b></span><span class="rg">권한 <b>${c.authority_mode == null ? '미확인' : c.autotrade_on ? '허가 상태' : c.kill_flatten ? '킬(청산)' : '진입 차단'}</b></span>`;
-    $('#perfBox').innerHTML = perf.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>구분</th><th>거래</th><th>승</th><th>패</th><th>승률</th><th>PF</th><th>기대값</th></tr></thead><tbody>${perf.map(r => `<tr><td>${r.package_id || (r.key === 'performance:ALL' ? '<b>전체</b>' : esc(r.key))}</td><td class="num">${r.trades}</td><td class="num">${r.wins ?? '—'}</td><td class="num">${r.losses ?? '—'}</td><td class="num">${r.win_rate_e8 == null ? '—' : (e8n(r.win_rate_e8) * 100).toFixed(0) + '%'}</td><td class="num">${r.profit_factor_e8 == null ? '—' : e8n(r.profit_factor_e8).toFixed(2)}</td><td class="num">${usd(e16(r.expectancy_e16))}</td></tr>`).join('')}</tbody></table></div>` : '<p class="faint">청산된 캠페인이 아직 없습니다 — 평가금 곡선·승률·R 분포는 첫 청산부터 쌓입니다.</p>';
-    const fun = rmRows('whynot').filter(r => r.kind === 'FUNNEL_COUNTER'), max = Math.max(1, ...fun.map(r => r.count || 0));
-    const RKO = { LATE_BARS_NO_ENTRY: '봉이 늦게 와서 진입 안 함', ROOM_TOO_SMALL: '목표까지 여유 R 부족', ROOM_FAIL: '목표까지 여유 R 부족', NOT_NEAREST_LEVEL: '가장 가까운 레벨 아님', NOT_ACTIVE: '레벨 비활성',
-      PACKAGE_CONDITION: '패키지 조건 불충족', PACKAGE_INELIGIBLE: '패키지 조건 불충족', COST_TOO_HIGH: '비용 대비 목표 부족', COST_FAIL: '비용 대비 목표 부족', DUPLICATE: '같은 자리 중복' };
-    const SKO = { scenario_creation: '카드 생성', trigger: '발화', entry: '진입', fill: '체결', manage: '관리' };
-    $('#funnel').innerHTML = fun.length ? fun.sort((a, b) => b.count - a.count).map((r, i) => `<div class="fn" style="grid-template-columns:minmax(0,1.3fr) minmax(0,2fr) 64px"><span class="muted" title="${esc(r.stage)} · ${esc(r.reason)}">${SKO[r.stage] || esc(r.stage)} · ${RKO[r.reason] || esc(r.reason)}</span><div class="bar"><i style="width:${Math.max(1.5, r.count / max * 100)}%;animation-delay:${i * 80}ms"></i></div><span class="num" style="text-align:right">${r.count.toLocaleString('en-US')}</span></div>`).join('') : '<p class="faint">퍼널 집계 없음</p>';
-    // D-67 하루 진입(엔진 whynot DAILY_ENTRY, 최근 31일 중 14일): 목표선 = 엔진 target_min(15건, 정민님 2026-10-20)
-    const days = rmRows('whynot').filter(r => r.kind === 'DAILY_ENTRY').sort((a, b) => String(a.day_kst).localeCompare(String(b.day_kst))).slice(-14);
-    const tgt = days.find(r => r.target_min != null)?.target_min ?? 15, dmax = Math.max(tgt * 1.5, ...days.map(r => r.entries || 0));
-    const below = rmRows('whynot').find(r => r.kind === 'DAILY_ENTRY_SUMMARY');
-    $('#dayMeta').textContent = days.length ? `목표 하루 ${tgt}건 · 미달 ${below?.count ?? '—'}일` : '';
-    $('#dayBox').innerHTML = days.length ? days.map(r => { const top = String(r.top_blocks || '').split(' | ')[0], k = top.lastIndexOf(':'), why = k > 0 ? top.slice(0, k).split(':').slice(1).join(':') : '';
-      return `<div class="fn" style="grid-template-columns:128px minmax(0,1fr) 54px minmax(0,1.2fr)"><span class="num muted">${esc(String(r.day_kst).slice(5))}${r.day_complete ? '' : ' <span class="faint">진행 중</span>'}</span><div class="bar"><i style="width:${(r.entries || 0) / dmax * 100}%;${r.below_target && r.day_complete ? 'background:var(--bad)' : ''}"></i><b style="position:absolute;top:-2px;bottom:-2px;left:${tgt / dmax * 100}%;width:1px;background:var(--ink2)"></b></div><span class="num" style="text-align:right">${r.entries ?? 0}건</span><span class="faint" style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${r.below_target && why ? '막힘: ' + esc(RKO[why] || why) : `카드 ${r.cards_created ?? 0}장`}</span></div>`; }).join('')
-      : '<p class="faint">하루 진입 기록 없음 — 엔진 v63 기동 뒤부터 쌓입니다.</p>';
-    $('#reasons').innerHTML = fun.length ? fun.map(r => `<div><span>${RKO[r.reason] || r.reason} <span class="faint">(${SKO[r.stage] || r.stage})</span></span><span class="num muted">${r.count.toLocaleString('en-US')}</span></div>`).join('') : '<p class="faint">탈락 기록 없음</p>';
-    $('#posFull tbody').innerHTML = ps.length ? ps.map(p => `<tr class="click" data-sym="${p.s}"><td><b>${p.s}</b> ${sideTag(p)}</td><td class="num">${fp(p.s, p.cur)}<div class="faint" style="font-size:12px">${fp(p.s, p.entry)}</div></td><td class="num muted">${p.qty == null ? '—' : p.qty.toLocaleString('en-US')} · ${p.notional == null ? '—' : '$' + Math.round(p.notional).toLocaleString('en-US')}</td><td class="num muted">${p.notional && p.lev ? '$' + Math.round(p.notional / p.lev) : '—'}</td><td class="num ${p.pnl == null ? 'faint' : cls(p.pnl)}">${usd(p.pnl)}<div style="font-size:12px">${pct(p.roe)}</div></td><td>${rrCell(p)}</td><td class="num muted">${fp(p.s, p.stop)}<div style="font-size:12px">${fp(p.s, p.tgt)}</div></td><td class="num faint">—</td><td class="muted">${p.opened ? kst(p.opened / 1e6) : '—'}</td><td class="num muted">—</td><td><span class="chip">${p.status || '—'}</span></td></tr>`).join('') : '<tr><td colspan="11" class="faint">열린 포지션 없음</td></tr>';
-    $('#ordBody').innerHTML = od.length ? od.map(o => `<tr><td class="num">${o.created_at_us ? kst(o.created_at_us / 1e6) : '—'}</td><td><b>${o.symbol || ''}</b> <span class="side ${/SHORT|SELL/i.test(orderSide(o)) ? 'short' : 'long'}">${/SHORT|SELL/i.test(orderSide(o)) ? '숏' : '롱'}</span></td><td class="l">${o.kind || ''}${o.reduce_only ? ' · 감축 전용' : ''}</td><td class="num">${o.limit_e8 ? fp(o.symbol, e8n(o.limit_e8)) : '—'}</td><td class="num">${o.fill_price_e8 ? fp(o.symbol, e8n(o.fill_price_e8)) : '—'}</td><td class="num">${o.qty_e8 ? e8n(o.qty_e8) : '—'}</td><td>${o.state || '—'}</td></tr>`).join('') : '<tr><td colspan="7" class="faint">주문 없음 — 섀도우 원장 주문은 거래소로 나가지 않습니다</td></tr>';
-    const closed = rmRows('campaigns').filter(r => /CLOSED|EXIT/i.test(r.status || r.event || ''));
-    $('#closedBody').innerHTML = closed.length ? closed.map(r => `<tr><td class="num">${r.event_at_us ? kst(r.event_at_us / 1e6) : '—'} <b style="font-family:var(--f-sans)">${r.symbol || ''}</b></td><td>${r.side || ''}</td><td class="num muted">${r.average_e8 ? fp(r.symbol, e8n(r.average_e8)) : '—'}</td><td class="num">—</td><td class="num ${cls(e16(r.net_e16) || 0)}">${usd(e16(r.net_e16))}</td><td class="num muted">—</td><td class="l muted">${r.reason || r.management_reason || ''}</td></tr>`).join('') : '<tr><td colspan="7" class="faint">청산 내역 없음</td></tr>';
-    const g = v => v === true ? '<span class="okc">통과</span>' : v === false ? '<span class="badc">실패</span>' : '<span class="faint">—</span>';
-    $('#whyTable tbody').innerHTML = SYMS.flatMap(s => {
-      const cards = readScenarioCards(D.rm, s, S[s].price);
-      const auth = c.authority_mode == null ? '미확인' : c.autotrade_on ? '허가 상태' : '진입 차단';
-      if (!cards.length) return [`<tr><td>${s}</td><td colspan="7" class="l faint">${esc(readScenarioState(D.rm, s))}</td><td>${auth}</td><td class="l faint">전체 누적 사유는 위 집계 참고</td></tr>`];
-      return cards.map(b => `<tr><td>${s}</td><td class="l">${esc(b.name)} · ${esc(b.layer)}</td><td>${roomText(b.r)}</td><td>${fp(s, b.zone.lo)}–${fp(s, b.zone.hi)}</td><td>${esc(b.package)}</td><td>${esc(b.roomVerdict)}</td><td>${esc(b.status)}</td><td>${g(b.entryAllowed)}</td><td>${auth}</td><td class="l">${esc(b.reasons.find(r => r.reason)?.reason || '상세 사유 미제공')}${b.stale ? ' · 조회 실패' : ''}</td></tr>`);
+    const eq = capEquity(), ce = engClosedEq(), un = engUnreal(), bk = engBook(), md = engModel(), init = engInit(), ps = positions().map(posView), od = openOrders();
+    const cl = engClosed(), cur = engCurve(), tl = md && md.tally, rule = (md && md.rule) || {};
+    const held = sec => { if (!sec) return '—'; const h = sec / 3600; return h < 48 ? `${h.toFixed(h < 10 ? 1 : 0)}시간` : `${(h / 24).toFixed(1)}일`; };
+    const rTxt = v => v == null ? '<span class="faint">—</span>' : `<span class="${cls(v)}">${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)}R</span>`;
+    const ageMin = md ? (Date.now() / 1000 - md.at) / 60 : null;
+    $('#tradeChips').innerHTML = `<span class="rg">평가금 <b class="num">${usd(eq)}</b></span><span class="rg">실현 손익 <b class="num ${ce == null ? 'faint' : cls(ce - init)}">${usd(ce == null ? null : ce - init)}</b></span><span class="rg">미실현 <b class="num ${un == null ? 'faint' : cls(un)}">${usd(un)}</b></span><span class="rg">포지션 <b class="num">${ps.length}</b>${replayOpen().length ? ` <span class="faint">· 재생 ${replayOpen().length}</span>` : ''}</span><span class="rg">대기 주문 <b class="num">${od.length}</b></span><span class="rg"><span class="dot ${ageMin != null && ageMin < 15 ? 'live' : 'warn'}"></span>엔진 <b>${ageMin == null ? '결과 없음' : `${Math.round(ageMin)}분 전 계산`}</b></span>`;
+    const tab = (k, t) => { const b = $(`#tTabs [data-t="${k}"]`); if (b) b.textContent = t; };
+    const nRp = replayOpen().length;
+    tab('pos', `포지션 ${ps.length}${nRp ? ` · 재생 ${nRp}` : ''}`); tab('ord', `대기 주문 ${od.length}`); tab('closed', `청산 내역 ${tl ? tl.n : cl.length}`);
+    // 성과: 엔진 시작 뒤 끝난 거래만(판정 표본). 재생(기준일 뒤 같은 규칙)은 규칙을 고를 때 본 구간이라 참고로만.
+    if (tl) {
+      const rp = md.replay, prs = md.pass_rules || {};
+      const vdT = v => v == null ? '' : v === '통과' ? '<span class="okc">통과</span>' : v === '불합격' ? '<span class="badc">불합격</span>' : esc(v);
+      const row = (nm, x, acct) => { const n = x.n || 0, w = Math.round((x.win || 0) * n);
+        return `<tr><td class="l">${nm}</td><td class="num">${n}</td><td class="num">${n ? w : '—'}</td><td class="num">${n ? n - w : '—'}</td><td class="num">${n ? (w / n * 100).toFixed(0) + '%' : '—'}</td><td class="num">${rTxt(x.avg_r)}</td><td class="num">${x.t == null ? '—' : (x.t < 0 ? '−' : '') + Math.abs(x.t).toFixed(2)}</td><td class="num ${acct ? cls(x.ret) : ''}">${acct ? pct(x.ret * 100) : '—'}</td><td class="num">${acct && n ? (x.dd_closed_basis * 100).toFixed(1) + '%' : '—'}</td><td>${acct ? '' : vdT(x.verdict)}</td></tr>`; };
+      $('#perfBox').innerHTML = `<div class="tbl-wrap"><table class="t"><thead><tr><th class="l">전략</th><th>끝난 거래</th><th>승</th><th>패</th><th>승률</th><th>평균 R</th><th>t</th><th>계좌</th><th>최대 낙폭</th><th>판정</th></tr></thead><tbody>${row('BTC 묶음 계좌', tl, true)}${Object.entries(tl.by || {}).map(([k, v]) => row(k, v, false)).join('')}</tbody></table></div>
+        <p class="faint" style="font-size:12.5px;margin-top:8px">계좌 시작 ${kst(md.started_at)} 뒤 끝난 거래만 셉니다 · 판정(전략별) = ${Object.entries(prs).map(([k, p]) => `${k} ${p.min_n}건`).join(' · ')} 이상 · 평균 R &gt; 0 · t ≥ 2${rp ? ` · 참고: ${kday(Date.parse(md.anchor) / 1000)}부터 같은 크기 재생 ${rp.n}건 ${pct((rp.equity - 1) * 100)} · 낙폭 ${(rp.dd_closed_basis * 100).toFixed(0)}% (규칙을 고를 때 본 구간 — 판정 아님)` : ''}</p>`;
+    } else $('#perfBox').innerHTML = `<p class="faint">${engMissing()}</p>`;
+    // 종목별 지금: 열린 묶음(최대 3) → 손절선까지 거리 · 대기 지정가 → 지정가까지 거리 · 둘 다 없으면 규칙이 막은 이유
+    $('#symNow tbody').innerHTML = !bk ? `<tr><td colspan="5" class="faint">${engMissing()}</td></tr>` : ENG_SYMS.map(s => {
+      const os = ps.filter(p => p.s === s), ws = od.filter(o => o.sym === s), rs0 = replayOpen().filter(r => r.sym === s), px = S[s] ? last(s) : null;
+      const byS = (xs, f) => ['돌파', '지지', '신저가'].map(st => { const y = xs.filter(x => x.strat === st); return y.length ? f(st, y) : ''; }).filter(Boolean).join(' · ');
+      const rpTxt = rs0.length ? byS(rs0, (st, y) => `${st} 재생 ${y.length} ${rTxt(y.reduce((a, x) => a + (x.r || 0), 0))}(계좌 밖)`) : '';
+      if (os.length) { const p = os[0], rs = os.reduce((a, x) => a + (x.rNow || 0), 0); return `<tr class="click" data-sym="${s}"><td><b>${s}</b></td><td class="l">${byS(os, (st, y) => `${st} 진행 ${y.length} ${rTxt(y.reduce((a, x) => a + (x.rNow || 0), 0))}`)}${os.some(x => x.be) ? ' · 본전 이상' : ''}${rpTxt ? ' · ' + rpTxt : ''}${ws.length ? ' · ' + byS(ws, (st, y) => `${st} 대기 ${y.length}`) : ''}</td><td class="num">${fp(s, p.stop)} <span class="faint">손절선</span></td><td class="num muted">${p.stop && px ? pct((p.stop / px - 1) * 100) : '—'}</td><td class="num muted">${os.reduce((a, x) => a + (x.riskPct || 0), 0).toFixed(1)}%</td></tr>`; }
+      if (rs0.length) { const r0 = rs0[0]; return `<tr class="click" data-sym="${s}"><td><b>${s}</b></td><td class="l">${rpTxt}${ws.length ? ` · 대기 ${ws.length}` : ''}</td><td class="num">${fp(s, r0.stop_now)} <span class="faint">손절선</span></td><td class="num muted">${r0.stop_now && px ? pct((r0.stop_now / px - 1) * 100) : '—'}</td><td class="num muted">—</td></tr>`; }
+      if (ws.length) { const w = ws[ws.length - 1]; return `<tr class="click" data-sym="${s}"><td><b>${s}</b></td><td class="l">${byS(ws, (st, y) => `${st} 대기 ${y.length}`)} · ${kst(w.t_expire)}까지</td><td class="num">${fp(s, w.px)} <span class="faint">${w.cancel_side === '아래' ? '넘으면' : '닿으면'} ${w.side === '숏' ? '매도' : '매수'}</span></td><td class="num muted">${w.px && px ? pct((w.px / px - 1) * 100) : '—'}</td><td class="num muted">${w.risk_pct.toFixed(1)}%</td></tr>`; }
+      return `<tr class="click" data-sym="${s}"><td><b>${s}</b></td><td class="l faint" colspan="4">대기 주문 없음 — 지지: ${esc(engWhy(s) || '이유 미기록')} · 돌파: 다음 4시간 마감에 상자 계산 · 숏: ${esc((md && md.t20_now && md.t20_now.reason) || '이유 미기록')}</td></tr>`;
     }).join('');
-    const capabilities = rmRows('capability'), unknownCapability = D.rm.capability?.error || !capabilities.length;
-    $('#riskGates').innerHTML = gates([[c.authority_mode == null ? 'warn' : c.autotrade_on ? 'ok' : 'bad', '권한', c.authority_mode == null ? '미확인' : c.autotrade_on ? '허가 상태 · 최종 진입 심사 별도' : c.kill_flatten ? '킬 — 진입 차단·청산' : '진입 차단'], [c.runtime_live ? 'ok' : 'warn', '엔진', c.runtime_live ? `heartbeat ${c.heartbeat_age_s}초 전 · 판단 ${c.decision_age_s ?? '—'}초 전` : '응답 미확인'],
-      [unknownCapability || capabilities.some(r => r.state !== 'Ready') ? 'warn' : 'ok', '데이터 기능', unknownCapability ? '조회 실패 또는 기능 상태 미확인' : capabilities.filter(r => r.state !== 'Ready').map(r => `${r.symbol || ''} ${r.capability} ${r.state}`).join(' · ') || '보고된 기능 정상'],
-      ...rmRows('capital').filter(r => r.long_exposure_e16 != null || r.net_exposure_e16 != null).map(r => ['ok', '노출', `롱 ${usd(e16(r.long_exposure_e16))} · 숏 ${usd(e16(r.short_exposure_e16))} · 순 ${usd(e16(r.net_exposure_e16))}`])]);
+    const rpFull = replayOpen().map(r => `<tr class="click" data-sym="${r.sym}"><td><b>${r.sym}</b> ${stTag(r.strat)} <span class="side ${r.side === '숏' ? 'short' : 'long'}">${r.side === '숏' ? '숏' : '롱'}</span> ${rpTag}</td><td class="num">${fp(r.sym, r.mark_px)}<div class="faint" style="font-size:12px">${fp(r.sym, r.entry)}</div></td><td class="faint" colspan="2">엔진 시작 전 체결 — 계좌 손익에 안 셈 · ${rTxt(r.r)}</td><td class="num muted">${fp(r.sym, r.stop_now)}<div class="faint" style="font-size:12px">${r.breakeven ? '본전 이상' : '첫 손절 ' + fp(r.sym, r.stop0)}</div></td><td class="faint">—</td><td class="faint">—</td><td class="muted">${kst(r.t_fill)}</td></tr>`).join('');
+    $('#posFull tbody').innerHTML = ps.length || rpFull ? ps.map(p => `<tr class="click" data-sym="${p.s}"><td><b>${p.s}</b> ${sideTag(p)}</td><td class="num">${fp(p.s, p.cur)}<div class="faint" style="font-size:12px">${fp(p.s, p.entry)}</div></td><td class="num muted">${p.qty == null ? '—' : p.qty.toLocaleString('en-US', { maximumFractionDigits: 4 })} · ${p.notional == null ? '—' : '$' + Math.round(p.notional).toLocaleString('en-US')}</td><td class="num ${p.pnl == null ? 'faint' : cls(p.pnl)}">${usd(p.pnl)}<div style="font-size:12px">${rTxt(p.rNow)}</div></td><td class="num muted">${fp(p.s, p.stop)}<div class="faint" style="font-size:12px">${p.be ? '본전 이상' : '첫 손절 ' + fp(p.s, p.stop0)}</div></td><td class="num muted">${p.riskPct == null ? '—' : p.riskPct.toFixed(1) + '%'} · ${usd(p.riskMoney)}</td><td class="num muted">${usd(p.margin)}${p.adds ? `<div class="faint" style="font-size:12px">불타기 ${p.adds}회</div>` : ''}</td><td class="muted">${p.opened ? kst(p.opened / 1e6) : '—'}</td></tr>`).join('') + rpFull
+      : `<tr><td colspan="8" class="faint">${bk ? `열린 포지션 없음 — 대기 주문 ${od.length}건` : engMissing()}</td></tr>`;
+    $('#ordBody').innerHTML = od.length ? od.slice().sort((a, b) => b.t_arm - a.t_arm).map(o => `<tr><td class="num">${kst(o.t_arm)}</td><td><b>${o.sym}</b> <span class="side ${o.side === '숏' ? 'short' : 'long'}">${o.side === '숏' ? '숏' : '롱'}</span></td><td class="l">${o.kind}${o.liq_skip ? ' <span class="warnc">손절폭이 강제청산 거리 안 — 체결돼도 건너뜀</span>' : ''}</td><td class="num">${fp(o.sym, o.px)}</td><td class="num muted">${fp(o.sym, o.cancel)} <span class="faint">${o.cancel_side}</span></td><td class="num muted">${fp(o.sym, o.stop0)}</td><td class="num muted">${o.risk_pct.toFixed(1)}%</td><td class="num muted">${kst(o.t_expire)}</td></tr>`).join('')
+      : `<tr><td colspan="8" class="faint">${bk ? '대기 주문 없음' : engMissing()}</td></tr>`;
+    $('#closedBody').innerHTML = cl.length ? cl.map(f => `<tr><td class="num">${kst(f.t)} <b style="font-family:var(--f-sans)">${f.sym}</b></td><td class="l">${stTag(f.strat)} ${esc(f.why)}</td><td class="num muted">${fp(f.sym, f.entry)} → ${fp(f.sym, f.px)}</td><td class="num">${rTxt(f.r)}</td><td class="num ${cls(f.pnl)}">${usd(f.pnl)}</td><td class="num muted">${held(f.t - f.t_fill)}</td><td class="num muted">${usd(f.margin)}</td></tr>`).join('')
+      : `<tr><td colspan="7" class="faint">${bk ? '엔진 시작 뒤 끝난 거래 없음' : engMissing()}</td></tr>`;
+    const expo = ps.reduce((a, p) => a + (p.notional ?? 0), 0), mg = ps.reduce((a, p) => a + (p.margin ?? 0), 0);
+    const dEnd = bk && bk.data_end ? Math.min(...Object.values(bk.data_end)) : null;
+    $('#riskGates').innerHTML = !md ? gates([['warn', '엔진', engMissing()]]) : gates([[ageMin < 15 ? 'ok' : 'warn', '엔진', `${Math.round(ageMin)}분 전 계산 · 1분봉 ${dEnd ? kst(dEnd) : '—'}까지 · 5분마다`],
+      ['ok', '노출', ps.length ? `${['long', 'short'].map(sd => { const x = ps.filter(p => p.side === sd).reduce((a, p) => a + (p.notional ?? 0), 0); return x ? `${sd === 'long' ? '롱' : '숏'} $${Math.round(x).toLocaleString('en-US')}` : ''; }).filter(Boolean).join(' · ')} · 평가금의 ${eq ? (expo / eq * 100).toFixed(0) : '—'}% · 증거금 ${usd(mg)}` : '열린 포지션 없음'],
+      ['ok', '크기 규칙', `BTC만 · 배율 ${rule.leverage || '—'}배 고정 · 진입마다 증거금 = 계좌의 ${((rule.margin_frac || 0) * 100).toFixed(0)}% · 전략마다 한 번에 ${rule.stack || '—'}건 · 손절폭 ${((rule.liq_dist || 0) * 100).toFixed(1)}% 이상(강제청산 거리) 건너뜀 · 펀딩 반영${md.funding && md.funding.stale ? ' · <span class="warnc">펀딩 자료 늦음</span>' : ''}`],
+      ['ok', '돌파 롱', '4시간 마감마다 직전 12봉 상자 위 + 0.1 ATR 역지정가 3일 · 손절 = 상자 중간 · +1R에 손절을 진입가 + 0.3 %로 → 4시간 스윙 저점 추적 · 스윙 저점이 오를 때마다 절반씩 2번 불타기'],
+      ['ok', '지지 눌림 롱', '상승 장세(일봉 EMA50 위 · 4시간 추세 +1)에서 가장 가까운 주요 지지 위로 천천히 내려오면 지지 상단 지정가 24시간 · 손절 = 지지 하단 − 1 ATR(1시간) · +2R에 손절을 평단 + 0.3 %로 → 4시간 스윙 저점 추적'],
+      ['ok', '20일 신저가 숏', '하락장(일봉 종가 < EMA200)에서 일봉 종가가 직전 20일 최저가를 깨면 숏 · 손절 = 진입가 + 2 ATR(일봉 20) · 직전 10일 최고가에 닿으면 청산 · 본절 없음'],
+      ['ok', '청산 공통', '고정 익절 없음 · 최대 30일(돌파 · 지지) · 10-30 00:00 KST 전 체결은 이전 규칙(+1R에 진입가 본절)'],
+      ['ok', '제외', `BTC 1년 고점 대비 −${Math.abs((rule.btc_ath_min || 0) * 100).toFixed(1)}% 이하 · 자기 30일 저점 대비 +${((rule.rally30_max || 0) * 100).toFixed(1)}% 초과 급등`]]);
   }
-  function posChart() {}
   $('#tTabs').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; $$('#tTabs .it').forEach(x => x.setAttribute('aria-pressed', String(x === b))); $$('#pg-trade .ipanel').forEach(pn => { pn.hidden = pn.dataset.p !== b.dataset.t; }); reveal($('#pg-trade')); });
   // ── 전략 · 시스템 ──
   const gates = rows => rows.map(([c, k, v]) => `<div class="gate"><span class="dot ${c}"></span><span>${k}</span><span class="faint">${v}</span></div>`).join('');
@@ -1644,25 +1441,24 @@ export async function startDesk() {
     if (wk.length) rest.push([wkBad.length ? 'warn' : 'ok', `수집 워커 ${wk.length}개`, wkBad.length ? `${wkBad.length}개 이상` : `전부 정상 · ${wk[0][2].split(' · ').pop()}`]);
     $('#services').innerHTML = gates(rest) + (wk.length ? `<details class="why" style="margin-top:6px"><summary>수집 워커 목록</summary><p>${wk.map(x => esc(x[2])).join('<br>')}</p></details>` : '') + gates(rmRows('capability').filter(r => r.state !== 'Ready').map(r => ['warn', `${r.symbol || ''} ${codeKo(r.capability)}`, `${codeKo(r.state)}${r.reason ? ' · ' + codeKo(r.reason) : ''}`]));
   }
-  // ── 기록: 엔진 상태 기록(health) · 주문 · 캠페인 사건. 리플레이 = 최근 24시간 BTC 1분봉 + 엔진 지도 ──
+  // ── 기록: 엔진 상태 기록(health) · 섀도우 엔진 사건. 리플레이 = 최근 24시간 BTC 1분봉 + 엔진 지도 ──
   let tlK = 'all';
   function timelineRows() {
     const out = [];
     rmRows('health').forEach(r => { const t = r.heartbeat_us || r.observed_at_us || r.last_success_us || r.as_of_us; if (t) out.push([BAD_STATES.includes(r.state) ? 'warn' : 'eng', t, `${r.kind}${r.reason ? ' · ' + r.reason : ''}${r.state ? ' · ' + r.state : ''}`]); });
-    rmRows('orders').forEach(o => { const t = o.filled_at_us || o.created_at_us; if (t) out.push(['card', t, `${o.symbol} ${o.kind || '주문'} · ${o.state || ''}`]); });
-    rmRows('campaigns').forEach(c => { if (c.event_at_us) out.push(['card', c.event_at_us, `${c.symbol || ''} ${c.event || c.status || ''}${c.reason ? ' · ' + c.reason : ''}`]); });
+    // 섀도우 엔진 사건: 대기 지정가 · 엔진 시작 뒤 체결·청산(지난 사건 전체는 원장 data/runtime_v3/zone3_sp/ledger.jsonl)
+    openOrders().forEach(o => out.push(['card', o.t_arm * 1e6, `${o.sym} ${o.strat} 대기 · ${fp(o.sym, o.px)} ${o.cancel_side === '아래' ? '넘으면' : '닿으면'} ${o.side === '숏' ? '매도' : '매수'}`]));
+    (engBook()?.fills || []).forEach(f => out.push(['card', f.t * 1e6, engFill(f)]));
     if (D.control) out.push(['op', Date.now() * 1000, `현재 권한: ${D.control.autotrade_on ? '자동매매 켜짐' : '자동매매 꺼짐(진입 차단)'}${D.control.kill_flatten ? ' · 킬 켜짐' : ''}`]);
     return out.sort((a, b) => b[1] - a[1]);
   }
   const drawTL = () => { const rows = timelineRows().filter(x => tlK === 'all' || x[0] === tlK); $('#timeline').innerHTML = rows.length ? rows.slice(0, 60).map(([k, t, x]) => `<div><span><span class="dot ${k === 'warn' ? 'warn' : k === 'card' ? 'off' : 'ok'}" style="margin-right:8px"></span>${x}</span><span class="num faint">${kst(t / 1e6)}</span></div>`).join('') : '<p class="faint">기록 없음</p>'; };
   $('#tlSeg').addEventListener('click', e => { const b = e.target.closest('[data-k]'); if (!b) return; tlK = b.dataset.k; $$('#tlSeg button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); drawTL(); });
   function buildLog() {
-    PD = 1; const ch = LightweightCharts.createChart($('#rpChart'), chartOpts(340)), cs = ch.addCandlestickSeries(candleOpts()), bars = S.BTC.m1.slice(-1440), zl = engineLayer(); zl.tfs = { H4: true, H1: true }; zl.cardsOn = false; cs.attachPrimitive(zl);
-    const draw = k => { const sub = bars.slice(0, k + 1), t = sub[sub.length - 1], w = sub.slice(-240); cs.setData(toC(sub));
-      // 재생 시점 가격 기준 역할 · 지금 지도를 과거 봉 위에 겹친 것(그때 지도 아님, 지금 상태 표시는 뺀다)
-      const lo = Math.min(...w.map(r => r[3])), hi = Math.max(...w.map(r => r[2])); zl.data = { p: t[4], snap: null, strip: false, labels: false, lane: 'H1', cards: [], views: S.BTC.levels.filter(z => z.blocking && z.lo < hi * 1.003 && z.hi > lo * 0.997).map(z => ({ ...z, phase: null })) }; if (zl.req) zl.req();
+    PD = 1; const ch = LightweightCharts.createChart($('#rpChart'), chartOpts(340)), cs = ch.addCandlestickSeries(candleOpts()), bars = S.BTC.m1.slice(-1440);
+    const draw = k => { const sub = bars.slice(0, k + 1), t = sub[sub.length - 1]; cs.setData(toC(sub));
       ch.timeScale().setVisibleLogicalRange({ from: sub.length - 240, to: sub.length + 4 }); $('#rpTime').textContent = kst(t[0]);
-      const inZ = S.BTC.levels.filter(z => z.blocking && z.lo <= t[4] && z.hi >= t[4]); $('#rpState').textContent = inZ.length ? `구역 안 ${fp('BTC', inZ[0].lo)}–${fp('BTC', inZ[0].hi)} · 카드 없음` : '구역 밖 · 카드 없음'; };
+      $('#rpState').textContent = ''; };
     $('#rpRange').addEventListener('input', e => draw(+e.target.value)); draw(+$('#rpRange').value);
     let tm = null; $('#rpPlay').addEventListener('click', () => { if (tm) { clearInterval(tm); tm = null; $('#rpPlay').textContent = '재생'; return; } $('#rpPlay').textContent = '멈춤';
       tm = setInterval(() => { const r = $('#rpRange'); if (+r.value >= +r.max) { clearInterval(tm); tm = null; $('#rpPlay').textContent = '재생'; return; } r.value = +r.value + 3; draw(+r.value); }, 60); });
@@ -1746,8 +1542,9 @@ export async function startDesk() {
     const root = $('#splash'); if (!root) return;
     const SUB = 'CRYPTO TRADING DESK', GL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', t0 = performance.now();
     const c = D.control || {}, feedAge = Date.now() / 1000 - D.feedAt, mapN = SYMS.filter(s => S[s].levels.length).length;
-    const lines = [['엔진', c.runtime_live ? `heartbeat ${c.heartbeat_age_s}초 전 · 판단 ${c.decision_age_s ?? '—'}초 전 · ${c.autotrade_on ? '허가 상태' : '진입 차단'}` : '응답 없음', c.runtime_live ? 'ok' : 'warn'],
-      ['시세', `1분봉 ${SYMS.length}종 · 마지막 ${kst(S.BTC.m1[S.BTC.m1.length - 1][0])}`, 'ok'], ['지도', `엔진 지도 ${mapN}/5 · 4H 구간 ${SYMS.reduce((a, s) => a + S[s].levels.filter(z => z.tf === 'H4').length, 0)} · 1H ${SYMS.reduce((a, s) => a + S[s].levels.filter(z => z.tf === 'H1').length, 0)} · 열린 카드 ${SYMS.reduce((a, s) => a + readScenarioCards(D.rm, s, null).length, 0)}`, mapN < 5 ? 'warn' : 'ok'],
+    const md = engModel(), age = md ? (Date.now() / 1000 - md.at) / 60 : null;
+    const lines = [['엔진', md ? `섀도우 지지 눌림 · ${Math.round(age)}분 전 계산 · 열린 거래 ${positions().length} · 대기 주문 ${openOrders().length} · 엔진 시작 뒤 청산 ${md.tally.n}건` : engMissing(), age != null && age < 15 ? 'ok' : 'warn'],
+      ['시세', `1분봉 ${SYMS.length}종 · 마지막 ${kst(S.BTC.m1[S.BTC.m1.length - 1][0])}`, 'ok'], ['지도', `엔진 지도 ${mapN}/5 · 4H 구간 ${SYMS.reduce((a, s) => a + S[s].levels.filter(z => z.tf === 'H4').length, 0)} · 1H ${SYMS.reduce((a, s) => a + S[s].levels.filter(z => z.tf === 'H1').length, 0)}`, mapN < 5 ? 'warn' : 'ok'],
       ['피드', `${Math.round(feedAge / 60)}분 전 · 옵션 ${D.opt ? D.opt.n + '종목' : '없음'} · 다음 ${M && M.up[0] ? KN[M.up[0].kind] : '—'}`, feedAge < 900 ? 'ok' : 'warn']];
     $('#bootLines').innerHTML = lines.map(([k, v, tone]) => `<li class="bl tone-${tone}"><span class="mk">${tone === 'ok' ? '✓' : '⚠'}</span><span class="lb">${k}</span><span class="vl">${v}</span></li>`).join('');
     let frameId = 0, staticDelay = 0, ended = false;

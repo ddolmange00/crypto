@@ -40,6 +40,16 @@ def series(rows, tkey, vkey, avail=None):
     return t[o], v[o]
 
 
+DVOL_BAR_US = 3600 * 10**6  # Deribit DVOL resolution 3600 s; `at_us` = candle OPEN (crypto_etl.options_fetch)
+
+
+def dvol_series(rows):
+    """DVOL close keyed by when it is KNOWN: candle open `at_us` + 1h (the engine reads it the same way,
+    `crypto-scenario` DvolPolicy::bar). Every research reader goes through here — keying by `at_us` leaks 1h."""
+    t, v = series(rows, "at_us", "close_e8")
+    return t + DVOL_BAR_US, v
+
+
 def asof_v(t_ref, v_ref, t):
     if not len(t_ref):
         return np.full(len(t), np.nan)
@@ -139,7 +149,7 @@ def main():
     st = load_json_rows(os.path.join(LAKE, "liquidity", "stablecoin_supply.v1.json"))
     mc = json.load(open(os.path.join(LAKE, "macro", "macro_calendar.v1.json")))["events"]
     ext = {}
-    ext["dvol_t"], ext["dvol_v"] = series(dv, "at_us", "close_e8")
+    ext["dvol_t"], ext["dvol_v"] = dvol_series(dv)
     ext["fg_t"], ext["fg_v"] = series(fg, "at_us", "value", avail="available_at_us")
     ext["st_t"], ext["st_v"] = series(st, "at_us", "total_circulating_usd_e8", avail="available_at_us")
     ext["macro_t"] = np.sort(np.array([e.get("release_at_us") or e.get("at_us") for e in mc if (e.get("release_at_us") or e.get("at_us"))], dtype=np.int64))

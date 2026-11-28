@@ -14,6 +14,7 @@ B08, feedback-v3-backtest-window-b08). 2026 is not read.
 from __future__ import annotations
 
 import math
+import json
 import os
 import sys
 import time
@@ -46,17 +47,96 @@ US = 1_000_000
 MIN_US = 60 * US
 
 
+# ----------------------------------------------------------------------------- holdout guard (D-34 · 10-25 R4)
+HOLDOUT_LEDGER = os.path.join(ROOT, "config", "v3", "holdout_ledger.jsonl")
+B08_OPENED_BY = {"RES-V3-02"}  # RESEARCH rows that open B08 for v3 development (정민님 2026-10-25)
+# VALIDATION rows opened for one final test in this process — set only by a frozen final-test entry point that records the
+# opening (terdien_v2.py final, 정민님 2026-10-25 "연구창 더 쓰고싶은거 써"); never set in exploratory code.
+OPENED_VALIDATION: set[str] = set()
+
+
+class HoldoutViolation(RuntimeError):
+    """A research window touches a window the holdout ledger forbids for v3 research."""
+
+
+def locked_windows(sym: str) -> list[tuple[str, int, int, str]]:
+    """(id, t0_us, t1_us, rule) of the ledger rows that bind ``sym`` (config/v3/holdout_ledger.jsonl, the one source):
+    B08-* = LAB Phase-2 FINAL, v3 use forbidden (STRATEGY D-34) · VALIDATION = no performance output · FINAL_LOCK = no read.
+    A symbol the ledger does not list (research alt bundle) has no lock.
+    B08 is open for research inside the RESEARCH rows named in B08_OPENED_BY (정민님 2026-10-25 approval, declared with
+    `crypto-runtime holdout declare` — the row is the approval record); the part of B08 outside them stays locked."""
+    out = []
+    with open(HOLDOUT_LEDGER, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f]
+    opened = [(r["window"]["t0_us"], r["window"]["t1_us"]) for r in rows
+              if r["id"] in B08_OPENED_BY and r["kind"] == "RESEARCH" and sym in r.get("symbols", [])]
+    for r in rows:
+            if sym not in r.get("symbols", []):
+                continue
+            w = r["window"]
+            if r["id"].startswith("B08"):
+                t0, t1 = w["t0_us"], w["t1_us"]
+                for a, b in opened:  # one contiguous research row: keep the remainder after it
+                    if a <= t0 < b:
+                        t0 = min(b, t1)
+                if t0 < t1:
+                    out.append((r["id"], t0, t1, "eval"))
+            elif r["kind"] == "VALIDATION" and r["id"] not in OPENED_VALIDATION:
+                out.append((r["id"], w["t0_us"], w["t1_us"], "eval"))
+            elif r["kind"] == "FINAL_LOCK":
+                out.append((r["id"], w["t0_us"], w["t1_us"], "read"))
+    return out
+
+
+def assert_window_allowed(sym: str, start: str, end: str, read_from: str | None = None) -> None:
+    """Refuse an evaluation window [start, end) that overlaps a B08 / VALIDATION row, or a read [read_from, end) that
+    overlaps a FINAL_LOCK row (D-34 — 10-25 review S1-2: the GAP window 2025-04-01..2026-05-15 ran through both)."""
+    to_us = lambda d: int(np.datetime64(d, "us").astype(np.int64))
+    s, e, r0 = to_us(start), to_us(end), to_us(read_from or start)
+    for rid, t0, t1, rule in locked_windows(sym):
+        lo = s if rule == "eval" else r0
+        if lo < t1 and t0 < e:
+            raise HoldoutViolation(f"{sym} window {read_from or start}..{end} overlaps holdout {rid} ({rule} forbidden) — "
+                                   "pick another window; changing a lock is 정민님's decision (config/v3/holdout_ledger.jsonl)")
+
+
 # ----------------------------------------------------------------------------- data
+def real_sql(col: str) -> str:
+    """Lake `*_e8` column → real units in DuckDB. Two encodings exist: Int64 = value × 1e8 (prices, funding, ratios — and
+    every column of the research alt lake, `fetch_alt_lake.py`) and Decimal(38, 8) = the value itself (core-lake volumes,
+    open interest). A blanket `/1e8` made core-symbol volume/OI 1e8× smaller than the alt symbols' (2026-10-25; desk feed
+    had the same fix 2026-10-12, `crypto_desk_feed.real_units`)."""
+    return f"(CASE WHEN typeof({col}) LIKE 'DECIMAL%' THEN {col}::DOUBLE ELSE {col}::DOUBLE / 1e8 END)"
+
+
+def real_expr(df: pl.DataFrame, col: str) -> pl.Expr:
+    """`real_sql` for a polars frame read straight from lake parquet."""
+    e = pl.col(col).cast(pl.Float64)
+    return e if isinstance(df.schema[col], pl.Decimal) else e / 1e8
+
+
 def load_1m(sym: str) -> pl.DataFrame:
     lo = np.datetime64(START) - np.timedelta64(WARMUP_DAYS, "D")
+    assert_window_allowed(sym, START, END, read_from=str(lo))
     q = f"""
       select epoch_us(open_time)::BIGINT t, open_e8/1e8 o, high_e8/1e8 h, low_e8/1e8 l, close_e8/1e8 c,
-             volume_e8/1e8 v, taker_buy_volume_e8/1e8 tb
-      from read_parquet('{lake(sym)}/{sym}/bars_1m/year=202[1-6]/*/*.parquet')
+             {real_sql("volume_e8")} v, {real_sql("taker_buy_volume_e8")} tb
+      from read_parquet('{lake(sym)}/{sym}/bars_1m/year=*/*/*.parquet')
       where open_time >= TIMESTAMP '{lo}' and open_time < TIMESTAMP '{END}'
       qualify row_number() over (partition by open_time order by revision desc) = 1
       order by 1"""
-    return pl.from_arrow(duckdb.connect().execute(q).arrow())
+    tb = duckdb.connect().execute(q).fetch_arrow_table()
+    d = pl.from_arrow(tb) if tb.num_rows else pl.DataFrame(schema={"t": pl.Int64, "o": pl.Float64, "h": pl.Float64, "l": pl.Float64, "c": pl.Float64, "v": pl.Float64, "tb": pl.Float64})
+    if LIVE_TOPUP is not None:  # 섀도우 신호 엔진(scripts/ops/terdien_v2_live): 레이크가 아직 없는 최근 1분봉을 공개 REST 캐시로 잇는다
+        x = LIVE_TOPUP(sym)
+        if x is not None and x.height:
+            last = int(d["t"].max()) if d.height else -1
+            end = int(np.datetime64(END).astype("datetime64[us]").astype(np.int64))
+            d = pl.concat([d, x.filter((pl.col("t") > last) & (pl.col("t") < end)).select(d.columns).cast(d.schema)])
+    return d
+
+
+LIVE_TOPUP = None  # sym → 1분봉 DataFrame(t, o, h, l, c, v, tb) — 연구 실행에선 None(레이크만)
 
 
 def resample(m1: pl.DataFrame, minutes: int) -> pl.DataFrame:

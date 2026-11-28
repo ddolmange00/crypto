@@ -75,6 +75,7 @@ mod authority;
 pub mod aux_snapshot;
 pub mod book_snapshot;
 pub mod boundary;
+pub mod breakout;
 pub mod campaign;
 pub mod commitment;
 pub mod economics;
@@ -645,6 +646,7 @@ impl<'a> Kernel<'a> {
             &mut work,
         )?;
         funding::retain_inventory_histories(&mut state, self.config, at)?;
+        breakout::apply_breakout(&mut state, &self.lanes, self.config, &inputs, at, &mut work)?;
         self.profile.record(Stage::Campaign, clock);
         let clock = std::time::Instant::now();
         work.force_accounting = state.last_inbox_seq != self.state.last_inbox_seq

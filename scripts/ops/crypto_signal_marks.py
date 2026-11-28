@@ -47,7 +47,7 @@ def write_atomic(path: Path, obj) -> None:
 
 def lake_bars(con, sym: str, sec: int) -> pl.DataFrame:
     since = int(time.time()) - LAKE_DAYS * 86400
-    q = f"""with m as (select epoch(open_time)::BIGINT t, open_e8/1e8 o, high_e8/1e8 h, low_e8/1e8 l, close_e8/1e8 c, volume_e8/1e8 v
+    q = f"""with m as (select epoch(open_time)::BIGINT t, open_e8/1e8 o, high_e8/1e8 h, low_e8/1e8 l, close_e8/1e8 c, {E.real_sql("volume_e8")} v
               from read_parquet('{E.LAKE}/{sym}/bars_1m/year=202[1-9]/*/*.parquet')
               where open_time >= to_timestamp({since})
               qualify row_number() over (partition by open_time order by revision desc) = 1)
@@ -73,7 +73,7 @@ def merged_bars(con, sym: str, tf: str, symfeed: dict) -> pl.DataFrame:
 
 def oi_change(con, sym: str, b: pl.DataFrame, symfeed: dict) -> np.ndarray:
     try:
-        oi = con.execute(f"""select epoch(available_at)::BIGINT a, sum_open_interest_e8/1e8 v
+        oi = con.execute(f"""select epoch(available_at)::BIGINT a, {E.real_sql("sum_open_interest_e8")} v
             from read_parquet('{E.LAKE}/{sym}/open_interest_hist_1m/year=202[1-9]/*/*.parquet')
             qualify row_number() over (partition by open_time order by revision desc)=1 order by 1""").fetchnumpy()
         a, v = oi["a"], oi["v"]

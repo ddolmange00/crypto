@@ -150,8 +150,11 @@ def test_latest_gamma_and_dvol_pick_the_row_at_or_before_at_us(tmp_path: Path) -
     assert brief.latest_gamma(tmp_path, "BTC", 200)["gex_total_e8"] == -2 * e8
     assert brief.latest_gamma(tmp_path, "BTC", 50) is None  # before first collection
     assert brief.latest_gamma(tmp_path, "ETH", 200) is None  # ETH artifact file was never written
-    assert brief.latest_dvol(tmp_path, "BTC", 150)["close_e8"] == int(30.5 * e8)
-    assert brief.latest_dvol(tmp_path, "ETH", 150) is None
+    # the candle opened at 100 closes (is known) only at 100 + 1h — no 1h look-ahead
+    assert brief.latest_dvol(tmp_path, "BTC", 150) is None
+    assert brief.latest_dvol(tmp_path, "BTC", 100 + brief.DVOL_BAR_US - 1) is None
+    assert brief.latest_dvol(tmp_path, "BTC", 100 + brief.DVOL_BAR_US)["close_e8"] == int(30.5 * e8)
+    assert brief.latest_dvol(tmp_path, "ETH", 150 + brief.DVOL_BAR_US) is None
 
 
 def test_latest_premium_excludes_other_symbols_and_missing_artifact(tmp_path: Path) -> None:

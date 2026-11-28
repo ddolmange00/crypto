@@ -11,7 +11,7 @@ from sklearn.linear_model import RidgeCV
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import edge_scan as E
 from trend_scan import load_funding
-from feature_scan import series, load_json_rows, macd, LAKE as XLAKE
+from feature_scan import series, dvol_series, load_json_rows, macd, LAKE as XLAKE
 from dd_analysis import btc_daily_trend
 from score_wf import QUARTERS
 from portfolio import sim
@@ -22,7 +22,7 @@ H = 3600 * 10**6
 
 
 def bars_all(sym):
-    q = f"""select epoch_us(open_time)::BIGINT t, open_e8/1e8 o, high_e8/1e8 h, low_e8/1e8 l, close_e8/1e8 c, volume_e8/1e8 v
+    q = f"""select epoch_us(open_time)::BIGINT t, open_e8/1e8 o, high_e8/1e8 h, low_e8/1e8 l, close_e8/1e8 c, {E.real_sql("volume_e8")} v
             from read_parquet('{E.lake(sym)}/{sym}/bars_1m/year=202[1-6]/*/*.parquet')
             qualify row_number() over (partition by open_time order by revision desc) = 1 order by 1"""
     return pl.from_arrow(duckdb.connect().execute(q).arrow())
@@ -41,7 +41,7 @@ def featurize(df, dvol, btc):
         fts, frs = load_funding(sym); fpct = np.full(len(frs), np.nan)
         for q in range(270, len(frs)):
             fpct[q] = (frs[q - 270:q] < frs[q]).mean()
-        oi = con.execute(f"""select epoch_us(available_at)::BIGINT a, sum_open_interest_e8/1e8 v
+        oi = con.execute(f"""select epoch_us(available_at)::BIGINT a, {E.real_sql("sum_open_interest_e8")} v
             from read_parquet('{E.lake(sym)}/{sym}/open_interest_hist_1m/year=202[1-6]/*/*.parquet')
             qualify row_number() over (partition by open_time order by revision desc)=1 order by 1""").fetchnumpy()
         for r in sel:
@@ -79,7 +79,7 @@ def one_per_symbol(rows):
 
 
 def main():
-    dv = series(load_json_rows(os.path.join(XLAKE, "options", "dvol_btc.v1.json")), "at_us", "close_e8"); btc = btc_daily_trend()
+    dv = dvol_series(load_json_rows(os.path.join(XLAKE, "options", "dvol_btc.v1.json"))); btc = btc_daily_trend()
     sel = lambda d: d.filter((pl.col("stop") == "ATR2") & (pl.col("exit") == "tp3"))
     R = featurize(sel(pl.read_parquet(os.path.join(E.OUT, "pattern_lab.parquet"))), dv, btc)
     Y = featurize(sel(pl.read_parquet(os.path.join(E.OUT, "pattern_lab_2026.parquet"))), dv, btc)

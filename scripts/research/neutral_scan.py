@@ -77,7 +77,7 @@ def scan_liq(sym, m1, lo_t, hi_t):
     ret = np.log(bc / np.concatenate([[bc[0]], bc[:-1]]))
     sd = pl.Series(ret).shift(1).rolling_std(720, min_samples=360).to_numpy()
     oi = parquet_1m(os.path.join(E.lake(sym), sym, "open_interest_hist_1m"), ["sum_open_interest_e8"])
-    oav = oi["av"].to_numpy(); ov = (oi["sum_open_interest_e8"].cast(pl.Float64) / 1e8).to_numpy()
+    oav = oi["av"].to_numpy(); ov = oi.select(E.real_expr(oi, "sum_open_interest_e8")).to_series().to_numpy()
     j1 = np.searchsorted(oav, bct, side="right") - 1; j0 = np.searchsorted(oav, bct - H, side="right") - 1
     ok = (j1 >= 0) & (j0 >= 0)
     oich = np.where(ok, ov[np.clip(j1, 0, None)] / ov[np.clip(j0, 0, None)] - 1, np.nan)

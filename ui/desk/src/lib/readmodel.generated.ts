@@ -19,6 +19,47 @@ export interface AssetsRow {
   price_as_of_us?: number | null
 }
 
+export interface BreakoutRow {
+  key: string
+  kind?: string | null
+  symbol?: string | null
+  id?: string | null
+  status?: string | null
+  t_box_us?: number | null
+  box_t0_us?: number | null
+  box_hi_e8?: string | null
+  box_lo_e8?: string | null
+  trigger_e8?: string | null
+  cancel_e8?: string | null
+  stop_e8?: string | null
+  line_e8?: string | null
+  entry_e8?: string | null
+  exit_e8?: string | null
+  mark_e8?: string | null
+  why?: string | null
+  adds?: number | null
+  qty_e8?: string | null
+  realized_e16?: string | null
+  fees_e16?: string | null
+  risk_money_e16?: string | null
+  r_e8?: string | null
+  research_r_e8?: string | null
+  risk_e8?: string | null
+  btc_t1?: number | null
+  t_fill_us?: number | null
+  t_exit_us?: number | null
+  t_expire_us?: number | null
+  breakeven?: boolean | null
+  path?: string | null
+  add_points?: string | null
+  started_at_us?: number | null
+  trades?: number | null
+  wins?: number | null
+  avg_r_e8?: string | null
+  t_stat_e8?: string | null
+  equity_e16?: string | null
+}
+
 export interface CampaignsRow {
   key: string
   symbol?: string | null
@@ -534,6 +575,7 @@ export interface WhynotRow {
 
 export interface ReadmodelRows {
   assets: AssetsRow
+  breakout: BreakoutRow
   campaigns: CampaignsRow
   capability: CapabilityRow
   capital: CapitalRow
@@ -547,5 +589,5 @@ export interface ReadmodelRows {
   whynot: WhynotRow
 }
 
-export const AXES = ["assets","campaigns","capability","capital","cardbook","derivs","health","interpretation","map","orders","replay","whynot"] as const
+export const AXES = ["assets","breakout","campaigns","capability","capital","cardbook","derivs","health","interpretation","map","orders","replay","whynot"] as const
 export type Axis = typeof AXES[number]

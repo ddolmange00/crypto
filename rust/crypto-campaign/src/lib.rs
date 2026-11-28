@@ -6,6 +6,7 @@
 
 pub mod accounting;
 pub mod approval;
+pub mod breakout;
 pub mod checkpoint;
 pub mod feasibility;
 pub mod manage;

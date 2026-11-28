@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.breakout.v1",
+  "title": "Readmodel breakout v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "t_box_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "box_t0_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "box_hi_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "box_lo_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "trigger_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cancel_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stop_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "line_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entry_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "exit_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mark_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "why": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "adds": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "realized_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fees_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "risk_money_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "r_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "research_r_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "risk_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "btc_t1": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "t_fill_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "t_exit_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "t_expire_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "breakeven": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "add_points": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "started_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "trades": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "wins": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "avg_r_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "t_stat_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "equity_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

@@ -30,7 +30,11 @@ FUTURES_HOST = "https://fapi.binance.com"
 #: The only (host, path) pairs this module may request (module docs); order/account paths are not here.
 ALLOWED_PATHS: dict[str, tuple[str, ...]] = {
     SPOT_HOST: ("/api/v3/ticker/price",),
-    FUTURES_HOST: ("/fapi/v1/premiumIndex",),
+    # fundingRate · fundingInfo: settled funding history and per-symbol interval (public market data, AGENTS §2) — the
+    # current month that data.binance.vision only publishes after the month ends (crypto_etl.funding_rest)
+    # klines · openInterestHist · 롱숏비 2종: TERDIEN V2 섀도우 신호 엔진이 레이크(어제까지) 뒤 최근분을 잇는 공개 시세(2026-10-25)
+    FUTURES_HOST: ("/fapi/v1/premiumIndex", "/fapi/v1/fundingRate", "/fapi/v1/fundingInfo", "/fapi/v1/klines",
+                   "/futures/data/openInterestHist", "/futures/data/topLongShortPositionRatio", "/futures/data/globalLongShortAccountRatio"),
 }
 
 
@@ -85,3 +89,25 @@ def fetch_perp_mark_price(symbol: str) -> float:
     """USDⓈ-M perp mark price of ``symbol`` (e.g. ``BTCUSDT``)."""
     document = fetch_json(FUTURES_HOST, "/fapi/v1/premiumIndex", {"symbol": symbol})
     return float(document["markPrice"])
+
+
+def fetch_funding_history(symbol: str, start_ms: int, end_ms: int) -> list[dict[str, Any]]:
+    """Settled funding rows of ``symbol`` with ``start_ms <= fundingTime <= end_ms``, ascending (``/fapi/v1/fundingRate``,
+    1000 rows per page)."""
+    rows: list[dict[str, Any]] = []
+    cursor = start_ms
+    while cursor <= end_ms:
+        page = fetch_json(FUTURES_HOST, "/fapi/v1/fundingRate", {"symbol": symbol, "startTime": cursor, "endTime": end_ms, "limit": 1000})
+        if not page:
+            break
+        rows.extend(page)
+        if len(page) < 1000:
+            break
+        cursor = int(page[-1]["fundingTime"]) + 1
+    return rows
+
+
+def fetch_funding_intervals() -> dict[str, int]:
+    """``symbol -> fundingIntervalHours`` of the symbols whose interval was adjusted (``/fapi/v1/fundingInfo``); a symbol
+    not listed settles every 8 h (Binance USDⓈ-M default)."""
+    return {row["symbol"]: int(row["fundingIntervalHours"]) for row in fetch_json(FUTURES_HOST, "/fapi/v1/fundingInfo", {})}

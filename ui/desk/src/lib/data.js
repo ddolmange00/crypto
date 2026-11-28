@@ -32,6 +32,16 @@ export async function axis(name) {
 }
 
 const NAMES = ['assets', 'map', 'derivs', 'interpretation', 'capital', 'campaigns', 'orders', 'cardbook', 'whynot', 'health', 'capability'];
+
+// 지금 가동 섀도우 = BTC 묶음 계좌(10-30 00:00 KST~, 정민님 10-29): 지지 눌림 롱 + 돌파 롱 + 20일 신저가 숏 · 5배 · 증거금 20 %(scripts/ops/crypto_shadow_mix.py).
+// 계좌·포지션·대기 주문·체결·성적을 5분마다 데스크 피드 shadow_mix/{book,model,commander}.json 에 쓴다. 홈·자동매매·기록이 이것만 읽는다(커널 축 아님).
+export const ENGINE_FEED = 'shadow_mix';
+async function loadEngine(D) {
+  const got = await Promise.allSettled(['book', 'model', 'commander'].map((n) => json(`/api/v1/feed/${ENGINE_FEED}/${n}.json`)));
+  const bad = got.slice(0, 2).find((r) => r.status === 'rejected');
+  D.eng = bad ? { error: String(bad.reason), book: null, model: null, cmd: null }
+    : { error: null, book: got[0].value, model: got[1].value, cmd: got[2].status === 'fulfilled' ? got[2].value : null };
+}
 export async function readDecisionBundle() {
   let failure;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -136,6 +146,7 @@ export async function refreshLive(D) {
   }
   D.rm = A;
   D.control = await json('/api/v1/control').catch(() => null);
+  await loadEngine(D);
   for (const s of SYMS) {
     const S = D.symbols[s];
     const bars = A.assets.rows.filter((r) => r.symbol === s && r.kind === 'BAR' && r.tf === 'M1' && r.open_e8)
@@ -157,7 +168,7 @@ export async function refreshLive(D) {
 }
 
 export async function loadDesk() {
-  const D = { symbols: {}, rm: {}, control: null };
+  const D = { symbols: {}, rm: {}, control: null, eng: null };
   await loadFeed(D);
   await refreshLive(D);
   D.reloadFeed = () => loadFeed(D);

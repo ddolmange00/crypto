@@ -418,7 +418,7 @@ def base_features(rows):
         st = F.load_json_rows(os.path.join(TP.LAKE, "liquidity", "stablecoin_supply.v1.json"))
         mc = json.load(open(os.path.join(TP.LAKE, "macro", "macro_calendar.v1.json"), encoding="utf-8"))["events"]
         ext = {}
-        ext["dvol_t"], ext["dvol_v"] = F.series(dv, "at_us", "close_e8")
+        ext["dvol_t"], ext["dvol_v"] = F.dvol_series(dv)
         ext["fg_t"], ext["fg_v"] = F.series(fg, "at_us", "value", avail="available_at_us")
         ext["st_t"], ext["st_v"] = F.series(st, "at_us", "total_circulating_usd_e8", avail="available_at_us")
         ext["macro_t"] = np.sort(np.array([e.get("release_at_us") or e.get("at_us") for e in mc], dtype=np.int64))
